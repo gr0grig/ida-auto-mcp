@@ -14,6 +14,7 @@ import ida_typeinf
 import ida_lines
 import ida_ua
 
+from . import compat
 from .rpc import tool
 from .sync import IDAError, idasync
 from .utils import iter_function_entries, parse_address
@@ -178,7 +179,7 @@ def set_instruction_intrinsic(
         prior_call = _rendered_intrinsic(prior, ea, previous["name"]) if previous else None
         prior_site = None
         if prior_call:
-            result["call_before"] = ida_lines.tag_remove(prior_call.cexpr.print1(prior))
+            result["call_before"] = compat.pseudocode_text(prior_call.cexpr.print1(prior))
             if expected and previous["name"] == expected["name"]:
                 prior_site = prior_call.ea
         if action == "preview":
@@ -204,7 +205,7 @@ def set_instruction_intrinsic(
                         raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
                     if rendered_ea != ea:
                         result["pseudocode_ea"] = hex(rendered_ea)
-                    result["call_after"] = ida_lines.tag_remove(rendered_call.cexpr.print1(after))
+                    result["call_after"] = compat.pseudocode_text(rendered_call.cexpr.print1(after))
                 result.update(_changes(before, str(after)))
                 if action == "preview":
                     reads = _undefined_reads(after)
@@ -316,7 +317,7 @@ def _literals(cf, ea, operand):
             rendered = cf.treeitems[parent.index].cexpr
             parent = cf.body.find_parent_of(parent)
         if rendered is not None:
-            text = ida_lines.tag_remove(rendered.print1(cf))
+            text = compat.pseudocode_text(rendered.print1(cf))
             if text != row["label"]:
                 row["rendered_expression"] = text
         if uses[row["operand"]] < 2:
@@ -337,7 +338,7 @@ def _literals(cf, ea, operand):
                         break
             if hx.cot_eq <= parent.op <= hx.cot_ult and "comparison" not in row:
                 expr = cf.treeitems[parent.index].cexpr
-                row["comparison"] = ida_lines.tag_remove(expr.print1(cf))
+                row["comparison"] = compat.pseudocode_text(expr.print1(cf))
             child_index = parent.index
             parent = cf.body.find_parent_of(parent)
     return result

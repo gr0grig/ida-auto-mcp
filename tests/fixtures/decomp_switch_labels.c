@@ -31,7 +31,9 @@ __declspec(dllexport) unsigned mixed_codes(char key, unsigned value)
     __declspec(dllexport) unsigned name(int key, unsigned value) { \
         volatile unsigned result = value; \
         if (key == a) result += 5; \
+        result ^= 1; \
         if (key == b) result *= 7; \
+        result ^= 2; \
         if (key == c) result ^= 19; \
         return result; \
     }

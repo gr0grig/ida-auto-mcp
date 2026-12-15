@@ -1,7 +1,7 @@
 """IDA SDK version compatibility shims.
 
 Provides unified wrappers for APIs that moved or changed shape between IDA 8.3
-and 9.3. Import from this module instead of from version-specific ``ida_*``
+and 9.5. Import from this module instead of from version-specific ``ida_*``
 modules, so a call site does not silently pin us to one IDA generation.
 
 The version-gating strategy below is ported from upstream ida-pro-mcp's
@@ -29,6 +29,42 @@ import idaapi
 import ida_funcs
 import ida_nalt
 import ida_typeinf
+
+
+def function_signature(signature):
+    """Preserve argument names in abstract declarations exported by Hex-Rays."""
+    # 9.5 can parse an abstract signature successfully while losing its
+    # parameter names. Prefer a named declarator only on an exact round trip.
+    text = signature.strip().removesuffix(";").rstrip()
+    if re.match(r"^[^(]+\(\s*(?:__\w+\s*)?\*\s*\)\s*\(", text):
+        raise ValueError("Expected a function declaration, got a function pointer")
+    original = "".join(text.split())
+    for match in re.finditer(r"\(", text):
+        pos = match.start()
+        decl = text[:pos] + " mcp_function" + text[pos:] + ";"
+        candidate = ida_typeinf.tinfo_t()
+        ida_typeinf.parse_decl(candidate, None, decl, ida_typeinf.PT_SIL)
+        if candidate.is_func() and "".join(str(candidate).split()) == original:
+            return candidate
+    return ida_typeinf.tinfo_t(signature, None, ida_typeinf.PT_SIL)
+
+
+def pseudocode_text(line: str) -> str:
+    """Strip IDA tags and 9.5 inlay argument labels without editing literal text."""
+    import ida_lines
+
+    if hasattr(ida_lines, "tag_semspan") and ":" in line:
+        # An inlay label is a semantic auto-comment nested inside another
+        # auto-comment. Use the SDK to construct the variable-length header.
+        start = ida_lines.SCOLOR_ON + ida_lines.SCOLOR_AUTOCMT
+        start += ida_lines.tag_semspan(ida_lines.COLOR_AUTOCMT)
+        end = ida_lines.tag_semspan_off() + ":" + ida_lines.SCOLOR_OFF + ida_lines.SCOLOR_AUTOCMT
+        if start in line:
+            # The closing anchor precedes the hint's trailing space.
+            anchor = re.escape(ida_lines.SCOLOR_ON + ida_lines.SCOLOR_ADDR)
+            pattern = re.escape(start) + r"[\w$]+" + re.escape(end) + f"({anchor}[0-9A-Fa-f]{{16}}) "
+            line = re.sub(pattern, r"\1", line)
+    return ida_lines.tag_remove(line)
 
 # ---------------------------------------------------------------------------
 # Version detection

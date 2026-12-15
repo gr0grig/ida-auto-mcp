@@ -20,6 +20,7 @@ def stubbed_worker_env(monkeypatch):
     idapro.open_database.return_value = 0
     monkeypatch.setitem(sys.modules, "idapro", idapro)
     monkeypatch.setitem(sys.modules, "ida_auto", MagicMock())
+    monkeypatch.setattr("ida_multi_mcp.masked_xor", types.SimpleNamespace(enabled=lambda: False), raising=False)
 
     ida_mcp = types.ModuleType("ida_multi_mcp.ida_mcp")
     ida_mcp.MCP_SERVER = MagicMock()

@@ -6,7 +6,6 @@ import idautils
 import idc
 import ida_bytes
 import ida_frame
-import ida_lines
 import ida_funcs
 import ida_hexrays
 import ida_nalt
@@ -254,7 +253,7 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
     for entry, requests in placements.items():
         try:
             final = decompile_checked(entry, fresh=True)
-            lines = [ida_lines.tag_remove(line.line).strip() for line in final.get_pseudocode()]
+            lines = [compat.pseudocode_text(line.line).strip() for line in final.get_pseudocode()]
             for row, note in requests:
                 row["placement"] = _comment_placement(lines, note)
         except IDAError as exc:

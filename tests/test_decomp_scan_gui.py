@@ -16,6 +16,7 @@ import pytest
 import jsonschema
 
 from ida_multi_mcp.idalib_manager import IdalibManager
+from ida_multi_mcp.health import query_binary_identity
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.server import IdaMultiMcpServer
 
@@ -30,6 +31,7 @@ pytestmark = pytest.mark.skipif(
 
 # Each mapping is asserted against findings from a native fixture at the indicated repair stage.
 RECOVERY_CASES = {
+    "global_write_extent": {"fixed_copy": "global_write_extent"},
     "record": {
         "raw_record": "raw_fields argument_name",
         "dispatch": "virtual_slot",
@@ -169,10 +171,13 @@ def _gui_instance(input_file):
                 None,
             )
             if instance:
-                break
+                # GUI registration can precede the first response from the IDA thread.
+                info = registry.get_instance(instance)
+                if info and query_binary_identity(info["host"], info["port"], timeout=2):
+                    break
             time.sleep(0.25)
         else:
-            pytest.fail(f"IDA did not register; see {input_file}.log")
+            pytest.fail(f"IDA did not register and respond; see {input_file}.log")
         yield instance
     finally:
         if process.poll() is None:
@@ -561,6 +566,7 @@ def test_split_stack_local_preview_rollback_retry_and_reopen(build, tmp_path):
     with live_session(build("decomp_stack_lifetimes")) as c:
         ea = c.exports["reused"]
         c.types(inspect="int __cdecl f(void *const *slot)", reused="void *__cdecl f(void *first, void *second)")
+        c.call("analysis_wait", timeout_sec=60)
         name, site, other = ast.literal_eval(c.python(f"""
 import ida_hexrays as h, idautils, idc
 cf = h.decompile({ea}, None, h.DECOMP_NO_CACHE)
@@ -876,6 +882,13 @@ for name in ("early_name", "late_name"):
 h.save_user_lvar_settings({ea}, settings)
 h.mark_cfunc_dirty({ea})
 """)
+        # 9.5 coalesces identical locators during the initial SDK save.
+        original_comments = ast.literal_eval(c.python(f"""import ida_hexrays as h
+u = h.lvar_uservec_t()
+h.restore_user_lvar_settings(u, {ea})
+print(sorted(s.cmt for s in u.lvvec if s.name in ("early_name", "late_name")))
+"""))
+        assert original_comments in (["early_name_comment"], ["early_name_comment", "late_name_comment"])
         body = c.code("transform")
         old = next(n for n in ("early_name", "late_name") if re.search(rf"\b{n}\b", body))
         edit = {"func_addr": ea, "old": old, "new": "case_distance"}
@@ -897,14 +910,15 @@ h.restore_user_lvar_settings(settings, {ea})
 assert all(s.type.equals_to(ti.tinfo_t('unsigned int')) for s in settings.lvvec if s.name == 'case_distance')
 print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
 """)
-        assert ast.literal_eval(records) == ["early_name_comment", "late_name_comment"]
+        assert ast.literal_eval(records) == original_comments
         cleared = c.call("rename", batch={"local": dict(edit, old=local_id, new="")})
         assert cleared["local"][0]["ok"]
         assert c.python(f"""import ida_hexrays as h
 u = h.lvar_uservec_t()
 h.restore_user_lvar_settings(u, {ea})
 entries = [s for s in u.lvvec if s.cmt in ('early_name_comment', 'late_name_comment')]
-assert len(entries) == 2 and all(not s.name and str(s.type) == 'unsigned int' for s in entries)
+assert sorted(s.cmt for s in entries) == {original_comments!r}
+assert all(not s.name and str(s.type) == 'unsigned int' for s in entries)
 print('cleared')
 """) == "cleared"
 
@@ -1298,7 +1312,9 @@ def test_external_function_signature_survives_reopen(build, tmp_path):
     src = build("decomp_callsite", "x86")
     saved = tmp_path / "external.i64"
     with live_session(src) as c:
-        c.python("""import ida_segment, ida_name, ida_bytes, ida_nalt, ida_typeinf
+        c.python("""import ida_segment, ida_name, ida_bytes, ida_nalt, ida_typeinf, ida_ida
+# The final pass can turn the synthetic unloaded symbol into a dword array.
+ida_ida.inf_set_af(ida_ida.inf_get_af() & ~(ida_ida.AF_DODATA | ida_ida.AF_FINAL))
 assert ida_segment.add_segm(0, 0x30000000, 0x30001000, "host_image", "CODE")
 assert ida_name.set_name(0x30000010, "host_log")
 assert ida_name.set_name(0x30000020, "host_data")
@@ -1306,6 +1322,7 @@ assert ida_bytes.create_dword(0x30000020, 4)
 assert ida_name.set_name(0x30000040, "host_pointer")
 assert ida_nalt.set_tinfo(0x30000040, ida_typeinf.tinfo_t("void *"))
 """)
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
         signature = "int __cdecl f(const char *format, ...)"
         rows = c.call("set_type", edits=[{"kind": "function", "addr": hex(ea), "signature": signature}
                                          for ea in (0x30000010, 0x30000020, 0x30000030, 0x30000040)])
@@ -2663,9 +2680,12 @@ def test_restore_record_above_4gb(build, tmp_path, optimization):
         assert all(
             field in c.code("weight") for field in ("->group", "->count", "->serial")
         )
-        assert (
-            "case Divide:" if optimization == "/O2" else "distance_from_case_7"
-        ) in c.code("transform")
+        # Hex-Rays 9.5 also reconstructs a switch from the /O1 comparison chain.
+        transformed = c.code("transform")
+        if "switch (" in body and "case Divide:" in body:
+            assert "case Divide:" in transformed
+        else:
+            assert "distance_from_case_7" in transformed
         save_and_verify(c, saved)
     with live_session(saved) as c:
         assert c.scan()["findings"] == [] and "histogram[index]" in c.code(

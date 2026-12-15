@@ -37,6 +37,14 @@ tif = ida_typeinf.tinfo_t()
 assert ida_typeinf.parse_decl(tif, None, "int (__stdcall *fn)" + params + ";", ida_typeinf.PT_SIL)
 assert ida_nalt.set_op_tinfo(indirect, 0, tif)
 """)
+        assert client.call("analysis_wait", timeout_sec=60)["finished"]
+        client.python("""
+import ida_frame, ida_hexrays
+# Model missing stack cleanup explicitly after IDA infers the callee's RET 20h.
+for start, size in [(0x32010020, 5), (0x32010080, 2)]:
+    assert ida_frame.add_user_stkpnt(start + size, 0)
+    ida_hexrays.mark_cfunc_dirty(start)
+""")
         badcall = int(client.python("import ida_hexrays as h\nprint(h.MERR_BADCALL)"))
         for addr in ("0x32010020", "0x32010080"):
             result = client.call_result("decompile", addr=addr)

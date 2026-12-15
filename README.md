@@ -7,4 +7,4 @@ This fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-multi-
 - **Run longer analyses.** Keep Python state across calls and cancel a specific queued or running operation.
 - **Make edits more reliable.** Preview type changes, verify local renames and search for UTF-8 strings without opening IDA dialogs.
 
-Tested on **IDA Pro 9.2** with Hex-Rays. [Compiler test matrix](docs/compiler-test-matrix.md)
+Tested with Hex-Rays on **IDA Pro 9.2 and 9.5**. The [compiler test matrix](docs/compiler-test-matrix.md) records the original 9.2 results.

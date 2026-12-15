@@ -2,7 +2,6 @@ from typing import Annotated
 import struct
 import hashlib
 import re
-import ida_lines
 import ida_pro
 
 import ida_typeinf
@@ -421,7 +420,7 @@ def _stack_use_page(cf, location, offset, limit):
                 elif op.op in (h.cot_preinc, h.cot_predec, h.cot_postinc, h.cot_postdec):
                     role = "read_write"
             row = {"local_id": local, "name": name, "access": role, "ea": hex(addr) if addr is not None else None,
-                   "expression": ida_lines.tag_remove((owner.cexpr if owner else e).print1(cf))}
+                   "expression": compat.pseudocode_text((owner.cexpr if owner else e).print1(cf))}
             if addr is not None:
                 row["block"] = block_context(addr)
             rows.append(row)
@@ -446,7 +445,7 @@ def _assigned_stack_local(cf, site):
         if lhs.op == ida_hexrays.cot_var:
             var = variables[lhs.v.idx]
             if var.is_stk_var() and var.width == write.x.type.get_size():
-                matches.append((var, ida_lines.tag_remove(write.print1(cf))))
+                matches.append((var, compat.pseudocode_text(write.print1(cf))))
     if len(matches) != 1:
         raise IDAError("Expected one full-width assignment to a stack local at this instruction")
     return matches[0]
@@ -791,7 +790,7 @@ def _union_accesses(cf, ea):
         members = list(union.iter_udt())
         if not 0 <= expr.m < len(members):
             continue
-        line = ida_lines.tag_remove(lines[row].line)
+        line = compat.pseudocode_text(lines[row].line)
         key = (str(union), expr.x.dstr(), tuple(reversed(indices[1:])))
         signature = repr((cf.entry_ea, ea, item.index, key, expr.m, line,
                           [(m.name, str(m.type)) for m in members]))
@@ -990,24 +989,6 @@ def _global_resize_preview(ea, tif, offset):
             "items": items, "next_offset": stop if stop < extent else None}
 
 
-def _function_signature(signature):
-    try:
-        return ida_typeinf.tinfo_t(signature, None, ida_typeinf.PT_SIL)
-    except ValueError:
-        # IDA prints function types without their declarator name. For a
-        # function returning a callback the name belongs inside parentheses.
-        signature = signature.strip().removesuffix(";").rstrip()
-        original = "".join(signature.split())
-        for match in re.finditer(r"\(", signature):
-            pos = match.start()
-            decl = signature[:pos] + " mcp_function" + signature[pos:] + ";"
-            candidate = ida_typeinf.tinfo_t()
-            ida_typeinf.parse_decl(candidate, None, decl, ida_typeinf.PT_SIL)
-            if candidate.is_func() and "".join(str(candidate).split()) == original:
-                return candidate
-        raise
-
-
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit,
@@ -1071,7 +1052,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
             elif kind == "function":
                 ea = parse_address(edit["addr"])
                 func = idaapi.get_func(ea)
-                tif = _function_signature(edit["signature"])
+                tif = compat.function_signature(edit["signature"])
                 if not tif.is_func():
                     results.append({"edit": edit, "error": "Not a function type"})
                     continue

@@ -1139,7 +1139,6 @@ def decompile_function_safe(
     raise_errors: bool = False,
 ) -> Optional[str]:
     """Render a function, optionally refreshing its cached ctree before review."""
-    import ida_lines
     import ida_kernwin
 
     try:
@@ -1158,7 +1157,7 @@ def decompile_function_safe(
                 tree_item = item.it
                 if tree_item is not None and tree_item.ea != idaapi.BADADDR:
                     line_ea = tree_item.ea
-            text = compact_whitespace(ida_lines.tag_remove(sl.line))
+            text = compact_whitespace(compat.pseudocode_text(sl.line))
             if line_ea is not None:
                 if line_addresses is not None:
                     line_addresses[len(lines)] = line_ea

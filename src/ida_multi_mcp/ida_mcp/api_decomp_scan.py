@@ -24,6 +24,7 @@ import ida_typeinf
 import ida_ua
 import idautils
 
+from . import compat
 from .rpc import tool
 from .sync import CancelledError, IDAError, IDASyncError, idasync
 from .utils import enclosing_named_aggregate, has_subscript_in_name, parse_address
@@ -907,7 +908,7 @@ def _allocator(call):
 
 
 def _text(expr, cf):
-    return ida_lines.tag_remove(expr.print1(cf))[:200]
+    return compat.pseudocode_text(expr.print1(cf))[:200]
 
 
 def _children(e):
@@ -982,6 +983,13 @@ def _guarded_null_return_casts(block):
         cond = guard.cif.expr
         negated = cond.op == hx.cot_lnot
         var = cond.x if negated else cond
+        # Hex-Rays can represent the same guard as p, !p, p != 0 or p == 0.
+        if cond.op in (hx.cot_eq, hx.cot_ne):
+            negated = cond.op == hx.cot_eq
+            if _number(cond.y) == 0:
+                var = cond.x
+            elif _number(cond.x) == 0:
+                var = cond.y
         if var.op != hx.cot_var or not var.type.is_ptr() or var.type.is_volatile():
             continue
 

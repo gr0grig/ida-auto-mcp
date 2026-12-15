@@ -1,8 +1,14 @@
 # Tool Reference
 
-Last updated: 2026-12-06
+Last updated: 2026-12-15
 
 [Documentation index](README.md)
+
+## IDA 9.2 and 9.5
+
+The plugin detects SDK capabilities at runtime. It removes Hex-Rays 9.5 inline argument hints from MCP pseudocode while preserving literal text and user comments. IDA's display preferences stay local to the GUI. When transferring an exported function prototype, the parser preserves parameter names by checking the rendered declaration.
+
+Use `local_id` from `list_locals` when editing a local across decompilations. Automatic names can change as analysis finishes. Hex-Rays can also recover a switch from a comparison chain or print a pointer guard as an explicit comparison with zero.
 
 For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. After completing a forward-declared record, the next decompilation uses its fields even if Hex-Rays had cached a reader of the incomplete type. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
 

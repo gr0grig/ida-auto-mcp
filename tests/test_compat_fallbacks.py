@@ -78,6 +78,23 @@ def load():
                 sys.modules[name] = previous
 
 
+def test_pseudocode_only_strips_tagged_argument_hints(load, monkeypatch):
+    compat = load(kernel_version="9.5")
+    lines = types.SimpleNamespace(tag_remove=lambda s: s)
+    monkeypatch.setitem(sys.modules, "ida_lines", lines)
+    literal = 'print("name: value"); // label: keep'
+    assert compat.pseudocode_text(literal) == literal
+    lines.SCOLOR_ON, lines.SCOLOR_OFF = "\x01", "\x02"
+    lines.SCOLOR_AUTOCMT, lines.SCOLOR_ADDR = "\x04", "("
+    lines.COLOR_AUTOCMT = 4
+    lines.tag_semspan = lambda kind: "\x016" + chr(kind)
+    lines.tag_semspan_off = lambda: "\x026"
+    hint = "\x01\x04\x016\x04name\x026:\x02\x04"
+    anchor = "\x01(0000000080000000"
+    assert compat.pseudocode_text(f"f({hint}{anchor} x)") == f"f({anchor}x)"
+    assert compat.pseudocode_text(literal) == literal
+
+
 def test_version_parsing_handles_service_packs(load):
     compat = load(kernel_version="9.0sp1")
     assert compat.IDA_VERSION[:2] == (9, 0)
