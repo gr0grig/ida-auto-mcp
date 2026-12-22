@@ -53,6 +53,29 @@ def _load_static_ida_tools() -> list[dict]:
 
 
 _SERVER_INSTRUCTIONS = Path(__file__).with_name("recovery-guide.md").read_text(encoding="utf-8")
+_GUIDE_PAGE_SIZE = 3500
+
+
+def _instruction_page(arguments: dict) -> dict:
+    """Keep continuation metadata visible even to text-only clients."""
+    offset = arguments.get("offset", 0)
+    size = arguments.get("size", _GUIDE_PAGE_SIZE)
+    total = len(_SERVER_INSTRUCTIONS)
+    if type(offset) is not int or not 0 <= offset <= total:
+        return {"error": f"offset must be an integer from 0 to {total}"}
+    if type(size) is not int or not 1 <= size <= _GUIDE_PAGE_SIZE:
+        return {"error": f"size must be an integer from 1 to {_GUIDE_PAGE_SIZE}"}
+
+    end = min(offset + size, total)
+    if end < total:
+        # Prefer complete lines while still making progress on long paragraphs.
+        newline = _SERVER_INSTRUCTIONS.rfind("\n", offset + size // 2, end)
+        if newline >= 0:
+            end = newline + 1
+    return {
+        "offset": offset, "next_offset": end if end < total else None,
+        "total_chars": total, "text": _SERVER_INSTRUCTIONS[offset:end],
+    }
 
 
 # Tools whose results are silently wrong on a partially analysed IDB.
@@ -190,6 +213,11 @@ class IdaMultiMcpServer:
     def _register_handlers(self):
         """Register MCP protocol handlers."""
 
+        @self.server.resource("ida-multi-mcp://recovery-guide")
+        def recovery_guide() -> dict:
+            """Full server instructions in Markdown. Use get_instructions for smaller pages."""
+            return {"instructions": _SERVER_INSTRUCTIONS}
+
         def _is_result_wrapper_schema(schema: Any) -> bool:
             if not isinstance(schema, dict):
                 return False
@@ -247,6 +275,16 @@ class IdaMultiMcpServer:
                     "content": [{"type": "text", "text": _json_text(result)}],
                     "structuredContent": result,
                     "isError": False
+                }
+
+            elif name == "get_instructions":
+                result = _instruction_page(arguments)
+                if "error" in result:
+                    return {"content": [{"type": "text", "text": result["error"]}], "isError": True}
+                return {
+                    "content": [{"type": "text", "text": _json_text(result)}],
+                    "structuredContent": result,
+                    "isError": False,
                 }
 
             elif name == "refresh_tools":
@@ -791,6 +829,30 @@ class IdaMultiMcpServer:
             }
         }
 
+        cache["get_instructions"] = {
+            "name": "get_instructions",
+            "description": "Read the recovery guide if the server instructions were truncated. "
+                           "Start with no arguments, then pass next_offset as offset until null. "
+                           "No IDA instance required.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "offset": {"type": "integer", "minimum": 0, "default": 0,
+                               "description": "Zero-based character offset in the guide."},
+                    "size": {"type": "integer", "minimum": 1, "maximum": _GUIDE_PAGE_SIZE,
+                             "default": _GUIDE_PAGE_SIZE, "description": "Maximum characters per page."},
+                },
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "offset": {"type": "integer"}, "next_offset": {"type": ["integer", "null"]},
+                    "total_chars": {"type": "integer"}, "text": {"type": "string"},
+                },
+                "required": ["offset", "next_offset", "total_chars", "text"],
+            },
+        }
+
         cache["get_cached_output"] = {
             "name": "get_cached_output",
             "description": "Retrieve cached output from a previous tool call that was truncated. Use this to get additional chunks of large responses.",
@@ -875,7 +937,6 @@ class IdaMultiMcpServer:
             "description": "Maximum characters in the first JSON page; 0 returns the full result.",
         }
         bundled_tools = _load_static_ida_tools()
-        bundled_names = {schema["name"] for schema in bundled_tools}
         for tool_schema in bundled_tools:
             schema = copy.deepcopy(tool_schema)
 
@@ -935,11 +996,8 @@ class IdaMultiMcpServer:
                     break
 
             for tool in ida_tools:
-                # The installed catalogue is canonical for bundled tools.
-                # An older peer must not hide current parameters/docs merely
-                # because it was the first responsive instance. Still discover
-                # additional extension tools from the peer.
-                if tool.get("name") in bundled_names:
+                # Extensions must not shadow local management or bundled tools.
+                if tool.get("name") in cache:
                     continue
                 tool_schema = copy.deepcopy(tool)
                 input_schema = tool_schema.get("inputSchema", {}) or {}

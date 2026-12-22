@@ -45,6 +45,65 @@ class TestToolsList:
         assert "refresh_caches" in tool_names
 
 
+class TestRecoveryGuide:
+    def test_full_guide_via_resource_and_text_pages(self, server):
+        guide = _call(server, "initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "guide-test", "version": "1"},
+        })["result"]["instructions"]
+        uri = "ida-multi-mcp://recovery-guide"
+        assert "get_instructions()" in guide[:300] and uri in guide[:300]
+        assert guide.rstrip().endswith("**End of recovery guide.**")
+        resources = _call(server, "resources/list")["result"]["resources"]
+        assert uri in [r["uri"] for r in resources]
+        resource = _call(server, "resources/read", {"uri": uri})["result"]["contents"][0]
+        assert json.loads(resource["text"])["instructions"] == guide
+
+        tools = {t["name"]: t for t in _call(server, "tools/list")["result"]["tools"]}
+        assert "instance_id" not in tools["get_instructions"]["inputSchema"]["properties"]
+        parts = []
+        args = {}
+        with patch.object(server.router, "route_request") as route:
+            while True:
+                out = _call(server, "tools/call", {"name": "get_instructions", "arguments": args})["result"]
+                assert not out["isError"]
+                page = json.loads(out["content"][0]["text"])
+                assert page == out["structuredContent"]
+                assert page["offset"] == args.get("offset", 0)
+                assert page["total_chars"] == len(guide)
+                assert 0 < len(page["text"]) <= 3500
+                parts.append(page["text"])
+                if page["next_offset"] is None:
+                    break
+                assert page["next_offset"] == page["offset"] + len(page["text"]) < len(guide)
+                args = {"offset": page["next_offset"]}
+            route.assert_not_called()
+        assert len(parts) > 1 and "".join(parts) == guide
+
+    def test_unicode_and_end_offset(self, server, monkeypatch):
+        monkeypatch.setattr("ida_multi_mcp.server._SERVER_INSTRUCTIONS", "aЖ😀\nb")
+        for offset, text, next_offset in [(1, "Ж😀", 3), (3, "\nb", None), (5, "", None)]:
+            result = _call(server, "tools/call", {
+                "name": "get_instructions", "arguments": {"offset": offset, "size": 2},
+            })["result"]["structuredContent"]
+            assert result["text"] == text and result["next_offset"] == next_offset
+
+    @pytest.mark.parametrize("args", [
+        {"offset": -1}, {"offset": 10**9}, {"offset": True}, {"offset": "1"},
+        {"size": 0}, {"size": 3501}, {"size": False}, {"size": 2.5},
+    ])
+    def test_invalid_page(self, server, args):
+        result = _call(server, "tools/call", {"name": "get_instructions", "arguments": args})["result"]
+        assert result["isError"] and next(iter(args)) in result["content"][0]["text"]
+
+    def test_extension_cannot_shadow_guide(self, server):
+        server.registry.register(pid=1, port=9999, idb_path="/audit.i64")
+        with patch.object(server, "_discover_ida_tools", return_value=[{"name": "get_instructions"}]):
+            server._refresh_tools()
+        props = server._tool_cache["get_instructions"]["inputSchema"]["properties"]
+        assert set(props) == {"offset", "size"}
+
+
 class TestToolsCall:
     def test_list_instances_structured(self, server):
         resp = _call(server, "tools/call",

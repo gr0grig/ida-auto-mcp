@@ -1,5 +1,7 @@
 # Working with IDA through ida-multi-mcp
 
+If the end marker is missing, call `get_instructions()`, then pass each `next_offset` as `offset` until it is null. The complete guide is also available at `ida-multi-mcp://recovery-guide`. Neither requires an IDA instance.
+
 ## Select the database
 
 1. Call `list_instances()`. Verify the IDB path, input identity, architecture and image base before interpreting addresses. Pass the selected `instance_id` on routed calls, especially when comparing modules.
@@ -29,11 +31,13 @@ For different builds of the same module, use `transfer_functions(action="match",
 
 ## Repair decompilation failures
 
-The function scan visits entries in IDA's function list. Run a separate `decomp_scan(kinds="unowned_code", include_reviewed=True)` pass. Exhaust `next_finding_offset` on each page, then pass `next_code_start` as `code_start` and reset the finding offset. Check executable gaps, reported instruction ranges and branches into apparent standalone routines against callers, symbols or matching sources. Manually inspect undecoded bytes where references or matching sources indicate code. When an entry is missing or an internal label was split off, restore the verified function boundaries and restart the function scan at offset zero. Report coverage against the resulting function count.
+**Reuse verified scan results.** After a local edit, use `decomp_scan(addrs=[...])` for the changed functions, affected callers and other users of changed types or globals. Resume interrupted scans from the last verified page when the function list is stable. Repeat a full scan only when necessary, for example when a database-wide change has unknown effects or prior coverage cannot be verified. Reuse valid results for final verification.
 
-1. After `analysis_wait`, call `decomp_scan(instance_id=..., kinds="decompile_failed", include_reviewed=True)` with no address filter. Start at offset zero, follow `next_finding_offset` within each page and then `next_offset` until exhausted. Check both `findings` and `errors`. A failure reported by F5 also belongs in this repair pass.
+The function scan visits entries in IDA's function list. Run a separate `decomp_scan(kinds="unowned_code", include_reviewed=True)` pass. Exhaust `next_finding_offset` on each page, then pass `next_code_start` as `code_start` and reset the finding offset. Check executable gaps, reported instruction ranges and branches into apparent standalone routines against callers, symbols or matching sources. Manually inspect undecoded bytes where references or matching sources indicate code. When an entry is missing or an internal label was split off, restore the verified function boundaries. Reconcile coverage by function address because page offsets may have shifted. Check new, changed and previously missed functions and report coverage against the resulting function count.
+
+1. For initial full recovery coverage, after `analysis_wait`, call `decomp_scan(instance_id=..., kinds="decompile_failed", include_reviewed=True)` with no address filter if equivalent results are unavailable. Start at offset zero, follow `next_finding_offset` within each page and then `next_offset` until exhausted. Check both `findings` and `errors`. A failure reported by F5 also belongs in this repair pass.
 2. For each failure, run `decompile` on the function, locate the reported instruction in `disasm` and establish the cause. For a call-analysis or stack failure, check function boundaries, shared tails, stack changes, argument and return locations, and the callee prototype against the machine code. Apply an evidenced call-site type when the ABI at that instruction requires it. For a function-size failure, read its size in KiB, raise `MAX_FUNCSIZE` in the selected instance with `ida_settings(action="set", name="MAX_FUNCSIZE", value=..., instance_id=...)` and retry.
-3. Re-decompile the repaired function and affected callers. Check the resulting calls and control flow against the instructions. Save the IDB with `idb_save`, wait for queued analysis, and repeat the full failure scan from offset zero. Verify that distinct function pages cover `functions_total`, with zero decompilation failures and zero scan errors. If any function still fails or any page could not be checked, report the module, address, diagnostic and outstanding work, and keep recovery open.
+3. Save the IDB with `idb_save` and wait for queued analysis. Re-decompile the repaired function and affected callers. Check the resulting calls and control flow against the instructions. Combine targeted rechecks with valid prior results. Before declaring full recovery, verify coverage of every current function against `functions_total`, with zero decompilation failures and zero scan errors. If any function still fails or any page could not be checked, report the module, address, diagnostic and outstanding work, and keep recovery open.
 
 Readable pseudocode can still contain decompilation errors. Inspect Hex-Rays warnings and IDA Problems, including invalid stack deltas, undefined inputs, incorrect call signatures and `JUMPOUT` paths. Check each against the machine code. Correct every confirmed error and verify the affected paths in fresh pseudocode. For a warning caused by a verified compiler or assembly idiom, record the instruction and explain its behavior.
 
@@ -47,6 +51,8 @@ Check local names and types in fresh pseudocode. For verified upstream library f
 
 Preview edits when the tool supports it. Re-decompile affected functions and callers, verify changed fields against representative objects, and use `idb_save` to persist edits. Before declaring full recovery, account for each applicable checklist item by module, including failed decompilations, IDA Problems, unresolved types, globals and indirect calls. Record verified coverage with addresses, source references or tests. Mark absent categories with the basis for that conclusion. Identify outstanding items and the evidence needed to resolve them.
 
+**Temporary files.** Permanently delete temporary files and directories you created for the task as soon as they are no longer needed, including after failed or cancelled operations. Bypass the Recycle Bin or Trash. Close any temporary IDA sessions before removing their disposable database copies and sidecar files. Preserve working databases, rolling backups, user files and requested deliverables.
+
 ## Keep requests small
 
 IDA queues analysis calls on each instance's main thread. Use batch and query tools, `decompile(match=...)` or `decompile(at_ea=...)` for a window, and `decompile_to_file` for bulk output. For truncated JSON, append `get_cached_output` chunks starting at the offset in the truncation notice. When starting from a structured preview, read the cache from offset zero. A truncated structured preview can contain empty lists or strings. Consult the cached result before interpreting an empty field as an analysis finding.
@@ -54,3 +60,5 @@ IDA queues analysis calls on each instance's main thread. Use batch and query to
 `py_eval` starts with a fresh namespace by default. To reuse variables and imports, call `py_context(action="create", name="recovery", instance_id=...)` and pass its `context_id` to subsequent evaluations. Contexts belong to one open database, survive client reconnections and end when the database closes or switches.
 
 To cancel an operation, send `notifications/cancelled` with its original client request ID. Cancellation is cooperative. Changes already applied remain in the database.
+
+**End of recovery guide.**

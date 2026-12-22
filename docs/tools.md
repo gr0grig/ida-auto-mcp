@@ -1,6 +1,6 @@
 # Tool Reference
 
-Last updated: 2026-12-15
+Last updated: 2026-12-22
 
 [Documentation index](README.md)
 
@@ -27,6 +27,12 @@ Hex-Rays accepts `MAX_FUNCSIZE` in KiB, `MAX_STRLIT_LENGTH` in characters and `R
 ## Management Tools
 
 The server provides built-in management tools:
+
+### get_instructions(offset=0, size=3500)
+
+If the startup instructions end before **End of recovery guide**, call `get_instructions()`. Pass each non-null `next_offset` as the next `offset` and concatenate the `text` fields without separators. Pages can end early at line breaks. Reduce `size` to fit a smaller client limit. Offsets and sizes count Unicode characters.
+
+Clients with resource support can read `ida-multi-mcp://recovery-guide` and use the JSON `instructions` field. Both routes serve the [same Markdown](../src/ida_multi_mcp/recovery-guide.md) as `initialize` directly from the [central server](../src/ida_multi_mcp/server.py), even with no IDA instances open. Restart the central MCP server after updating its code and reconnect the client.
 
 ### list_instances()
 Lists all registered instances with metadata (binary name, path, architecture, port, **type**: `gui` or `idalib`).
