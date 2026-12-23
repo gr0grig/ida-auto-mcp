@@ -18,7 +18,7 @@ import ida_segment
 import idc
 
 from . import compat
-from .rpc import tool
+from .rpc import tool, unsafe
 from .sync import idasync, tool_timeout
 
 # Cached strings list: [(ea, text), ...]
@@ -807,6 +807,7 @@ def imports_query(
 
 @tool
 @idasync
+@tool_timeout(240.0)
 def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
 ) -> dict:
@@ -814,12 +815,18 @@ def idb_save(
     or commenting to persist changes. In-place saves keep IDA's working files
     open for subsequent edits and saves, including sparse data. Specify a
     different path to write an independent snapshot."""
+    return _save_database(path)
+
+
+def _save_database(path: str) -> dict:
     try:
         requested = path.strip() if path else ""
         current = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
         save_path = requested or current
         if not save_path:
             return {"ok": False, "path": None, "error": "Could not resolve IDB path"}
+        if os.path.exists(save_path) and not os.access(save_path, os.W_OK):
+            return {"ok": False, "path": save_path, "error": "Database destination is read-only"}
 
         try:
             is_gui = bool(ida_kernwin.is_idaq())
@@ -832,6 +839,8 @@ def idb_save(
         )
 
         if saving_copy:
+            if not os.path.isdir(os.path.dirname(os.path.abspath(save_path))) or os.path.isdir(save_path):
+                return {"ok": False, "path": save_path, "error": "Invalid snapshot destination"}
             # Collect garbage when writing a separate packed snapshot.
             flags = getattr(ida_loader, "DBFL_COMP", 0)
             ok = bool(ida_loader.save_database(save_path, flags))
@@ -850,4 +859,73 @@ def idb_save(
         return result
     except Exception as e:
         return {"ok": False, "path": path or None, "error": str(e)}
+
+
+@tool
+@unsafe
+def ida_close(
+    expected_path: Annotated[str, "Exact absolute idb_path returned by server_health for this GUI instance"],
+) -> dict:
+    """Save the current IDB in place and request normal GUI exit without dialogs.
+    Requires an explicit instance_id and matching expected_path. A failed save
+    leaves IDA open. close_scheduled means exit is pending. Verify the PID has
+    exited before reopening the file. Use idalib_close for managed sessions."""
+    from concurrent.futures import Future
+    from .http import IdaMcpHttpRequestHandler
+
+    handler = getattr(IdaMcpHttpRequestHandler.request_context, "handler", None)
+    if handler is None:
+        raise IDAError("ida_close requires the MCP HTTP request transport")
+    reply = Future()
+    try:
+        result = _save_and_schedule_exit(expected_path, handler.server, reply)
+    except BaseException:
+        # A cancellation can arrive after IDA accepted the UI request.
+        reply.cancel()
+        raise
+    handler.close_after_reply = reply
+    return result
+
+
+@idasync
+@tool_timeout(240.0)
+def _save_and_schedule_exit(expected_path, server, reply):
+    import ida_dbg
+    import ida_pro
+    from .rpc import MCP_SERVER
+
+    def same_database():
+        path = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
+        return (server is MCP_SERVER._http_server and bool(path)
+                and os.path.normcase(path) == os.path.normcase(expected_path))
+
+    if not ida_kernwin.is_idaq():
+        raise IDAError("ida_close requires a GUI instance")
+    if not os.path.isabs(expected_path) or not same_database():
+        raise IDAError("IDB path or session mismatch. Check server_health before closing.")
+    if ida_dbg.is_debugger_on():
+        raise IDAError("Cannot close IDA while the debugger is active")
+    if ida_loader.is_database_flag(ida_loader.DBFL_TEMP):
+        raise IDAError("Cannot close a temporary database. Save a separate snapshot with idb_save.")
+
+    saved = _save_database("")
+    if not saved["ok"]:
+        raise IDAError(f"Save failed. IDA remains open. {saved['error']}")
+
+    deadline = time.monotonic() + 10
+
+    def exit_after_reply():
+        # Calling qexit inside a timer can hang both IDA 9.2 and 9.5 during
+        # teardown. Use IDA's UI queue, rechecking the session at dispatch.
+        if time.monotonic() >= deadline:
+            return False
+        if not reply.done():
+            return True
+        if not reply.cancelled() and same_database() and not ida_dbg.is_debugger_on():
+            ida_pro.qexit(0)
+        return False
+
+    if not ida_kernwin.execute_ui_requests([exit_after_reply]):
+        raise IDAError("IDB saved but IDA could not schedule exit")
+    return {**saved, "pid": os.getpid(), "close_scheduled": True}
 

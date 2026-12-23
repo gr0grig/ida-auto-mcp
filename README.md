@@ -6,5 +6,6 @@ This fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-multi-
 - **Reuse work across builds.** Match functions and transfer names, types, structures, enums and comments between IDA databases.
 - **Run longer analyses.** Keep Python state across calls and cancel a specific queued or running operation.
 - **Make edits more reliable.** Preview type changes, verify local renames and search for UTF-8 strings without opening IDA dialogs.
+- **Save and close a GUI instance.** Save in place or write a snapshot. Close the selected IDA instance without dialogs after a successful save.
 
-Tested with Hex-Rays on **IDA Pro 9.2**. See the [compiler test matrix](docs/compiler-test-matrix.md) for details. Testing on **IDA Pro 9.5** was limited to basic compatibility checks.
+Tested with Hex-Rays on **IDA Pro 9.2**. See the [compiler test matrix](docs/compiler-test-matrix.md) for details. Testing on **IDA Pro 9.5** was limited to basic compatibility checks and the [GUI save and exit tests](docs/tools.md#ida_closeinstance_id-expected_path).

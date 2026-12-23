@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD)
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 Status: Active
 Change class: B (scope/architecture)
 
@@ -23,6 +23,7 @@ Change class: B (scope/architecture)
 
 ## 3. In Scope
 - Registry-based instance lifecycle management
+- [Save and close a selected GUI instance](../tools.md#ida_closeinstance_id-expected_path) without confirmation dialogs using the [IDA plugin](../../src/ida_multi_mcp/ida_mcp/api_core.py).
 - Router-based `instance_id` enforced dispatch
 - Cache/paged retrieval of large responses
 - IDA plugin auto-load/auto-register

@@ -56,6 +56,8 @@ Check local names and types in fresh pseudocode. For verified upstream library f
 
 Preview edits when the tool supports it. Re-decompile affected functions and callers, verify changed fields against representative objects, and use `idb_save` to persist edits. Before declaring full recovery, account for each applicable checklist item by module, including failed decompilations, IDA Problems, unresolved types, globals and indirect calls. Record verified coverage with addresses, source references or tests. Mark absent categories with the basis for that conclusion. Identify outstanding items and the evidence needed to resolve them.
 
+**Save and close.** Use `idb_save(instance_id=...)` to save in place and keep IDA open. When a GUI session needs to close, verify its PID and exact `idb_path` with `list_instances` and `server_health`. Call `ida_close(instance_id=..., expected_path=...)` to save in place and request normal exit without dialogs. A failed save leaves IDA open. Verify that the returned PID has exited before reopening the IDB or removing temporary files. Use `idalib_close` for managed headless sessions.
+
 **Temporary files.** Permanently delete temporary files and directories you created for the task as soon as they are no longer needed, including after failed or cancelled operations. Bypass the Recycle Bin or Trash. Close any temporary IDA sessions before removing their disposable database copies and sidecar files. Preserve working databases, rolling backups, user files and requested deliverables.
 
 ## Keep requests small

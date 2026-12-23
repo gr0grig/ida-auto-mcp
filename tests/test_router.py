@@ -25,6 +25,23 @@ def router_env(tmp_path):
 
 
 class TestMissingInstanceId:
+    def test_close_never_auto_selects(self, router_env):
+        _, router, _ = router_env
+        with patch.object(router, "_send_request") as send:
+            result = router.route_request("tools/call", {"name": "ida_close", "arguments": {}})
+            assert "instance_id" in result["error"]
+            send.assert_not_called()
+
+    def test_close_rejects_managed_workers(self, router_env):
+        reg, router, _ = router_env
+        iid = reg.register(pid=43, port=7001, idb_path="/worker.i64", type="idalib")
+        with patch.object(router, "_send_request") as send:
+            result = router.route_request("tools/call", {
+                "name": "ida_close", "arguments": {"instance_id": iid, "expected_path": "/worker.i64"},
+            })
+            assert "idalib_close" in result["hint"]
+            send.assert_not_called()
+
     def test_auto_selects_single_instance(self, router_env):
         """With 1 instance, missing instance_id should auto-select (not error)."""
         reg, router, iid = router_env

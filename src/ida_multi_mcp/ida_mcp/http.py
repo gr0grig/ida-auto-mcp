@@ -1,6 +1,7 @@
 import html
 import json
 import re
+import threading
 import ida_netnode
 from urllib.parse import urlparse, parse_qs
 from typing import TypeVar, cast
@@ -104,6 +105,23 @@ apply_cors_policy(MCP_SERVER)
 
 
 class IdaMcpHttpRequestHandler(McpHttpRequestHandler):
+    # An exit request must let its own HTTP response reach the router before
+    # shutting down the listener. Never release it on a failed write.
+    request_context = threading.local()
+
+    def _handle_mcp_post(self, body: bytes):
+        self.request_context.handler = self
+        self.close_after_reply = None
+        try:
+            super()._handle_mcp_post(body)
+            if self.close_after_reply is not None:
+                self.wfile.flush()
+                self.close_after_reply.set_result(None)
+        finally:
+            if self.close_after_reply is not None and not self.close_after_reply.done():
+                self.close_after_reply.cancel()
+            del self.request_context.handler
+
     def do_POST(self):
         """Handles POST requests."""
         if urlparse(self.path).path == "/config":

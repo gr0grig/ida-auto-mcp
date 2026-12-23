@@ -1,6 +1,6 @@
 # Tool Reference
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 [Documentation index](README.md)
 
@@ -51,9 +51,17 @@ Decompile functions and save results directly to files on disk. Requires `instan
 ### idalib_open(input_path, timeout, unsafe) *(IDA Pro only)*
 Open a binary in a new headless idalib session. After the database opens, the worker waits for auto-analysis and registers in the shared registry. A rejected input returns the IDA open error code and leaves the registry unchanged.
 
-### idb_save(instance_id, path)
+### idb_save(instance_id, path="")
 
-Save to the active database after editing names, types or comments. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a separate packed snapshot that can be reopened while the session continues.
+Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open.
+
+### ida_close(instance_id, expected_path)
+
+Use `list_instances()` to select the GUI process and `server_health(instance_id="ID")` to read its absolute `idb_path`. Pass that path unchanged as `expected_path`. The [router](../src/ida_multi_mcp/router.py) requires an explicit ID even when only one GUI instance is registered. The [plugin](../src/ida_multi_mcp/ida_mcp/api_core.py) saves in place and queues a normal exit without a confirmation dialog. A path mismatch, active debugger, temporary database flag or failed save leaves IDA open.
+
+The [HTTP handler](../src/ida_multi_mcp/ida_mcp/http.py) releases the queued exit after sending the reply. A result with `ok=true` and `close_scheduled=true` confirms the save and scheduling. Wait for the returned `pid` to exit before reopening the database. A database switch or failed response write cancels the queued exit. The tool never forcibly terminates the GUI.
+
+The [Windows GUI regression](../tests/test_gui_exit.py) runs on IDA Pro 9.2 and 9.5. It checks in-place saves, snapshot overwrite, edits saved on exit, path mismatch rejection and continued access to a second instance. Set `IDA_GUI` and `MSVC_X86_BIN` to run it. Only initial PE loading uses `-A`. Reopened databases use the ordinary GUI.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
 Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager returns an ownership error.

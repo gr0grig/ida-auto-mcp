@@ -68,6 +68,16 @@ def test_static_schemas_load():
     assert len(tools) > 40
 
 
+def test_gui_save_and_exit_schemas_are_available_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "rediscover_instances", lambda registry: [])
+    server = server_mod.IdaMultiMcpServer(str(tmp_path / "empty.json"))
+    tools = {t["name"]: t for t in server.server.registry.methods["tools/list"]()["tools"]}
+    assert set(tools["idb_save"]["inputSchema"]["required"]) == {"instance_id"}
+    schema = tools["ida_close"]
+    assert set(schema["inputSchema"]["required"]) == {"instance_id", "expected_path"}
+    assert "without dialogs" in schema["description"]
+
+
 def test_cpp_evidence_is_available_offline():
     tools = {t["name"]: t for t in server_mod._load_static_ida_tools()}
     schema = tools["cpp_evidence"]

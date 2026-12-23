@@ -47,6 +47,12 @@ class InstanceRouter:
         # Extract instance_id from params
         instance_id = params.get("arguments", {}).get("instance_id")
 
+        # Never infer the target of an exit request, even with one instance.
+        closing = method == "tools/call" and params.get("name") == "ida_close"
+        if closing and not instance_id:
+            return {"error": "ida_close requires an explicit instance_id.",
+                    "hint": "Select a GUI instance with list_instances()."}
+
         # Auto-select when exactly one instance is registered; require explicit
         # instance_id when 0 or 2+ to avoid cross-agent contention.
         if not instance_id:
@@ -78,6 +84,10 @@ class InstanceRouter:
                 return self._handle_expired_instance(instance_id, expired_info)
             else:
                 return self._handle_missing_instance(instance_id)
+
+        if closing and instance_info.get("type", "gui") != "gui":
+            return {"error": "ida_close requires a GUI instance.",
+                    "hint": "For a managed session use idb_save and idalib_close."}
 
         # Verify binary path (fallback check)
         if not self._verify_binary_path(instance_id, instance_info):

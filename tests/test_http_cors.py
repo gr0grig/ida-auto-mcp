@@ -56,6 +56,35 @@ def http_module(monkeypatch):
     return http, fake_server
 
 
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_exit_waits_for_its_own_http_reply(http_module, monkeypatch, disconnect):
+    from concurrent.futures import Future
+
+    http, _ = http_module
+    handler = http.IdaMcpHttpRequestHandler()
+    handler.wfile = MagicMock()
+    reply = Future()
+
+    def dispatch(self, body):
+        assert self.request_context.handler is handler
+        self.close_after_reply = reply
+
+    def flush():
+        assert not reply.done()
+        if disconnect:
+            raise BrokenPipeError()
+
+    monkeypatch.setattr(http.McpHttpRequestHandler, "_handle_mcp_post", dispatch, raising=False)
+    handler.wfile.flush.side_effect = flush
+    if disconnect:
+        with pytest.raises(BrokenPipeError):
+            handler._handle_mcp_post(b"")
+    else:
+        handler._handle_mcp_post(b"")
+    assert reply.done() and reply.cancelled() == disconnect
+    assert not hasattr(handler.request_context, "handler")
+
+
 class TestApplyCorsPolicy:
     def test_unrestricted(self, http_module):
         http, server = http_module

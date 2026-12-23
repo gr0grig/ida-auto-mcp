@@ -65,6 +65,7 @@ def ida_mcp_modules(monkeypatch):
 
     rpc = types.ModuleType("ida_multi_mcp.ida_mcp.rpc")
     rpc.tool = lambda func: func
+    rpc.unsafe = lambda func: func
     monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.rpc", rpc)
 
     sync = types.ModuleType("ida_multi_mcp.ida_mcp.sync")
@@ -121,6 +122,65 @@ def ida_mcp_modules(monkeypatch):
     api_core = importlib.import_module("ida_multi_mcp.ida_mcp.api_core")
     api_modify = importlib.import_module("ida_multi_mcp.ida_mcp.api_modify")
     return api_core, api_modify
+
+
+@pytest.fixture
+def exit_session(ida_mcp_modules, monkeypatch, tmp_path):
+    from concurrent.futures import Future
+
+    core, _ = ida_mcp_modules
+    rpc = sys.modules["ida_multi_mcp.ida_mcp.rpc"]
+    server = object()
+    rpc.MCP_SERVER = SimpleNamespace(_http_server=server)
+    dbg, pro = MagicMock(), MagicMock()
+    monkeypatch.setitem(sys.modules, "ida_dbg", dbg)
+    monkeypatch.setitem(sys.modules, "ida_pro", pro)
+    dbg.is_debugger_on.return_value = False
+    core.ida_kernwin.is_idaq.return_value = True
+    core.ida_loader.is_database_flag.return_value = False
+    path = str(tmp_path / "test.i64")
+    core.ida_loader.get_path.return_value = path
+    return core, server, path, Future(), dbg, pro
+
+
+@pytest.mark.parametrize("reason", ["save_false", "save_exception", "temporary", "debugger", "headless"])
+def test_refused_exit_does_not_queue_ui_request(exit_session, reason):
+    core, server, path, reply, dbg, pro = exit_session
+    if reason == "save_exception":
+        core.ida_loader.save_database.side_effect = OSError("disk full")
+    core.ida_loader.save_database.return_value = reason != "save_false"
+    core.ida_loader.is_database_flag.return_value = reason == "temporary"
+    core.ida_kernwin.is_idaq.return_value = reason != "headless"
+    dbg.is_debugger_on.return_value = reason == "debugger"
+    with pytest.raises(core.IDAError):
+        core._save_and_schedule_exit(path, server, reply)
+    core.ida_kernwin.execute_ui_requests.assert_not_called()
+    pro.qexit.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["cancel", "switch", "reopen", "debugger", "none"])
+def test_exit_rechecks_session_after_save(exit_session, change):
+    core, server, path, reply, dbg, pro = exit_session
+    result = core._save_and_schedule_exit(path, server, reply)
+    assert result["ok"] and result["close_scheduled"]
+    core.ida_loader.save_database.assert_called_once_with(None, 0)
+    callback, = core.ida_kernwin.execute_ui_requests.call_args.args[0]
+    assert callback() is True
+    pro.qexit.assert_not_called()
+    if change == "switch":
+        core.ida_loader.get_path.return_value = path + ".other"
+    if change == "reopen":
+        sys.modules["ida_multi_mcp.ida_mcp.rpc"].MCP_SERVER._http_server = object()
+    dbg.is_debugger_on.return_value = change == "debugger"
+    if change == "cancel":
+        reply.cancel()
+    else:
+        reply.set_result(None)
+    assert callback() is False
+    if change == "none":
+        pro.qexit.assert_called_once_with(0)
+    else:
+        pro.qexit.assert_not_called()
 
 
 class TestApiCoreLazyCaches:
