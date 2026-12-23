@@ -248,12 +248,18 @@ def test_instructions_are_advertised_on_initialize(srv):
         protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "t", "version": "0"}
     )
     assert result["instructions"] == _SERVER_INSTRUCTIONS
+    assert "Always work on the primary database through the interactive IDA GUI" in result["instructions"][:500]
+    assert "always GUI for the primary database" in result["instructions"]
+    assert "Only one agent may work on a given IDB at a time" in result["instructions"][:1000]
+    assert "Concurrent access by multiple agents can cause IDA to hang" in result["instructions"]
     assert "official upstream repositories" in result["instructions"]
     for heading in ("Full recovery checklist", "Structures and unions", "Global names and types", "Cross-module evidence"):
         assert heading in result["instructions"]
     assert "Give every local variable a meaningful name" in result["instructions"]
     assert "recover local types only" in result["instructions"]
     assert "FUNC_LIB" in result["instructions"]
+    for placeholder in ("unknown_libname_*", "sub_401A20_ReadHeader", "ReadHeader_sub_401A20"):
+        assert placeholder in result["instructions"]
     assert "backup_module.dll.i64" in result["instructions"]
     assert "Relaunch in the original mode" in result["instructions"]
     assert "Fix every decompilation failure" in result["instructions"]
