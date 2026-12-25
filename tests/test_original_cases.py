@@ -1089,3 +1089,87 @@ print(done=={addresses})"""
         assert not partial["complete"] and 0 < partial["next_index"] < 60, partial
         final = c.call("py_eval", **kw, timeout_sec=60)
         assert final["complete"] and final["stdout"].strip() == "True", final
+
+
+def test_group_constants(build):
+    with sample(build, fixture="scenarios") as c:
+        a = c.exports
+        c.types(tagValue="int __cdecl tagValue(int value)")
+        r = c.call("call_arguments", addr=a["tagValue"], arg_index=0)
+        assert len(r["groups"]["7"]) == 2 and len(r["groups"]["12"]) == 1, r
+        assert {x["site"] for x in r["calls"]} == set(r["groups"]["7"] + r["groups"]["12"])
+
+
+def test_segment_metadata(build):
+    with sample(build) as c:
+        start = "0x50000000"
+        assert c.call(
+            "segments",
+            action="create",
+            start=start,
+            end="0x50001000",
+            segment_class="DATA",
+            name="data1",
+            permissions="rw",
+            preview=False,
+        )["ok"]
+        assert c.call(
+            "segments",
+            action="edit",
+            start=start,
+            name="code1",
+            segment_class="CODE",
+            permissions="rx",
+            preview=False,
+        )["ok"]
+        row = next(x for x in c.call("segments")["segments"] if x["start"] == start)
+        assert (row["segment_class"], row["permissions"], row["name"]) == ("CODE", "rx", "code1"), row
+
+
+def test_rename_file(build, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(tmp_path))
+    with sample(build) as c:
+        rows = [dict(addr=c.exports[n], name="collision") for n in ["forward", "bump", "chain"]]
+        (tmp_path / "rename.json").write_text(json.dumps({"func": rows}), encoding="utf-8")
+        r = c.call("rename", input_file="rename.json", suffix_conflicts=True)
+        assert [x["name"] for x in r["func"]] == ["collision", "collision_2", "collision_3"], r
+        for row in r["func"]:
+            assert c.python(f"print(ida_name.get_name({row['addr']}))") == row["name"]
+
+
+def test_select_string_and_depth(build):
+    with sample(build, fixture="scenarios") as c:
+        a = c.exports
+        r = c.call("select_functions", roots=[a["layer3"]], depth=2, string="original-case-marker")
+        assert set(r["addrs"]) == {a[n] for n in ("layer3", "layer2", "layer1", "label")}, r
+
+
+def test_compact_file(build, tmp_path):
+    import re
+
+    with sample(build) as c:
+        c.types(read_index="int __cdecl read_index(unsigned x)")
+        full = c.code("read_index")
+        dest = tmp_path / "compact"
+        out = c.call(
+            "decompile_to_file",
+            addrs=[c.exports["read_index"]],
+            output_dir=str(dest),
+            allow_outside_cwd=True,
+            compact=True,
+        )
+        assert out["success"] == 1, out
+        compact = next(dest.glob("*.c")).read_text(encoding="utf-8")
+        assert "observe(" in compact and "return " in compact, compact
+        assert re.search(r"int v\d+;", full) and not re.search(r"int v\d+;", compact), (full, compact)
+
+
+def test_local_copy(build):
+    with sample(build, fixture="scenarios") as c:
+        c.types(
+            argument_copy="int __cdecl argument_copy(int base)", touch_size="void __cdecl touch_size(int *)"
+        )
+        r = c.call("auto_rename_locals", addrs=c.exports["argument_copy"], preview=False)
+        assert "baseCopy" in c.code("argument_copy"), r

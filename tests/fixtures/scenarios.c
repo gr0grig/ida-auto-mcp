@@ -51,3 +51,14 @@ API int reader_size(int size) {
     touch_size(&empty);
     return result + empty + result * empty;
 }
+
+
+API const char *label(void) {return "original-case-marker";}
+API int tagValue(int x) {return x*2;}
+API int callA(void) {return tagValue(7)+tagValue(12);}
+API int callB(void) {return tagValue(7)*3;}
+API int argument_copy(int base) {
+    int copy = base;
+    touch_size(&copy);
+    return copy;
+}
