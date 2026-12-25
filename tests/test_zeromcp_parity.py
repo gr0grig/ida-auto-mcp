@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ida_multi_mcp.vendor.zeromcp import McpServer as VendorMcpServer
+from ida_auto_mcp.vendor.zeromcp import McpServer as VendorMcpServer
 
 
 # ---------------------------------------------------------------------------
@@ -52,16 +52,16 @@ def _import_ida_mcp_zeromcp():
     """Import the ida_mcp zeromcp copy with IDA modules stubbed."""
     for name in ("idaapi", "ida_kernwin", "idc"):
         sys.modules.setdefault(name, MagicMock())
-    # ida_multi_mcp.ida_mcp.__init__ eagerly imports IDA-dependent submodules;
+    # ida_auto_mcp.ida_mcp.__init__ eagerly imports IDA-dependent submodules;
     # stub the package so only the zeromcp subpackage loads.
-    pkg = sys.modules.get("ida_multi_mcp.ida_mcp")
+    pkg = sys.modules.get("ida_auto_mcp.ida_mcp")
     if pkg is None:
         from pathlib import Path
-        root = Path(__file__).resolve().parents[1] / "src" / "ida_multi_mcp" / "ida_mcp"
-        pkg = types.ModuleType("ida_multi_mcp.ida_mcp")
+        root = Path(__file__).resolve().parents[1] / "src" / "ida_auto_mcp" / "ida_mcp"
+        pkg = types.ModuleType("ida_auto_mcp.ida_mcp")
         pkg.__path__ = [str(root)]
-        sys.modules["ida_multi_mcp.ida_mcp"] = pkg
-    from ida_multi_mcp.ida_mcp.zeromcp.mcp import McpServer
+        sys.modules["ida_auto_mcp.ida_mcp"] = pkg
+    from ida_auto_mcp.ida_mcp.zeromcp.mcp import McpServer
     return McpServer
 
 

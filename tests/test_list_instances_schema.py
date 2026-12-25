@@ -28,7 +28,7 @@ class _DummyRegistry:
 
 class TestListInstancesStructuredContent(unittest.TestCase):
     def test_list_instances_returns_object_not_array(self):
-        from ida_multi_mcp.tools import management
+        from ida_auto_mcp.tools import management
 
         management.set_registry(_DummyRegistry())
         payload = management.list_instances()

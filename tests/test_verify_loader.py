@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-import ida_multi_mcp
-from ida_multi_mcp.__main__ import _loader_install_state
+import ida_auto_mcp
+from ida_auto_mcp.__main__ import _loader_install_state
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def ida_dir(tmp_path):
 
 
 def _packaged_bytes() -> bytes:
-    src = Path(ida_multi_mcp.__file__).parent / "plugin" / "ida_multi_mcp_loader.py"
+    src = Path(ida_auto_mcp.__file__).parent / "plugin" / "ida_auto_mcp_loader.py"
     return src.read_bytes()
 
 
@@ -45,7 +45,7 @@ class TestNotInstalled:
 
 class TestCopyInstall:
     def test_matching_copy_verifies(self, ida_dir):
-        (ida_dir / "plugins" / "ida_multi_mcp.py").write_bytes(_packaged_bytes())
+        (ida_dir / "plugins" / "ida_auto_mcp.py").write_bytes(_packaged_bytes())
 
         state = _loader_install_state(str(ida_dir))
 
@@ -54,7 +54,7 @@ class TestCopyInstall:
         assert state["installed_sha256"] == state["packaged_sha256"]
 
     def test_stale_copy_does_not_verify(self, ida_dir):
-        (ida_dir / "plugins" / "ida_multi_mcp.py").write_bytes(
+        (ida_dir / "plugins" / "ida_auto_mcp.py").write_bytes(
             _packaged_bytes() + b"\n# left over from an older version\n"
         )
 
@@ -69,7 +69,7 @@ class TestSymlinkInstall:
     def test_symlink_verifies_by_content_not_size(self, ida_dir, tmp_path):
         target = tmp_path / "loader_source.py"
         target.write_bytes(_packaged_bytes())
-        link = ida_dir / "plugins" / "ida_multi_mcp.py"
+        link = ida_dir / "plugins" / "ida_auto_mcp.py"
         _try_symlink(link, target)
 
         state = _loader_install_state(str(ida_dir))
@@ -80,7 +80,7 @@ class TestSymlinkInstall:
         assert state["match"] is True
 
     def test_dangling_symlink_is_not_reported_as_present(self, ida_dir, tmp_path):
-        link = ida_dir / "plugins" / "ida_multi_mcp.py"
+        link = ida_dir / "plugins" / "ida_auto_mcp.py"
         _try_symlink(link, tmp_path / "gone.py")
 
         state = _loader_install_state(str(ida_dir))

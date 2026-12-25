@@ -15,8 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_multi_mcp.tools import sim_score, similarity  # noqa: E402
-from ida_multi_mcp.tools import neural_backend  # noqa: E402
+from ida_auto_mcp.tools import sim_score, similarity  # noqa: E402
+from ida_auto_mcp.tools import neural_backend  # noqa: E402
 
 # semantic class -> unit vector; neural twins share a class (cosine 1.0)
 _SEM_VEC = {"reduce": [1.0, 0.0, 0.0], "crypto": [0.0, 1.0, 0.0], "misc": [0.0, 0.0, 1.0]}
@@ -142,7 +142,7 @@ class NeuralRecallTest(unittest.TestCase):
         self.assertNotIn("0xB", [r["addr"] for r in out["results"]])
 
     def test_index_status_reports_full_embed_progress(self):
-        from ida_multi_mcp.tools import index_store
+        from ida_auto_mcp.tools import index_store
         similarity.index_functions({"instance_id": "nn", "background": False})
         st = similarity.index_status({"instance_id": "nn"})
         self.assertEqual(st["embed_total"], 3)
@@ -152,7 +152,7 @@ class NeuralRecallTest(unittest.TestCase):
         self.assertEqual(len(index_store.read_vectors("sha-nn", similarity._registry_path())), 3)
 
     def test_partial_vectors_usable_then_resume(self):
-        from ida_multi_mcp.tools import index_store
+        from ida_auto_mcp.tools import index_store
         rp = similarity._registry_path()
         # phase 1: features only (neural off) -> index usable, zero vectors
         similarity._NEURAL = False

@@ -11,9 +11,9 @@ Last updated: 2026-12-25
 - Health: `health.py`
 - Cache: `cache.py`
 - CLI/Installer: `__main__.py`
-- Plugin Runtime: `plugin/ida_multi_mcp.py`
+- Plugin Runtime: `plugin/ida_auto_mcp.py`
 - IDA Tool Provider: `ida_mcp/*`
-- [Headless manager](../../../src/ida_multi_mcp/idalib_manager.py) and [worker](../../../src/ida_multi_mcp/idalib_worker.py)
+- [Headless manager](../../../src/ida_auto_mcp/idalib_manager.py) and [worker](../../../src/ida_auto_mcp/idalib_worker.py)
 
 ## Server Internal Decomposition
 - Management tools (local): `list_instances`, `refresh_tools`, `get_cached_output`, `decompile_to_file`
@@ -21,7 +21,7 @@ Last updated: 2026-12-25
 - MCP override: customization of `tools/list`, `tools/call`
 
 ## Plugin Internal Decomposition
-- Loader: `plugin/ida_multi_mcp_loader.py`
+- Loader: `plugin/ida_auto_mcp_loader.py`
 - Runtime plugin: HTTP server start/stop + registry registration
 - Registration adapter: `plugin/registration.py`
 - Lifecycle hooks: `IDB_Hooks.closebase`, `UI_Hooks.database_inited`

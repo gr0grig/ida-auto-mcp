@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from ida_multi_mcp import server as server_mod
+from ida_auto_mcp import server as server_mod
 
 SCHEMA_PATH = Path(server_mod.__file__).parent / "ida_tool_schemas.json"
 
@@ -36,7 +36,7 @@ def test_refresh_reloads_bundled_schemas_in_the_running_server(tmp_path, tmp_reg
         return {"name": name, "description": name,
                 "inputSchema": {"type": "object", "properties": {}}}
     path.write_text(json.dumps([schema("first")]), encoding="utf-8")
-    server = server_mod.IdaMultiMcpServer(str(tmp_registry.registry_path))
+    server = server_mod.IdaAutoMcpServer(str(tmp_registry.registry_path))
     def request(method, params):
         response = server.server.registry.dispatch(
             {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -70,7 +70,7 @@ def test_static_schemas_load():
 
 def test_gui_save_and_exit_schemas_are_available_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "rediscover_instances", lambda registry: [])
-    server = server_mod.IdaMultiMcpServer(str(tmp_path / "empty.json"))
+    server = server_mod.IdaAutoMcpServer(str(tmp_path / "empty.json"))
     tools = {t["name"]: t for t in server.server.registry.methods["tools/list"]()["tools"]}
     assert set(tools["idb_save"]["inputSchema"]["required"]) == {"instance_id"}
     schema = tools["ida_close"]
@@ -133,7 +133,7 @@ def test_older_peer_does_not_replace_current_bundled_documentation(monkeypatch,t
              'outputSchema':{'type':'object'}}
     monkeypatch.setattr(server_mod,'_load_static_ida_tools',lambda:[current])
     tmp_registry.register(pid=123,port=12345,idb_path='old.i64')
-    server=server_mod.IdaMultiMcpServer(str(tmp_registry.registry_path))
+    server=server_mod.IdaAutoMcpServer(str(tmp_registry.registry_path))
     old={'name':'py_eval','description':'Old documentation','inputSchema':{'type':'object','properties':{'code':{'type':'string'}}}}
     extra={'name':'peer_extension','description':'Additional tool','inputSchema':{'type':'object','properties':{}}}
     monkeypatch.setattr(server,'_discover_ida_tools',lambda instance:[old,extra])
@@ -207,7 +207,7 @@ def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):
 def test_compact_mixed_types_protect_source():
     import runpy
     from pathlib import Path
-    compact = runpy.run_path(str(Path(__file__).parents[1] / "src/ida_multi_mcp/ida_mcp/compact_view.py"))["compact_pseudocode"]
+    compact = runpy.run_path(str(Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/compact_view.py"))["compact_pseudocode"]
     original = """void read()
 {
   Obj v3; // (Obj *)variable

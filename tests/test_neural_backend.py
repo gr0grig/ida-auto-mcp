@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_multi_mcp.tools import neural_backend  # noqa: E402
+from ida_auto_mcp.tools import neural_backend  # noqa: E402
 
 _SKIP_REASON = "torch/transformers not installed (optional [neural] extra)"
 

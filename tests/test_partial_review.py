@@ -1,7 +1,7 @@
 import random
 
-from ida_multi_mcp.tools.build_match import fingerprint, match_functions
-from ida_multi_mcp.tools.partial_review import ReviewIndex, align_ranges, landmarks
+from ida_auto_mcp.tools.build_match import fingerprint, match_functions
+from ida_auto_mcp.tools.partial_review import ReviewIndex, align_ranges, landmarks
 
 
 def record(ea, chunks):

@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- `torch`/`transformers` stay optional — no module-level `import torch` anywhere in `src/ida_multi_mcp/`; every existing and new use is inside a function body — spec §Approach, `neural_backend.py`'s existing pattern.
+- `torch`/`transformers` stay optional — no module-level `import torch` anywhere in `src/ida_auto_mcp/`; every existing and new use is inside a function body — spec §Approach, `neural_backend.py`'s existing pattern.
 - No change to what gets embedded (still every valid function — the "anchor-gated selective embedding" idea was evaluated and dropped; see spec §v1→v2) and no change to `sim_score.py`'s scoring/blending — spec §Non-goals.
 - No new persisted formats or schema changes to the vectors sidecar (`index_store.py`'s `append_vectors`/`read_vectors`) — untouched, spec §Non-goals.
 - No "tiny real `BertConfig`" model-instantiation test tier — this repo's existing tests never instantiate a real `transformers` model; new tests either need zero torch (pure logic) or use a hand-mocked `_load()` returning fake-but-real small tensors, never a real HF model load — spec §Non-goals, §Testing.
@@ -21,8 +21,8 @@
 
 ## File Structure
 
-- **Modify**: `src/ida_multi_mcp/tools/neural_backend.py` — `_load()`'s device selection extracted to `_select_device()`; `JTransBackend.embed_batch()` rewritten for real batching.
-- **Modify**: `src/ida_multi_mcp/tools/similarity.py` — two call sites (`index_functions()`'s sync branch, `_start_background`'s `_run()`) gain an empty-`valid_addrs` guard around the `_embed_incremental()` call only.
+- **Modify**: `src/ida_auto_mcp/tools/neural_backend.py` — `_load()`'s device selection extracted to `_select_device()`; `JTransBackend.embed_batch()` rewritten for real batching.
+- **Modify**: `src/ida_auto_mcp/tools/similarity.py` — two call sites (`index_functions()`'s sync branch, `_start_background`'s `_run()`) gain an empty-`valid_addrs` guard around the `_embed_incremental()` call only.
 - **Create**: `tests/test_neural_backend.py` — new file, `_select_device()` unit tests + batching-equivalence test (both torch-gated).
 - **Modify**: `tests/test_similarity_neural.py` — two new regression tests (sync-branch skip-on-empty, background-branch bookkeeping-stays-correct-on-empty).
 
@@ -31,7 +31,7 @@
 ## Task 1: Extract `_select_device()` and add MPS support
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/neural_backend.py:78-97` (`_load`)
+- Modify: `src/ida_auto_mcp/tools/neural_backend.py:78-97` (`_load`)
 - Create: `tests/test_neural_backend.py`
 
 **Interfaces:**
@@ -53,7 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_multi_mcp.tools import neural_backend  # noqa: E402
+from ida_auto_mcp.tools import neural_backend  # noqa: E402
 
 _SKIP_REASON = "torch/transformers not installed (optional [neural] extra)"
 
@@ -96,14 +96,14 @@ if __name__ == "__main__":
 - [ ] **Step 2: Run test to verify it fails**
 
 ```bash
-cd /Users/merozemory/projects/MeroZemory/ida-multi-mcp
+cd /path/to/ida-auto-mcp
 python3 -m pytest tests/test_neural_backend.py -v
 ```
-Expected: if `torch`/`transformers` are NOT installed in your environment, all three tests report `SKIPPED` (not a failure — this confirms the skip gate itself works; proceed to Step 3 regardless, since the code must be correct whether or not this particular environment can execute it). If they ARE installed, all three FAIL with `AttributeError: module 'ida_multi_mcp.tools.neural_backend' has no attribute '_select_device'`.
+Expected: if `torch`/`transformers` are NOT installed in your environment, all three tests report `SKIPPED` (not a failure — this confirms the skip gate itself works; proceed to Step 3 regardless, since the code must be correct whether or not this particular environment can execute it). If they ARE installed, all three FAIL with `AttributeError: module 'ida_auto_mcp.tools.neural_backend' has no attribute '_select_device'`.
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/neural_backend.py`, add `_select_device` immediately before `_load` (before line 78's `@functools.lru_cache(maxsize=2)`):
+In `src/ida_auto_mcp/tools/neural_backend.py`, add `_select_device` immediately before `_load` (before line 78's `@functools.lru_cache(maxsize=2)`):
 ```python
 def _select_device() -> str:
     import torch
@@ -147,7 +147,7 @@ Expected: PASS (or SKIPPED, consistently with Step 2's result — if your enviro
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/neural_backend.py tests/test_neural_backend.py
+git add src/ida_auto_mcp/tools/neural_backend.py tests/test_neural_backend.py
 git commit -m "feat: add MPS device support to the neural embedding backend
 
 Extracts device selection out of _load() into a standalone _select_device()
@@ -161,7 +161,7 @@ device selection unit-testable without instantiating a model."
 ## Task 2: Real batched inference in `JTransBackend.embed_batch`
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/neural_backend.py:111-123` (`JTransBackend.embed_batch`)
+- Modify: `src/ida_auto_mcp/tools/neural_backend.py:111-123` (`JTransBackend.embed_batch`)
 - Test: `tests/test_neural_backend.py` (extend)
 
 **Interfaces:**
@@ -256,7 +256,7 @@ Expected: `test_empty_list_returns_empty_without_torch` PASSES already (the empt
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/neural_backend.py`, replace `embed_batch` (current lines 111-123):
+In `src/ida_auto_mcp/tools/neural_backend.py`, replace `embed_batch` (current lines 111-123):
 ```python
     def embed_batch(self, token_lists: list[list[str]]) -> list[list[float]]:
         """token_lists -> unit-normalized [CLS] vectors (list[list[float]])."""
@@ -285,7 +285,7 @@ Expected: all PASS (or SKIP consistently, if torch isn't installed in this envir
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/neural_backend.py tests/test_neural_backend.py
+git add src/ida_auto_mcp/tools/neural_backend.py tests/test_neural_backend.py
 git commit -m "feat: make JTransBackend.embed_batch actually batched
 
 Was a per-item Python loop (one tokenizer call + one forward pass per
@@ -301,7 +301,7 @@ unchanged; this fixes what happens to each chunk once it gets here."
 ## Task 3: Defensive empty-input guard around `_embed_incremental`
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/similarity.py:337-353` (`index_functions()`'s sync branch), `:396-404` (`_start_background`'s `_run()`, phase-2 block)
+- Modify: `src/ida_auto_mcp/tools/similarity.py:337-353` (`index_functions()`'s sync branch), `:396-404` (`_start_background`'s `_run()`, phase-2 block)
 - Test: `tests/test_similarity_neural.py` (extend)
 
 **Interfaces:**
@@ -384,7 +384,7 @@ Add to `tests/test_similarity_neural.py`, after the existing `NeuralRecallTest` 
         self.assertEqual(st["embed_total"], 0)
 ```
 
-Add `from ida_multi_mcp.tools import neural_backend` is already imported at the top of this file (line 19) — no new import needed for these two tests.
+Add `from ida_auto_mcp.tools import neural_backend` is already imported at the top of this file (line 19) — no new import needed for these two tests.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -395,7 +395,7 @@ Expected: `test_sync_branch_skips_embedding_for_zero_valid_functions` FAILS with
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/similarity.py`, in `index_functions()`'s sync branch, change:
+In `src/ida_auto_mcp/tools/similarity.py`, in `index_functions()`'s sync branch, change:
 ```python
     neural = False
     if _neural_enabled():
@@ -447,7 +447,7 @@ Expected: both new tests PASS; every pre-existing test in `test_similarity_neura
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/similarity.py tests/test_similarity_neural.py
+git add src/ida_auto_mcp/tools/similarity.py tests/test_similarity_neural.py
 git commit -m "fix: skip neural embedding entirely for zero valid functions
 
 _embed_incremental() unconditionally called neural_backend.get_backend()
@@ -469,7 +469,7 @@ resolving to \"done\"."
 - [ ] **Step 1: Run the complete test suite**
 
 ```bash
-cd /Users/merozemory/projects/MeroZemory/ida-multi-mcp
+cd /path/to/ida-auto-mcp
 python3 -m pytest tests/ -v
 ```
 Expected: every test PASSES or SKIPS cleanly (torch-gated tests skip if `[neural]` isn't installed in this environment) — no FAILs, no ERRORs.
@@ -479,7 +479,7 @@ Expected: every test PASSES or SKIPS cleanly (torch-gated tests skip if `[neural
 This is a one-time manual check (per the design spec's Non-goals — no permanent real-model test infrastructure), not an automated test:
 ```bash
 python3 -c "
-from ida_multi_mcp.tools import neural_backend
+from ida_auto_mcp.tools import neural_backend
 if neural_backend.is_available():
     backend = neural_backend.get_backend()
     vecs = backend.embed_batch([['mov.rr', 'add.ri', 'ret.'], ['push.r', 'pop.r']])

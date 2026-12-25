@@ -2,7 +2,7 @@
 
 import pytest
 
-from ida_multi_mcp.tools import management
+from ida_auto_mcp.tools import management
 
 
 class _DummyRegistry:

@@ -13,7 +13,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ROOT / "src/ida_multi_mcp/ida_mcp"
+MODULES = ROOT / "src/ida_auto_mcp/ida_mcp"
 sys.path.insert(0, str(MODULES))
 from cpp_android_runtime import normalized_digest  # noqa: E402
 

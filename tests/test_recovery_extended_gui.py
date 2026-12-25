@@ -376,7 +376,7 @@ def test_management_headless(build, tmp_path, monkeypatch):
 
     if not HEADLESS:
         pytest.skip("IDL and non-interactive process checks")
-    from ida_multi_mcp.tools import database as db
+    from ida_auto_mcp.tools import database as db
 
     first = build("decomp_extended")
     second = tmp_path / "other.dll"

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from ida_multi_mcp.cache import ResponseCache
+from ida_auto_mcp.cache import ResponseCache
 
 
 class TestStore:

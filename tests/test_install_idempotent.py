@@ -15,12 +15,12 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestInstallIdempotent(unittest.TestCase):
     def _run_install(self, home):
-        from ida_multi_mcp.__main__ import install_mcp_servers
-        with mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)):
+        from ida_auto_mcp.__main__ import install_mcp_servers
+        with mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)):
             install_mcp_servers(quiet=True)
 
     def test_reinstall_is_idempotent(self):
-        from ida_multi_mcp.__main__ import SERVER_NAME
+        from ida_auto_mcp.__main__ import SERVER_NAME
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -46,7 +46,7 @@ class TestInstallIdempotent(unittest.TestCase):
                 os.environ.update(old_env)
 
     def test_replace_notifies_when_entry_differs(self):
-        from ida_multi_mcp.__main__ import SERVER_NAME
+        from ida_auto_mcp.__main__ import SERVER_NAME
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -59,14 +59,14 @@ class TestInstallIdempotent(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            from ida_multi_mcp.__main__ import install_mcp_servers
+            from ida_auto_mcp.__main__ import install_mcp_servers
             old_env = dict(os.environ)
             try:
                 os.environ["HOME"] = str(home)
                 os.environ["USERPROFILE"] = str(home)
                 printed = []
                 with (
-                    mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)),
+                    mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)),
                     mock.patch("builtins.print", side_effect=lambda *a, **k: printed.append(" ".join(map(str, a)))),
                 ):
                     install_mcp_servers(quiet=False)

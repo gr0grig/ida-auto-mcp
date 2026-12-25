@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from ida_multi_mcp.registry import (
+from ida_auto_mcp.registry import (
     InstanceRegistry,
     MAX_INSTANCES,
     ALLOWED_HOSTS,

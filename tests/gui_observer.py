@@ -28,7 +28,7 @@ def install():
     import importlib
     import idaapi
     import ida_typeinf
-    from ida_multi_mcp.ida_sdk import select_sdk
+    from ida_auto_mcp.ida_sdk import select_sdk
 
     # Both bindings may be installed. Only the binding used by IDA owns the application.
     QtWidgets = select_sdk(idaapi.get_kernel_version(), ida_typeinf).qt_widgets()

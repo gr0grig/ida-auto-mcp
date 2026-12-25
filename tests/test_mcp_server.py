@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ida_multi_mcp.vendor.zeromcp.mcp import McpServer, McpToolError
+from ida_auto_mcp.vendor.zeromcp.mcp import McpServer, McpToolError
 
 
 @pytest.fixture

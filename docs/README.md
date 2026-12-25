@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 ## Start here
 
-1. [Install the package and verify the loader](installation.md). The MCP client starts the [stdio server](cli.md). You can read the [recovery guide](../src/ida_multi_mcp/recovery-guide.md) with `get_instructions()` before opening a database.
+1. [Install the package and verify the loader](installation.md). The MCP client starts the [stdio server](cli.md). You can read the [recovery guide](../src/ida_auto_mcp/recovery-guide.md) with `get_instructions()` before opening a database.
 2. **Choose the requested mode.** Use the GUI for the primary database by default. Follow an explicit request for CLI, headless or another mode. Use a disposable headless worker for tests by default.
 3. Call `list_instances()`. If the database is already open, select its `instances[].id` and check its `type` and PID. Otherwise use the table below. Keep one agent per database, including reads.
 4. Call `server_health(instance_id="ID")` with the selected ID. Confirm the absolute `idb_path`, `ida_version` and `sdk_adapter`. Wait for new analysis with `analysis_wait(instance_id="ID")` before relying on function counts or references. Start with `survey_binary(instance_id="ID")`.
@@ -21,7 +21,7 @@ See [saving, backups and reconnection](recovery-workflows.md#session-checklist) 
 
 - [GitHub updates and hot reload](updates.md)
 - [All bundled tools by task](tool-index.md) and [parameters, examples and limits](tools.md)
-- [Recovery workflows](recovery-workflows.md) and [the checklist served to MCP clients](../src/ida_multi_mcp/recovery-guide.md#full-recovery-checklist)
+- [Recovery workflows](recovery-workflows.md) and [the checklist served to MCP clients](../src/ida_auto_mcp/recovery-guide.md#full-recovery-checklist)
 - [Cross-build transfers](tools.md#cross-build-function-transfer), [function similarity](function-similarity-usage.md) and [performance](performance.md)
 - [Troubleshooting](troubleshooting.md) and [architecture](architecture.md)
 

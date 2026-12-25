@@ -1,4 +1,4 @@
-"""Shared fixtures for ida-multi-mcp test suite."""
+"""Shared fixtures for ida-auto-mcp test suite."""
 
 import sys
 from pathlib import Path
@@ -11,8 +11,8 @@ if str(SRC_ROOT) not in sys.path:
 
 import pytest
 
-from ida_multi_mcp.registry import InstanceRegistry
-from ida_multi_mcp.cache import ResponseCache
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.cache import ResponseCache
 
 
 @pytest.fixture
@@ -66,12 +66,12 @@ def isolated_gui_profile(request, monkeypatch):
     profile = request.getfixturevalue("tmp_path_factory").mktemp("gui_profile")
     plugins = profile / "plugins"
     plugins.mkdir(parents=True)
-    loader = plugins / "ida_multi_mcp.py"
-    shutil.copyfile(SRC_ROOT / "ida_multi_mcp" / "plugin" / "ida_multi_mcp_loader.py", loader)
+    loader = plugins / "ida_auto_mcp.py"
+    shutil.copyfile(SRC_ROOT / "ida_auto_mcp" / "plugin" / "ida_auto_mcp_loader.py", loader)
     observer = Path(__file__).with_name("gui_observer.py").resolve()
     with loader.open("a", encoding="utf-8") as stream:
         stream.write(f"\nimport runpy\nrunpy.run_path({str(observer)!r})\n")
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(profile / "registry.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(profile / "registry.json"))
     monkeypatch.setenv("IDAUSR", str(profile))
     monkeypatch.setenv("PYTHONPATH", str(SRC_ROOT), prepend=os.pathsep)
     monkeypatch.setenv("MCP_TEST_DIALOG_DIR", str(profile))

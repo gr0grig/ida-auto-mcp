@@ -13,14 +13,14 @@ This contract defines the central MCP server's tool schema federation and large-
 
 ## Worker SDK selection
 
-- The [worker compatibility module](../../../src/ida_multi_mcp/ida_mcp/compat.py) selects an [SDK adapter](../../../src/ida_multi_mcp/ida_sdk.py) in its own IDA process. The central server never selects a version on behalf of a worker.
+- The [worker compatibility module](../../../src/ida_auto_mcp/ida_mcp/compat.py) selects an [SDK adapter](../../../src/ida_auto_mcp/ida_sdk.py) in its own IDA process. The central server never selects a version on behalf of a worker.
 - `server_health` returns the kernel string as `ida_version` and the selected implementation as `sdk_adapter`. The identifiers `ida-9.0`, `ida-9.1`, `ida-9.2`, `ida-9.3`, `ida-9.4` and `ida-9.5` match exact major and minor releases, including patch and service pack variants. Other releases select `generic`. This indicates capability checks, without a claim of full support.
 - The same tool names and parameter schemas apply to all workers. Version-specific SDK return values are normalized before reaching the tools. A declaration with a populated type and an empty identifier can succeed. Resolving a named header function additionally requires an identifier.
 - IDA 9.0 SP0 accepts an undo record in bytes and lacks a readable action label. Its adapter keeps only the last guarded token within the worker and invalidates it on IDB edits. Later versions verify the top label through the SDK. Neither mechanism is a backup.
 - See [adapter tests](../../../tests/test_compat_fallbacks.py) and [live worker checks](../../../tests/test_coverage_gui.py).
 
 ## Conditional file inputs
-[Server-side input resolution](../../../src/ida_multi_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
+[Server-side input resolution](../../../src/ida_auto_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
 
 ## Output Rules
 - Large outputs may be served as preview + cache pagination.
@@ -31,10 +31,10 @@ This contract defines the central MCP server's tool schema federation and large-
 
 ## Python Execution Contexts
 
-- [Checkpoint execution](../../../src/ida_multi_mcp/ida_mcp/api_python.py) binds an identifier to the same code and optional list data within a context. With a list the cursor advances after each successful item. Without data the worker retains a generator and suspends at simple loop boundaries. An interrupted or failed generator cannot resume. Neither mode guarantees interruption inside a single long native operation. Resetting the context discards both forms of checkpoint.
+- [Checkpoint execution](../../../src/ida_auto_mcp/ida_mcp/api_python.py) binds an identifier to the same code and optional list data within a context. With a list the cursor advances after each successful item. Without data the worker retains a generator and suspends at simple loop boundaries. An interrupted or failed generator cannot resume. Neither mode guarantees interruption inside a single long native operation. Resetting the context discards both forms of checkpoint.
 - During Python evaluation the request thread rejects interactive `ask_*` calls on patched IDA modules, captures their message and warning calls and suppresses rename warnings. A GUI timer may dismiss only recognized warnings through the same token checks used by `instance_dialogs`. Direct native dialogs and previously imported aliases can bypass Python wrappers. See [scenario checks](../../../tests/test_original_cases.py) and [dialog checks](../../../tests/test_lazy_cache_init.py).
 
-- The [central server](../../../src/ida_multi_mcp/server.py) may advertise scoped file arguments for `py_eval` only when configured. It converts these to inline code and JSON data before routing. The selected worker retains its normal execution policy.
+- The [central server](../../../src/ida_auto_mcp/server.py) may advertise scoped file arguments for `py_eval` only when configured. It converts these to inline code and JSON data before routing. The selected worker retains its normal execution policy.
 - Each evaluation receives its own `mcp_data` input and built-in print capture. No global process stream is redirected.
 - `py_eval` without `context_id` uses a fresh namespace; existing stateless callers retain their behavior.
 - `py_context(action="create")` creates an explicit isolated namespace and returns an opaque `context_id`. Passing that ID to `py_eval` retains user variables, function globals, mutable objects, and imported IDA modules between calls.
@@ -47,9 +47,9 @@ This contract defines the central MCP server's tool schema federation and large-
 - With a checkpoint, completed units advance the in-memory cursor. A failed unit blocks automatic continuation. Inspect `actions`, `next_index` and side effects before choosing `retry` for a list item, `skip` for a suspended iteration or item, or `restart` to explicitly replay from the beginning. An exhausted generator after a failure outside a loop requires a restart. `skipped` identifies omitted units even after completion.
 - Failed or cancelled execution may leave partial Python bindings and IDB mutations. `last_status` reports `new`, `running`, `ok`, `error`, or `cancelled`; it does not imply rollback.
 
-Implementation and verification: `src/ida_multi_mcp/ida_mcp/api_python.py`, `src/ida_multi_mcp/plugin/ida_multi_mcp.py`, `tests/test_python_contexts.py`, `tests/test_py_eval_semantics.py`, and `tests/test_plugin_headless_detection.py`.
+Implementation and verification: `src/ida_auto_mcp/ida_mcp/api_python.py`, `src/ida_auto_mcp/plugin/ida_auto_mcp.py`, `tests/test_python_contexts.py`, `tests/test_py_eval_semantics.py`, and `tests/test_plugin_headless_detection.py`.
 
 ## Traceability
-- Tool cache/federation: `src/ida_multi_mcp/server.py`
-- Served English descriptions: API tool docstrings plus `src/ida_multi_mcp/ida_tool_schemas.json`; verified by `tests/test_static_tool_schemas.py`.
-- Cache model: `src/ida_multi_mcp/cache.py`
+- Tool cache/federation: `src/ida_auto_mcp/server.py`
+- Served English descriptions: API tool docstrings plus `src/ida_auto_mcp/ida_tool_schemas.json`; verified by `tests/test_static_tool_schemas.py`.
+- Cache model: `src/ida_auto_mcp/cache.py`

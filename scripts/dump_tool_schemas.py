@@ -1,4 +1,4 @@
-"""Regenerate src/ida_multi_mcp/ida_tool_schemas.json from a live IDA instance.
+"""Regenerate src/ida_auto_mcp/ida_tool_schemas.json from a live IDA instance.
 
 The router falls back to this file for tools/list when no IDA instance is
 connected - which is exactly when an agent is deciding what to do. The schemas
@@ -25,10 +25,10 @@ SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-OUT_PATH = SRC / "ida_multi_mcp" / "ida_tool_schemas.json"
+OUT_PATH = SRC / "ida_auto_mcp" / "ida_tool_schemas.json"
 
-from ida_multi_mcp.registry import InstanceRegistry  # noqa: E402
-from ida_multi_mcp.server import IdaMultiMcpServer  # noqa: E402
+from ida_auto_mcp.registry import InstanceRegistry  # noqa: E402
+from ida_auto_mcp.server import IdaAutoMcpServer  # noqa: E402
 
 
 def fetch_schemas(instance_id: str | None) -> list[dict]:
@@ -36,7 +36,7 @@ def fetch_schemas(instance_id: str | None) -> list[dict]:
     instances = registry.list_instances()
     if not instances:
         raise SystemExit(
-            "No IDA instances registered. Start IDA with the ida-multi-mcp plugin "
+            "No IDA instances registered. Start IDA with the ida-auto-mcp plugin "
             "and load a binary first."
         )
     if instance_id is None:
@@ -47,7 +47,7 @@ def fetch_schemas(instance_id: str | None) -> list[dict]:
             f"Instance {instance_id!r} not found. Available: {', '.join(instances)}"
         )
 
-    server = IdaMultiMcpServer()
+    server = IdaAutoMcpServer()
     schemas = server._discover_ida_tools(info)
     if not schemas:
         raise SystemExit(f"Instance {instance_id!r} returned no tools.")

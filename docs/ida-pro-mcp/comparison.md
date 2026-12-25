@@ -1,8 +1,8 @@
-# ida-pro-mcp (upstream) vs ida-multi-mcp — Comparison
+# ida-pro-mcp (upstream) vs ida-auto-mcp — Comparison
 
-Last updated: 2026-07-25 (upstream commit `9236fc6`, reviewed range `d80ed7f..9236fc6` = 88 non-merge commits)
+Last updated: 2026-12-25 (upstream commit `9236fc6`, reviewed range `d80ed7f..9236fc6` = 88 non-merge commits)
 
-This document tracks what upstream fixes ida-multi-mcp has NOT yet adopted, and where the
+This document tracks what upstream fixes ida-auto-mcp has NOT yet adopted, and where the
 two projects have diverged architecturally.
 
 ## How to refresh this document
@@ -16,7 +16,7 @@ git -C _ref/ida-pro-mcp log --no-merges --oneline <last-reviewed>..origin/main -
 
 Only `src/ida_pro_mcp/ida_mcp/**` is shared code. Upstream's `server.py`, `installer.py`,
 `idalib_server.py`, `idalib_supervisor.py`, and `worker_lifecycle.py` have no counterpart
-here — ida-multi-mcp has its own router, registry, and subprocess manager.
+here — ida-auto-mcp has its own router, registry, and subprocess manager.
 
 ---
 
@@ -28,7 +28,7 @@ process, requires an explicit `database` argument on every tool call, and adopts
 already-running worker or GUI for the same path instead of opening a second one.
 
 Both projects have converged on explicit session routing. The remaining difference is
-discovery: ida-multi-mcp's IDA plugin auto-registers each GUI instance into a shared file
+discovery: ida-auto-mcp's IDA plugin auto-registers each GUI instance into a shared file
 registry (`~/.ida-mcp/instances.json`), so the client needs no per-database endpoint
 configuration; upstream routes through a supervisor process that owns the workers.
 
@@ -155,7 +155,7 @@ return actionable messages instead of bare failures. Applies to our `api_analysi
 
 | Upstream change | Why it does not apply |
 |---|---|
-| `c028108`, `8545e80`, `22aae5f`, `9fd8d89`, `420cfdb`, `2c4c65b`, `8a0820c`, `e9ccaba` — supervisor architecture | ida-multi-mcp's router + file registry + subprocess-per-binary model already covers this ground differently |
+| `c028108`, `8545e80`, `22aae5f`, `9fd8d89`, `420cfdb`, `2c4c65b`, `8a0820c`, `e9ccaba` — supervisor architecture | ida-auto-mcp's router + file registry + subprocess-per-binary model already covers this ground differently |
 | `e12fbb5` — stale strings cache when switching binaries | Our `idalib_worker.py` is one binary per process; there is no in-process database switch to invalidate |
 | `492a569` — SIGTERM/SIGINT handler deadlock in `idalib_server` | Our worker's handler calls `sys.exit(0)` rather than `MCP_SERVER.stop()`, so it does not block on `HTTPServer.shutdown()` |
 | `54b0566`, `e802b32` — `rpc.py` truncation metadata | `_install_tools_call_patch()` is disabled here (`rpc.py:155`); the router owns truncation |
@@ -188,7 +188,7 @@ return actionable messages instead of bare failures. Applies to our `api_analysi
 
 ---
 
-## ida-multi-mcp Unique Features (Not in Upstream)
+## ida-auto-mcp Unique Features (Not in Upstream)
 
 | Feature | Description |
 |---|---|

@@ -21,7 +21,7 @@ Last updated: 2026-12-25
 - Rationale: prevents cross-contamination in multi-agent environments
 
 ## ADR-005 Static + Dynamic Schema Hybrid
-- The [server](../../../src/ida_multi_mcp/server.py) uses the installed schemas for bundled tools and discovers additional tools from peers. See [Tool Federation v1.5](../contracts/tool_contract.md#schema-rules).
+- The [server](../../../src/ida_auto_mcp/server.py) uses the installed schemas for bundled tools and discovers additional tools from peers. See [Tool Federation v1.5](../contracts/tool_contract.md#schema-rules).
 - Rationale: improves UX while IDA is disconnected and preserves version compatibility
 
 ## ADR-006 Output Truncation and Caching

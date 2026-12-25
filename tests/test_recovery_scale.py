@@ -288,13 +288,13 @@ def test_mixed_versions(build, tmp_path, monkeypatch, request):
             return
         import copy
         import time
-        from ida_multi_mcp.health import is_process_alive
+        from ida_auto_mcp.health import is_process_alive
 
         monkeypatch.setenv("IDADIR", parent_dir)
         version = adapters[1].removeprefix("ida-")
         verified = left.call("idb_verify", path=str(db), version=version)
         assert verified["ok"] and verified["compared"] and verified["version"] == version, verified
-        from ida_multi_mcp.tools import database as db_tools
+        from ida_auto_mcp.tools import database as db_tools
 
         def cleanup_pending():
             proc = db_tools._pending.pop(db.resolve(), None)

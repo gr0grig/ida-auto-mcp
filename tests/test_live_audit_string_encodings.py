@@ -7,7 +7,7 @@ import pytest
 
 
 def load_reader(raw):
-    path=Path(__file__).parents[1]/'src/ida_multi_mcp/ida_mcp/api_memory.py'
+    path=Path(__file__).parents[1]/'src/ida_auto_mcp/ida_mcp/api_memory.py'
     nodes = [node for node in ast.parse(path.read_text(encoding='utf-8')).body
              if isinstance(node, ast.FunctionDef) and node.name in ('get_string', '_read_terminated_text')]
     for node in nodes:

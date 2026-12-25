@@ -6,8 +6,8 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from ida_multi_mcp.registry import InstanceRegistry
-from ida_multi_mcp.router import InstanceRouter
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.router import InstanceRouter
 
 FP = {"algorithm": "sha256", "digest": "a" * 64}
 
@@ -92,7 +92,7 @@ class TestBinaryPathVerification:
 
     def test_match(self, router_env):
         _, router, iid = router_env
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value=self._mock_metadata("test.exe")):
             result = router._verify_binary_path(
                 iid, {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP})
@@ -100,7 +100,7 @@ class TestBinaryPathVerification:
 
     def test_mismatch(self, router_env):
         _, router, iid = router_env
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value=self._mock_metadata("other.exe")):
             result = router._verify_binary_path(
                 iid, {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP})
@@ -109,7 +109,7 @@ class TestBinaryPathVerification:
     def test_query_fails_returns_false(self, router_env):
         """When identity cannot be verified, do not forward requests."""
         _, router, iid = router_env
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value=None):
             result = router._verify_binary_path(
                 iid, {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP})
@@ -119,7 +119,7 @@ class TestBinaryPathVerification:
 class TestVerificationCache:
     def test_cache_hit(self, router_env):
         _, router, iid = router_env
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value={"module": "test.exe", "input_fingerprint": FP}) as mock_query:
             info = {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP}
             router._verify_binary_path(iid, info)
@@ -129,7 +129,7 @@ class TestVerificationCache:
     def test_cache_expiry(self, router_env):
         _, router, iid = router_env
         router._cache_timeout = 0  # expire immediately
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value={"module": "test.exe", "input_fingerprint": FP}) as mock_query:
             info = {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP}
             router._verify_binary_path(iid, info)
@@ -141,7 +141,7 @@ class TestVerificationCache:
         """Failed queries must not grant a window of unchecked routing."""
         _, router, iid = router_env
         info = {"binary_name": "test.exe", "host": "127.0.0.1", "port": 7000, "input_fingerprint": FP}
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value=None):
             first = router._verify_binary_path(iid, info)
             second = router._verify_binary_path(iid, info)
@@ -163,7 +163,7 @@ class TestSendRequest:
         mock_conn = MagicMock()
         mock_conn.getresponse.return_value = mock_response
 
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value={"module": "test.exe", "input_fingerprint": FP}):
             with patch("http.client.HTTPConnection", return_value=mock_conn):
                 resp = router.route_request("tools/call", {
@@ -184,7 +184,7 @@ class TestSendRequest:
 
     def test_connection_failure(self, router_env):
         _, router, iid = router_env
-        with patch("ida_multi_mcp.router.query_binary_identity",
+        with patch("ida_auto_mcp.router.query_binary_identity",
                    return_value={"module": "test.exe", "input_fingerprint": FP}):
             with patch("http.client.HTTPConnection",
                        side_effect=ConnectionRefusedError):
@@ -264,7 +264,7 @@ def test_missing_identity_status_requires_exact_listener(router_env):
     def route(name):
         return router.route_request("tools/call",dict(name=name,arguments=dict(instance_id=iid)))
     listener={"pid":45,"idb_path":"/broken.i64","input_fingerprint":None}
-    with patch("ida_multi_mcp.router.query_binary_identity",return_value=listener),patch.object(router,"_send_request",return_value={"sent":True}):
+    with patch("ida_auto_mcp.router.query_binary_identity",return_value=listener),patch.object(router,"_send_request",return_value={"sent":True}):
         assert route("operation_status")["sent"]
         assert route("cancel_operation")["reason"]=="registration_missing_identity"
         listener["pid"]=46

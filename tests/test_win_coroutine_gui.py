@@ -142,7 +142,7 @@ def test_pe_coroutines(compiler, arch, tmp_path, monkeypatch):
     snapshot = 0x30000000
     blob = b"".join(v.to_bytes(width, "little") for pair in pairs for v in pair)
     saved = tmp_path / "reopened.i64"
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
     monkeypatch.setenv("_NT_SYMBOL_PATH", str(tmp_path))
 
     def verify(client):
@@ -227,7 +227,7 @@ def test_folded_destroy(compiler, arch, tmp_path, monkeypatch):
     first, destroy = states["suspended"]
     second, same = states["twin"]
     assert first != second and destroy == same
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
     monkeypatch.setenv("_NT_SYMBOL_PATH", str(tmp_path))
     snapshot = 0x30000000
     blob = b"".join(

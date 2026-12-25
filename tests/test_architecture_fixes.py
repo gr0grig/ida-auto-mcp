@@ -14,8 +14,8 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestArchitectureFixes(unittest.TestCase):
     def test_expired_reason_uses_reason_key(self):
-        from ida_multi_mcp.registry import InstanceRegistry
-        from ida_multi_mcp.router import InstanceRouter
+        from ida_auto_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.router import InstanceRouter
 
         with tempfile.TemporaryDirectory() as td:
             registry = InstanceRegistry(os.path.join(td, "instances.json"))
@@ -40,7 +40,7 @@ class TestArchitectureFixes(unittest.TestCase):
             self.assertEqual(resp["reason"], "process_dead")
 
     def test_registry_recovers_from_corrupted_json(self):
-        from ida_multi_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.registry import InstanceRegistry
 
         with tempfile.TemporaryDirectory() as td:
             registry_path = os.path.join(td, "instances.json")
@@ -55,7 +55,7 @@ class TestArchitectureFixes(unittest.TestCase):
             self.assertTrue(corrupt_files)
 
     def test_default_registry_path_honors_env(self):
-        from ida_multi_mcp.registry import InstanceRegistry, REGISTRY_PATH_ENV
+        from ida_auto_mcp.registry import InstanceRegistry, REGISTRY_PATH_ENV
 
         with tempfile.TemporaryDirectory() as td:
             custom = os.path.join(td, "custom-instances.json")
@@ -71,12 +71,12 @@ class TestArchitectureFixes(unittest.TestCase):
                     os.environ[REGISTRY_PATH_ENV] = old
 
     def test_decompile_to_file_avoids_filename_collision(self):
-        from ida_multi_mcp.server import IdaMultiMcpServer
+        from ida_auto_mcp.server import IdaAutoMcpServer
 
         with tempfile.TemporaryDirectory() as td:
             registry_path = os.path.join(td, "instances.json")
             out_dir = os.path.join(td, "out")
-            server = IdaMultiMcpServer(registry_path=registry_path)
+            server = IdaAutoMcpServer(registry_path=registry_path)
 
             def fake_route_request(_method, params):
                 name = params.get("name")
@@ -109,13 +109,13 @@ class TestArchitectureFixes(unittest.TestCase):
 
     def test_cmd_install_returns_error_on_missing_package(self):
         import builtins
-        from ida_multi_mcp import __main__ as cli
+        from ida_auto_mcp import __main__ as cli
 
         args = type("Args", (), {"ida_dir": None})()
         real_import = builtins.__import__
 
         def fake_import(name, *a, **kw):
-            if name == "ida_multi_mcp":
+            if name == "ida_auto_mcp":
                 raise ImportError("simulated missing package")
             return real_import(name, *a, **kw)
 

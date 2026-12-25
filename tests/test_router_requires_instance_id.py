@@ -14,8 +14,8 @@ class TestRouterRequiresInstanceId(unittest.TestCase):
     def test_auto_selects_when_single_instance(self):
         """With exactly 1 instance, omitting instance_id should auto-select it
         (may fail connecting, but should NOT return 'Missing instance_id' error)."""
-        from ida_multi_mcp.registry import InstanceRegistry
-        from ida_multi_mcp.router import InstanceRouter
+        from ida_auto_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.router import InstanceRouter
 
         with tempfile.TemporaryDirectory() as td:
             registry_path = os.path.join(td, "instances.json")
@@ -34,8 +34,8 @@ class TestRouterRequiresInstanceId(unittest.TestCase):
 
     def test_route_request_errors_without_instance_id_multiple(self):
         """With 2+ instances, omitting instance_id should return an error."""
-        from ida_multi_mcp.registry import InstanceRegistry
-        from ida_multi_mcp.router import InstanceRouter
+        from ida_auto_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.router import InstanceRouter
 
         with tempfile.TemporaryDirectory() as td:
             registry_path = os.path.join(td, "instances.json")

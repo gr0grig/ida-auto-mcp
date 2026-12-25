@@ -283,13 +283,13 @@ def test_discard(build, save):
     script = f"""
 import idapro,os
 from pathlib import Path
-from ida_multi_mcp.idalib_worker import _open_verified
+from ida_auto_mcp.idalib_worker import _open_verified
 _open_verified(idapro,Path({str(path)!r}))
-from ida_multi_mcp.ida_mcp import api_core
+from ida_auto_mcp.ida_mcp import api_core
 import ida_bytes,ida_kernwin
 assert not ida_kernwin.is_idaq()
 from concurrent.futures import Future
-from ida_multi_mcp.ida_mcp.rpc import MCP_SERVER
+from ida_auto_mcp.ida_mcp.rpc import MCP_SERVER
 from unittest.mock import patch
 assert ida_bytes.set_cmt({ea},"session edit",0)
 reply, server, queue = Future(), object(), []
@@ -1105,10 +1105,10 @@ def test_narrow_stack(call_dll):
 
 
 def test_missing_identity_refresh(build, tmp_path, monkeypatch):
-    from ida_multi_mcp.registry import InstanceRegistry
-    from ida_multi_mcp.router import InstanceRouter
-    from ida_multi_mcp import health
-    from ida_multi_mcp.tools import database as db
+    from ida_auto_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.router import InstanceRouter
+    from ida_auto_mcp import health
+    from ida_auto_mcp.tools import database as db
 
     with database(build("decomp_extended"), create=True) as (c, path):
         active = InstanceRegistry().get_instance(c.instance)
@@ -1248,9 +1248,9 @@ def test_open_and_reuse(build, tmp_path, monkeypatch):
     from contextlib import ExitStack
     from types import SimpleNamespace
     from pathlib import Path
-    from ida_multi_mcp.registry import InstanceRegistry
-    from ida_multi_mcp.router import InstanceRouter
-    from ida_multi_mcp.tools import database as db
+    from ida_auto_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.router import InstanceRouter
+    from ida_auto_mcp.tools import database as db
 
     target = tmp_path / "reopen.i64"
     with database(build("decomp_callsite"), create=True) as (c, _):

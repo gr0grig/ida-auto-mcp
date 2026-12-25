@@ -1,6 +1,6 @@
 # 04 — Neural Semantic Track (design)
 
-Last updated: 2026-07-07
+Last updated: 2026-12-25
 Status: Draft — implementation-ready design (empirically motivated)
 
 This design adds a **learned semantic embedding** to break the ceiling the
@@ -62,7 +62,7 @@ similar_functions(scope=..., neural=True)
   weight `neural`, tuned empirically like every other weight).
 
 ## 3. Where it runs & how it's obtained (on-demand)
-- New optional extra: `pip install ida-multi-mcp[neural]` → installs
+- New optional extra: `pip install ida-auto-mcp[neural]` → installs
   `torch`/`onnxruntime` + tokenizer deps. Absent → similarity works in its
   current non-neural form; neural tools report "install the [neural] extra".
 - Model weights are **downloaded on first use** (HuggingFace hub or a pinned URL)

@@ -118,7 +118,7 @@ def check_tables(client, case, native, width):
     ),
 )
 def test_covariant_thunks(case, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path, src=FIXTURES / "cpp_covariant.cpp")
     with binary.open("rb") as file:
         ident = file.read(5)
@@ -133,7 +133,7 @@ def test_covariant_thunks(case, tmp_path, monkeypatch):
 
 
 def test_covariant_requires_matching_null_guard(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     case = "gcc-ppc64v1-elf-pie-stripped"
     binary, native = compile_fixture(case, tmp_path, src=FIXTURES / "cpp_covariant.cpp")
     with live_session(binary, load_exports=False) as client:
@@ -170,7 +170,7 @@ def test_covariant_requires_matching_null_guard(tmp_path, monkeypatch):
 
 
 def test_invalid_covariant_symbol_offsets(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(
         "gcc-elf", tmp_path, src=FIXTURES / "cpp_covariant.cpp"
     )

@@ -933,7 +933,7 @@ def check_m68k_evidence(c, native, case):
 
 @pytest.mark.parametrize("case", CASES)
 def test_cpp_artifacts(case, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path)
     saved = tmp_path / "cpp.i64"
     windows = "elf" not in case
@@ -1226,7 +1226,7 @@ assert ida_funcs.get_func({entry}).start_ea == {entry}""")
     ["gcc-sh4-elf-stripped", "gcc54-sh4-elf-stripped", "gcc64-sh4eb-elf-stripped"],
 )
 def test_sh4_register_and_thunk_evidence(case, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path)
     with live_session(binary, load_exports=False) as c:
 
@@ -1288,7 +1288,7 @@ def test_sh4_register_and_thunk_evidence(case, tmp_path, monkeypatch):
     ["gcc30-hppa-elf-stripped", "gcc33-hppa-elf-stripped", "gcc-hppa-elf-stripped"],
 )
 def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path)
     descriptor, gp = native["primary_descriptor"]
     table, _, code = native["primary"]
@@ -1306,7 +1306,7 @@ def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
             td = int(method()["type_descriptor"], 16)
             reloc = int(
                 c.python(f"""import ida_bytes
-from ida_multi_mcp.ida_mcp.cpp_elf_copy import dynamic_image
+from ida_auto_mcp.ida_mcp.cpp_elf_copy import dynamic_image
 _, tags, mapped = dynamic_image((15,))
 size = tags[8]
 start = mapped(tags[7], size)
@@ -1329,7 +1329,7 @@ print(r)""")
         if case.startswith(("gcc30-", "gcc33-")):
             # Preserve the IDA-resolved word and change only the ELF relocation type.
             c.python(f"""import ida_bytes
-from ida_multi_mcp.ida_mcp.cpp_elf_copy import dynamic_image
+from ida_auto_mcp.ida_mcp.cpp_elf_copy import dynamic_image
 _, tags, mapped = dynamic_image((15,))
 size = tags[2]
 start = mapped(tags[23], size)
@@ -1342,7 +1342,7 @@ ida_bytes.patch_byte(places[0] + 7, 0)""")
 
 
 def test_ppc64v1_rejects_damaged_descriptor(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture("clang19-ppc64v1-elf-stripped", tmp_path)
     table, _, code = native["primary"]
     descriptor, toc = native["primary_descriptor"]
@@ -1365,7 +1365,7 @@ def test_ppc64v1_rejects_damaged_descriptor(tmp_path, monkeypatch):
 
 
 def test_ppc64v1_call_requires_matching_toc(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture("gcc-ppc64v1-elf-O2", tmp_path)
     descriptor = native["via_right"][0]
     entry = native["via_right_code"][0]
@@ -1394,7 +1394,7 @@ print(loads[0])""")
 
 
 def test_ppc64v1_thunk_requires_restored_stack(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture("clang19-ppc64v1-elf-stripped", tmp_path)
     table, _, entry = native["shared"]
     with live_session(binary, load_exports=False) as c:
@@ -1417,7 +1417,7 @@ print(adds[0])""")
 
 
 def test_relative_table_requires_rtti_proxy(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture("clang-riscv64-elf-relative-stripped", tmp_path)
     table = native["primary"][0]
     with live_session(binary, load_exports=False) as c:
@@ -1438,7 +1438,7 @@ def test_relative_table_requires_rtti_proxy(tmp_path, monkeypatch):
 
 
 def test_riscv_thunk_requires_receiver_chain(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture("gcc-riscv64-elf-stripped", tmp_path)
     table, _, entry = native["shared"]
     with live_session(binary, load_exports=False) as c:
@@ -1477,7 +1477,7 @@ def test_m68k_copy_relocation(tmp_path, monkeypatch):
     assert blob.count(pattern) == 1
     file_offset = blob.index(pattern)
     ea = hex(native["primary"][0])
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         relocation = int(
             c.python(
@@ -1535,7 +1535,7 @@ def test_macho_cpp_evidence(target, tmp_path, monkeypatch):
     group = symbols["__ZTVN6sample6GadgetE"]
     target_ea = symbols["__ZN6sample6Gadget4leftEv"]
     td = symbols["__ZTIN6sample6GadgetE"]
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "macho.i64"
 
     def verify(client):
@@ -1591,7 +1591,7 @@ def test_historical_vc80_runtime(arch, tmp_path, monkeypatch):
         re.search(r"Name: \?\?_7bad_cast@std@@6B@\s+RVA: (0x[0-9A-Fa-f]+)", exports)[1],
         16,
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
         row = c.call("cpp_evidence", addr=hex(base + rva))
@@ -1608,7 +1608,7 @@ def test_historical_vc80_runtime(arch, tmp_path, monkeypatch):
 @pytest.mark.parametrize("case", ["msvc-x64", "gcc-elf"])
 def test_cpp_symbol_pages_and_invalid_links(case, tmp_path, monkeypatch):
     binary, native = compile_fixture(case, tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
@@ -1695,7 +1695,7 @@ def test_historical_gnu_runtime(tmp_path, monkeypatch):
         fields = line.split()
         if len(fields) == 3:
             names[fields[2].split("@")[0]] = int(fields[0], 16)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
         row = c.call("cpp_evidence", addr=hex(base + names["_ZTVSt8bad_cast"] + 16))
@@ -1769,7 +1769,7 @@ def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
     symbols = {name: ea for name, ea, _ in compile_ti_fixture(endian, tmp_path)}
     group = symbols["_ZTV4Both"]
     td = symbols["_ZTI4Both"]
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
 
     def verify(c):
         cursor = ""
@@ -1885,7 +1885,7 @@ def test_ti_c6000_exceptions(endian, tmp_path, monkeypatch):
             return address
 
         expected[fn] = [resolve(label) for label in labels]
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
 
     def verify(c):
         cursor = ""

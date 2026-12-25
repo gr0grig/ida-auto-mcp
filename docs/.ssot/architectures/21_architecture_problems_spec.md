@@ -7,8 +7,8 @@
 
 
 ## Scope
-- Subject: current `ida-multi-mcp` architecture (2026-02-17)
-- Evidence sources: existing SSOT documents + actual code (`src/ida_multi_mcp/**`) + tests (`tests/**`)
+- Subject: current `ida-auto-mcp` architecture (2026-02-17)
+- Evidence sources: existing SSOT documents + actual code (`src/ida_auto_mcp/**`) + tests (`tests/**`)
 - Goal: identify problems in the current structure/features and finalize impact and remediation spec
 
 ## Severity Criteria
@@ -23,8 +23,8 @@
 
 #### AP-P0-01 Expiry-reason field key mismatch causes cause-tracking failure
 - Evidence:
-  - `src/ida_multi_mcp/registry.py:244` stores `expired.reason`
-  - `src/ida_multi_mcp/router.py:189`, `src/ida_multi_mcp/router.py:199` look up `expire_reason`
+  - `src/ida_auto_mcp/registry.py:244` stores `expired.reason`
+  - `src/ida_auto_mcp/router.py:189`, `src/ida_auto_mcp/router.py:199` look up `expire_reason`
 - Problem:
   - Expiry reason is always reported as `unknown`, polluting recovery guidance.
 - Impact:
@@ -34,8 +34,8 @@
 
 #### AP-P0-02 User-specified registry path diverges from plugin registration path
 - Evidence:
-  - Server/CLI support `--registry`: `src/ida_multi_mcp/__main__.py:909`, `src/ida_multi_mcp/__main__.py:925`
-  - Plugin registration uses a fixed path only: `src/ida_multi_mcp/plugin/registration.py:28`, `src/ida_multi_mcp/plugin/registration.py:50`, `src/ida_multi_mcp/plugin/registration.py:73`
+  - Server/CLI support `--registry`: `src/ida_auto_mcp/__main__.py:909`, `src/ida_auto_mcp/__main__.py:925`
+  - Plugin registration uses a fixed path only: `src/ida_auto_mcp/plugin/registration.py:28`, `src/ida_auto_mcp/plugin/registration.py:50`, `src/ida_auto_mcp/plugin/registration.py:73`
 - Problem:
   - Launching the server with a custom registry causes the IDA plugin to register in a different file, making instances invisible.
 - Impact:
@@ -46,7 +46,7 @@
 ### P1
 
 #### AP-P1-01 Corrupt registry JSON halts all functionality
-- Evidence: `src/ida_multi_mcp/registry.py:65-66`
+- Evidence: `src/ida_auto_mcp/registry.py:65-66`
 - Problem:
   - `json.load` exceptions are not recovered, so a single file corruption can fail all commands.
 - Impact:
@@ -55,7 +55,7 @@
   - On corruption detection, quarantine as backup (`instances.json.bak`) and auto-recover to the default structure.
 
 #### AP-P1-02 decompile_to_file single-mode filename collisions drop results
-- Evidence: `src/ida_multi_mcp/server.py:433-437`
+- Evidence: `src/ida_auto_mcp/server.py:433-437`
 - Problem:
   - With same-name functions (namespace/overload/demangle collisions), earlier files are overwritten.
 - Impact:
@@ -65,8 +65,8 @@
 
 #### AP-P1-03 Binary-change verification is filename-based, allowing false positives/negatives
 - Evidence:
-  - Name comparison: `src/ida_multi_mcp/router.py:122-123`
-  - Uses name rather than path: `src/ida_multi_mcp/router.py:88-89`
+  - Name comparison: `src/ida_auto_mcp/router.py:122-123`
+  - Uses name rather than path: `src/ida_auto_mcp/router.py:88-89`
 - Problem:
   - Same-filename samples under different paths can be incorrectly judged as matching.
 - Impact:
@@ -75,7 +75,7 @@
   - Strengthen via composite verification of `module` + `input_file` + `idb_path`.
 
 #### AP-P1-04 Fail-open policy on binary verification permits stale routing
-- Evidence: `src/ida_multi_mcp/router.py:118-120`
+- Evidence: `src/ida_auto_mcp/router.py:118-120`
 - Problem:
   - Requests still pass when metadata lookup fails, risking misrouting to a stale instance.
 - Impact:
@@ -84,7 +84,7 @@
   - At minimum, return a `warning` meta; or provide a configurable strict mode (default strict recommended).
 
 #### AP-P1-05 Install flow continues to succeed after prerequisite ImportError
-- Evidence: install continues after `src/ida_multi_mcp/__main__.py:811-814` (`:815+`)
+- Evidence: install continues after `src/ida_auto_mcp/__main__.py:811-814` (`:815+`)
 - Problem:
   - Even with missing dependencies, plugin deployment and success messages proceed.
 - Impact:
@@ -93,7 +93,7 @@
   - On prerequisite failure, exit non-zero and abort installation.
 
 #### AP-P1-06 Uninstall recursively removes the entire `~/.ida-mcp` directory
-- Evidence: `src/ida_multi_mcp/__main__.py:866-869`
+- Evidence: `src/ida_auto_mcp/__main__.py:866-869`
 - Problem:
   - Risk of over-deletion if future state files / operational metadata are stored there.
 - Impact:
@@ -104,7 +104,7 @@
 ### P2
 
 #### AP-P2-01 Pre-validating `active_instance` before IDA tool execution conflicts with the routing contract
-- Evidence: `src/ida_multi_mcp/server.py:223-230`
+- Evidence: `src/ida_auto_mcp/server.py:223-230`
 - Problem:
   - Actual routing is based on explicit `instance_id`, yet a failed pre-check for `active` can reject the entire call.
 - Impact:
@@ -125,8 +125,8 @@
 
 #### AP-P2-03 decompile_to_file lacks safeguards for large-scale execution
 - Evidence:
-  - `all=true` path: `src/ida_multi_mcp/server.py:340-379`
-  - IDA single-thread constraint: `src/ida_multi_mcp/ida_mcp/sync.py:129-136`
+  - `all=true` path: `src/ida_auto_mcp/server.py:340-379`
+  - IDA single-thread constraint: `src/ida_auto_mcp/ida_mcp/sync.py:129-136`
 - Problem:
   - For binaries with many functions, long blocking effectively halts the service.
 - Impact:
@@ -135,7 +135,7 @@
   - Enforce function-count caps, confirmation prompts, and progress + cancellation support.
 
 #### AP-P2-04 Router error responses lose the actual instance_id
-- Evidence: `src/ida_multi_mcp/router.py:163` (`instance_info.get("id", "unknown")`)
+- Evidence: `src/ida_auto_mcp/router.py:163` (`instance_info.get("id", "unknown")`)
 - Problem:
   - `instance_info` has no `id` field, so `unknown` is recorded in most cases.
 - Impact:
@@ -145,8 +145,8 @@
 
 #### AP-P2-05 health cleanup function's timeout parameter is effectively unused
 - Evidence:
-  - Signature: `src/ida_multi_mcp/health.py:96`
-  - Logic uses only process-alive: `src/ida_multi_mcp/health.py:116-121`
+  - Signature: `src/ida_auto_mcp/health.py:96`
+  - Logic uses only process-alive: `src/ida_auto_mcp/health.py:116-121`
 - Problem:
   - API contract does not match behavior.
 - Impact:
@@ -156,8 +156,8 @@
 
 #### AP-P2-06 Install messaging/commands do not match actual CLI flags
 - Evidence:
-  - Loader text: `src/ida_multi_mcp/plugin/ida_multi_mcp_loader.py:13` (`ida-multi-mcp install`)
-  - Actual CLI is `--install`: `src/ida_multi_mcp/__main__.py:889`
+  - Loader text: `src/ida_auto_mcp/plugin/ida_auto_mcp_loader.py:13` (`ida-auto-mcp install`)
+  - Actual CLI is `--install`: `src/ida_auto_mcp/__main__.py:889`
 - Problem:
   - Mis-operation possible during on-site install.
 - Impact:
@@ -169,8 +169,8 @@
 
 #### AP-P3-01 Registry/cache access-permission hardening is unspecified
 - Evidence:
-  - No permission policy at registry creation: `src/ida_multi_mcp/registry.py:37`
-  - Cache is plaintext in-memory; protection boundaries poorly documented: `src/ida_multi_mcp/cache.py`
+  - No permission policy at registry creation: `src/ida_auto_mcp/registry.py:37`
+  - Cache is plaintext in-memory; protection boundaries poorly documented: `src/ida_auto_mcp/cache.py`
 - Problem:
   - Unclear least-privilege policy in local multi-user environments.
 - Impact:

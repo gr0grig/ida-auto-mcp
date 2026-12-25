@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [Examples and parameters](tools.md) · [Recovery workflows](recovery-workflows.md)
 
-The [server](../src/ida_multi_mcp/server.py) advertises **143 bundled tools** without IDA Library and **147** when it detects the library. These totals include the same 127 [worker tools](../src/ida_multi_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
+The [server](../src/ida_auto_mcp/server.py) advertises **143 bundled tools** without IDA Library and **147** when it detects the library. These totals include the same 127 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
 
 ## Central server
 

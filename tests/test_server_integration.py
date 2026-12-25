@@ -1,4 +1,4 @@
-"""Integration tests for server.py — IdaMultiMcpServer end-to-end."""
+"""Integration tests for server.py — IdaAutoMcpServer end-to-end."""
 
 import json
 import os
@@ -6,15 +6,15 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from ida_multi_mcp.server import IdaMultiMcpServer
+from ida_auto_mcp.server import IdaAutoMcpServer
 
 
 @pytest.fixture
 def server(tmp_path):
-    """IdaMultiMcpServer with isolated registry and mocked network."""
-    with patch("ida_multi_mcp.server.rediscover_instances", return_value=[]):
-        with patch("ida_multi_mcp.server.cleanup_stale_instances", return_value=[]):
-            srv = IdaMultiMcpServer(registry_path=str(tmp_path / "inst.json"))
+    """IdaAutoMcpServer with isolated registry and mocked network."""
+    with patch("ida_auto_mcp.server.rediscover_instances", return_value=[]):
+        with patch("ida_auto_mcp.server.cleanup_stale_instances", return_value=[]):
+            srv = IdaAutoMcpServer(registry_path=str(tmp_path / "inst.json"))
             # Force a refresh so the tool cache is populated
             srv._refresh_tools()
             yield srv
@@ -81,7 +81,7 @@ class TestRecoveryGuide:
         assert len(parts) > 1 and "".join(parts) == guide
 
     def test_unicode_and_end_offset(self, server, monkeypatch):
-        monkeypatch.setattr("ida_multi_mcp.server._SERVER_INSTRUCTIONS", "aЖ😀\nb")
+        monkeypatch.setattr("ida_auto_mcp.server._SERVER_INSTRUCTIONS", "aЖ😀\nb")
         for offset, text, next_offset in [(1, "Ж😀", 3), (3, "\nb", None), (5, "", None)]:
             result = _call(server, "tools/call", {
                 "name": "get_instructions", "arguments": {"offset": offset, "size": 2},
@@ -123,7 +123,7 @@ class TestToolsCall:
         assert result["isError"] is True
 
     def test_get_cached_output_hit(self, server):
-        from ida_multi_mcp.cache import get_cache
+        from ida_auto_mcp.cache import get_cache
         cache = get_cache()
         cid = cache.store("test content here", tool_name="test")
         resp = _call(server, "tools/call",
@@ -135,7 +135,7 @@ class TestToolsCall:
 
     def test_ida_tool_no_instances(self, server):
         """IDA tool call with no connected instances shows helpful error."""
-        with patch("ida_multi_mcp.server.rediscover_instances", return_value=[]):
+        with patch("ida_auto_mcp.server.rediscover_instances", return_value=[]):
             resp = _call(server, "tools/call",
                          {"name": "decompile",
                           "arguments": {"addr": "0x1000", "instance_id": "x"}})
@@ -248,12 +248,12 @@ class TestProxiedTruncation:
 # ---------------------------------------------------------------------------
 class TestSchemaPreservingPreview:
     def test_small_value_returned_unchanged(self):
-        from ida_multi_mcp.server import _schema_preserving_preview
+        from ida_auto_mcp.server import _schema_preserving_preview
         value = [1, 2, 3]
         assert _schema_preserving_preview(value, 1000) is value
 
     def test_list_truncated_to_budget(self):
-        from ida_multi_mcp.server import _schema_preserving_preview, _json_text
+        from ida_auto_mcp.server import _schema_preserving_preview, _json_text
         value = [{"name": f"func_{i:04d}", "addr": hex(0x400000 + i)} for i in range(500)]
         result = _schema_preserving_preview(value, 1000)
         assert isinstance(result, list)
@@ -263,7 +263,7 @@ class TestSchemaPreservingPreview:
         assert result == value[: len(result)]
 
     def test_nested_preview_shares_one_serialized_budget(self):
-        from ida_multi_mcp.server import _json_text, _schema_preserving_preview
+        from ida_auto_mcp.server import _json_text, _schema_preserving_preview
         rows = [{"code": "x" * 900} for _ in range(50)]
         value = {"result": {"rows": rows}, "stdout": '\n"Ж' * 100, "ok": True}
         preview = _schema_preserving_preview(value, 1024)
@@ -274,18 +274,18 @@ class TestSchemaPreservingPreview:
         assert len(value["result"]["rows"]) == 50
 
     def test_preview_retains_fields_when_minimum_exceeds_budget(self):
-        from ida_multi_mcp.server import _schema_preserving_preview
+        from ida_auto_mcp.server import _schema_preserving_preview
         value = {"result": {"rows": ["large" * 100]}, "count": 1}
         assert _schema_preserving_preview(value, 1) == {"result": {"rows": []}, "count": 1}
 
     def test_string_truncated(self):
-        from ida_multi_mcp.server import _schema_preserving_preview
+        from ida_auto_mcp.server import _schema_preserving_preview
         assert _schema_preserving_preview("x" * 100, 10) == "x" * 10
 
     def test_linear_not_quadratic(self):
         """A large list must truncate quickly (was O(n^2) re-serialization)."""
         import time
-        from ida_multi_mcp.server import _schema_preserving_preview
+        from ida_auto_mcp.server import _schema_preserving_preview
         value = [{"k": i, "data": "y" * 50} for i in range(50_000)]
         start = time.monotonic()
         result = _schema_preserving_preview(value, 10_000)

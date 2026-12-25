@@ -11,7 +11,7 @@ Last updated: 2026-12-25
 
 ## Mitigations
 - Large-output truncation + cache pagination
-- For a full export, the [server](../../../src/ida_multi_mcp/server.py) pages through `list_funcs` in batches of 500.
+- For a full export, the [server](../../../src/ida_auto_mcp/server.py) pages through `list_funcs` in batches of 500.
 - Stale cleanup reduces unnecessary routing
 
 ## Scaling Limits

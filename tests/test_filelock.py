@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from ida_multi_mcp.filelock import FileLock, FileLockTimeout
+from ida_auto_mcp.filelock import FileLock, FileLockTimeout
 
 
 class TestFileLock:
@@ -96,7 +96,7 @@ class TestFileLock:
 
 def test_interrupted_os_acquire_closes_descriptor(tmp_path, monkeypatch):
     import os
-    from ida_multi_mcp.filelock import FileLock
+    from ida_auto_mcp.filelock import FileLock
 
     lock = FileLock(str(tmp_path / "audit.lock"))
     opened = []

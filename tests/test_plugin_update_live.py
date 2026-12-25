@@ -7,15 +7,15 @@ import time
 
 import pytest
 
-from ida_multi_mcp import __version__
+from ida_auto_mcp import __version__
 from test_decomp_scan_gui import build as build, live_session, HEADLESS, pytestmark  # noqa: F401
 
 
 @pytest.fixture
 def isolated_package(tmp_path, monkeypatch):
     folder = tmp_path / "package"
-    root = folder / "ida_multi_mcp"
-    src = Path(__file__).resolve().parents[1] / "src" / "ida_multi_mcp"
+    root = folder / "ida_auto_mcp"
+    src = Path(__file__).resolve().parents[1] / "src" / "ida_auto_mcp"
     shutil.copytree(src, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     # Installation discovery in the child must never select the user's real update directory.
     bootstrap = root / "_release.py"
@@ -26,7 +26,7 @@ def isolated_package(tmp_path, monkeypatch):
     if HEADLESS:
         monkeypatch.chdir(folder)
     else:
-        loader = Path(os.environ["IDAUSR"]) / "plugins" / "ida_multi_mcp.py"
+        loader = Path(os.environ["IDAUSR"]) / "plugins" / "ida_auto_mcp.py"
         loader.write_text(f"import sys\nsys.path.insert(0, {str(folder)!r})\n" +
                           loader.read_text("utf-8"), encoding="utf-8")
     return root
@@ -92,7 +92,7 @@ def test_github_install_and_reopen(build, isolated_package):
 
 @pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_NETWORK"), reason="interactive GitHub update")
 def test_menu_update_messages(request, build, isolated_package):
-    from ida_multi_mcp.plugin.update_menu import ACTION
+    from ida_auto_mcp.plugin.update_menu import ACTION
     from test_gui_exit import database
 
     emulate_older_install(isolated_package)
@@ -127,8 +127,8 @@ def test_menu_update_messages(request, build, isolated_package):
 
 @pytest.mark.skipif(not HEADLESS, reason="headless worker policy")
 def test_reload_keeps_unsafe_tools_disabled(build, isolated_package):
-    from ida_multi_mcp.idalib_manager import IdalibManager
-    from ida_multi_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.idalib_manager import IdalibManager
+    from ida_auto_mcp.registry import InstanceRegistry
     from test_decomp_scan_gui import Client
 
     manager = IdalibManager(InstanceRegistry())

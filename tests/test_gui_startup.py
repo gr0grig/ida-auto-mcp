@@ -10,9 +10,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from ida_multi_mcp import gui_startup as startup
-from ida_multi_mcp.identity import EMPTY_SNAPSHOT_EXIT, snapshot_stamp
-from ida_multi_mcp.tools import database as db
+from ida_auto_mcp import gui_startup as startup
+from ida_auto_mcp.identity import EMPTY_SNAPSHOT_EXIT, snapshot_stamp
+from ida_auto_mcp.tools import database as db
 
 
 @pytest.mark.parametrize("reason", ["parent", "file", "stamp", "timeout", "malformed"])
@@ -76,7 +76,7 @@ def test_deferred_recheck(monkeypatch, tmp_path, event):
     loader = SimpleNamespace(PATH_TYPE_IDB=1, get_path=lambda _: str(path))
     ui = SimpleNamespace(execute_ui_requests=lambda items: callbacks.extend(items) or True)
     api = SimpleNamespace(_discard_target=Mock(return_value=snapshot_stamp(path)), _exit_process=Mock())
-    for name, obj in [("ida_kernwin", ui), ("ida_loader", loader), ("ida_multi_mcp.ida_mcp.api_core", api)]:
+    for name, obj in [("ida_kernwin", ui), ("ida_loader", loader), ("ida_auto_mcp.ida_mcp.api_core", api)]:
         monkeypatch.setitem(sys.modules, name, obj)
     monkeypatch.setattr(startup, "_empty_root", Mock(side_effect=[True, event != "late"]))
     plugin = SimpleNamespace(start_server=Mock(), mcp_server=None)
@@ -154,7 +154,7 @@ def test_restart_is_owned_and_bounded(tmp_path, tmp_registry, monkeypatch, event
     "event", ["old_files", "batch", "undo", "revision", "file", "late_edit", "handoff_failed", "closed"]
 )
 def test_manual_restart_cancels_when_unsafe(tmp_path, monkeypatch, event):
-    from ida_multi_mcp import manual_reopen
+    from ida_auto_mcp import manual_reopen
 
     path = tmp_path / "test.i64"
     path.write_bytes(b"IDA2")
@@ -167,7 +167,7 @@ def test_manual_restart_cancels_when_unsafe(tmp_path, monkeypatch, event):
         execute_ui_requests=lambda items: queued.extend(items) or True,
     )
     api = SimpleNamespace(_discard_target=lambda p, pid: snapshot_stamp(p), _exit_process=Mock())
-    for name, obj in [("ida_kernwin", ui), ("ida_loader", loader), ("ida_multi_mcp.ida_mcp.api_core", api)]:
+    for name, obj in [("ida_kernwin", ui), ("ida_loader", loader), ("ida_auto_mcp.ida_mcp.api_core", api)]:
         monkeypatch.setitem(sys.modules, name, obj)
     monkeypatch.setattr(startup, "os", SimpleNamespace(name="nt", getpid=os.getpid))
     monkeypatch.setattr(startup, "_empty_root", lambda _: True)
@@ -205,7 +205,7 @@ def test_manual_restart_cancels_when_unsafe(tmp_path, monkeypatch, event):
 
 
 def test_manual_helper_rechecks_packed_file_and_sidecars(tmp_path):
-    from ida_multi_mcp.manual_reopen import _can_reopen
+    from ida_auto_mcp.manual_reopen import _can_reopen
 
     path = tmp_path / "test.i64"
     path.write_bytes(b"IDA2")

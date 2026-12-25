@@ -14,7 +14,7 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestInstallMcpServersFactoryDroid(unittest.TestCase):
     def test_install_and_uninstall_factory_droid(self):
-        from ida_multi_mcp.__main__ import SERVER_NAME, install_mcp_servers
+        from ida_auto_mcp.__main__ import SERVER_NAME, install_mcp_servers
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -26,7 +26,7 @@ class TestInstallMcpServersFactoryDroid(unittest.TestCase):
                 os.environ["USERPROFILE"] = str(home)
                 os.environ["APPDATA"] = str(home / "AppData" / "Roaming")
 
-                with mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)):
+                with mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)):
                     install_mcp_servers(quiet=True)
 
                 config_path = home / ".factory" / "mcp.json"
@@ -36,10 +36,10 @@ class TestInstallMcpServersFactoryDroid(unittest.TestCase):
                 self.assertIn(SERVER_NAME, config["mcpServers"])
                 self.assertEqual(config["mcpServers"][SERVER_NAME]["type"], "stdio")
                 self.assertEqual(
-                    config["mcpServers"][SERVER_NAME]["args"], ["-m", "ida_multi_mcp"]
+                    config["mcpServers"][SERVER_NAME]["args"], ["-m", "ida_auto_mcp"]
                 )
 
-                with mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)):
+                with mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)):
                     install_mcp_servers(uninstall=True, quiet=True)
 
                 config = json.loads(config_path.read_text(encoding="utf-8"))

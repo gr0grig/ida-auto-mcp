@@ -2,7 +2,7 @@
 
 ## Problem
 
-`ida_multi_mcp/tools/similarity.py: index_functions()` builds the per-binary
+`ida_auto_mcp/tools/similarity.py: index_functions()` builds the per-binary
 similarity index as a background thread that pages through `func_features`
 (500 functions/page) via `_build_records()`, accumulating everything in a
 plain Python list, and only calls `_assemble_index()` +

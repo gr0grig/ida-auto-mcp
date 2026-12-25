@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from ida_multi_mcp.vendor.zeromcp import McpServer
+from ida_auto_mcp.vendor.zeromcp import McpServer
 
 
 class _BlockingStdin(io.RawIOBase):

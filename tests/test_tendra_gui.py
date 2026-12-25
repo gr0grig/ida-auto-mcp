@@ -70,7 +70,7 @@ def test_tendra_i386(stripped, tmp_path, monkeypatch):
     }
     if stripped:
         run([*wsl, "strip", "--strip-all", "fixture"], tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "tendra.i64"
 
     def verify(c):

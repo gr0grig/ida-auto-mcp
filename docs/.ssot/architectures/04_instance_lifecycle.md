@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 [Architecture index and current contracts](00_INDEX.md)
 
-See the [registry](../../../src/ida_multi_mcp/registry.py), [ID generation](../../../src/ida_multi_mcp/instance_id.py) and [startup health checks](../../../src/ida_multi_mcp/health.py).
+See the [registry](../../../src/ida_auto_mcp/registry.py), [ID generation](../../../src/ida_auto_mcp/instance_id.py) and [startup health checks](../../../src/ida_auto_mcp/health.py).
 
 ## States
 - `registered` (active set)
@@ -31,4 +31,4 @@ See the [registry](../../../src/ida_multi_mcp/registry.py), [ID generation](../.
 ## Routing Safeguards
 - Unknown instance: surface `available_instances`
 - Expired instance: suggest replacement candidates
-- The [router](../../../src/ida_multi_mcp/router.py) rejects a loaded input mismatch. See [Routing v2.2](../contracts/routing_contract.md#loaded-input-identity).
+- The [router](../../../src/ida_auto_mcp/router.py) rejects a loaded input mismatch. See [Routing v2.2](../contracts/routing_contract.md#loaded-input-identity).

@@ -5,7 +5,7 @@ Last updated: 2026-12-25
 [Architecture index and current contracts](00_INDEX.md)
 
 ## CLI Surface
-See the [CLI reference](../../cli.md) and [installer](../../../src/ida_multi_mcp/__main__.py) for paths and interpreter selection.
+See the [CLI reference](../../cli.md) and [installer](../../../src/ida_auto_mcp/__main__.py) for paths and interpreter selection.
 - Default: run the MCP server
 - `--install`: deploy the IDA plugin loader + automate MCP client configuration
 - `--uninstall`: remove plugin/registry/client configuration

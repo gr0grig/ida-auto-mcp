@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [Installation](installation.md)
 
-Run `ida-auto-mcp` without an action to serve MCP over standard input and output. The [package](../pyproject.toml) also installs the legacy alias `ida-multi-mcp`. Both use the [same entry point](../src/ida_multi_mcp/__main__.py) as `python -m ida_multi_mcp`.
+Run `ida-auto-mcp` without an action to serve MCP over standard input and output. The [CLI](../pyproject.toml) and `python -m ida_auto_mcp` use the [same entry point](../src/ida_auto_mcp/__main__.py).
 
 ## Actions
 
@@ -22,8 +22,8 @@ Use one action per invocation. Run `ida-auto-mcp --help` for the installed versi
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
-| `--ida-dir DIR` | Install, verify, uninstall | Use `DIR/plugins/ida_multi_mcp.py` instead of the user plugin directory. Use the same value for all three actions. |
-| `--registry FILE` | Server, list | Select a registry JSON file. The GUI plugin must use the same path. See [Registry v1.7](.ssot/contracts/registry_contract.md#path-resolution). |
+| `--ida-dir DIR` | Install, verify, uninstall | Use `DIR/plugins/ida_auto_mcp.py` instead of the user plugin directory. Use the same value for all three actions. |
+| `--registry FILE` | Server, list | Select a registry JSON file. The GUI plugin must use the same path. See [Registry v1.8](.ssot/contracts/registry_contract.md#path-resolution). |
 | `--idalib-python EXE` | Server | Start managed headless workers with this Python interpreter. It defaults to the server interpreter. Install the package and `idapro` there and configure [IDA Library](installation.md#headless-setup). |
 
 For a loader installed under a particular IDA directory, check the exact destination.
@@ -35,8 +35,8 @@ ida-auto-mcp --verify --ida-dir "C:\Program Files\IDA Professional 9.5"
 For an isolated registry, set the same environment variable before launching both the server and IDA. Restarting a terminal does not change the environment of an existing GUI process.
 
 ```powershell
-$env:IDA_MULTI_MCP_REGISTRY_PATH = "C:\work\ida\instances.json"
+$env:IDA_AUTO_MCP_REGISTRY_PATH = "C:\work\ida\instances.json"
 ida-auto-mcp --list
 ```
 
-The [registry implementation](../src/ida_multi_mcp/registry.py) reads that variable when the caller omits `--registry`. The uninstaller targets the default registry even when the server uses a custom registry.
+The [registry implementation](../src/ida_auto_mcp/registry.py) reads that variable when the caller omits `--registry`. The uninstaller targets the default registry even when the server uses a custom registry.

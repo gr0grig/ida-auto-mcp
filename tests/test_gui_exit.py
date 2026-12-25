@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from ida_multi_mcp.health import query_binary_identity
-from ida_multi_mcp.registry import InstanceRegistry
+from ida_auto_mcp.health import query_binary_identity
+from ida_auto_mcp.registry import InstanceRegistry
 from test_decomp_scan_gui import Client, build, HEADLESS, live_session
 
 
@@ -45,7 +45,7 @@ def database(target, *, create=False, loader_batch=False, managed=True):
     if not create and managed:
         # Use the production startup handshake for packed databases. Raw
         # binary loads and the explicit external-launch test use Popen.
-        from ida_multi_mcp.tools import database as db
+        from ida_auto_mcp.tools import database as db
         try:
             opened = db._open(registry, target, Path(args[0]), 60, switches=args[1:], startupinfo=si)
             assert opened.get("ok") and not opened["reused"], (opened, log)
@@ -156,8 +156,8 @@ from pathlib import Path
 from unittest.mock import patch
 import idapro
 import ida_name, ida_nalt
-from ida_multi_mcp.idalib_worker import _open_verified
-from ida_multi_mcp.identity import read_input_fingerprint
+from ida_auto_mcp.idalib_worker import _open_verified
+from ida_auto_mcp.identity import read_input_fingerprint
 
 idapro.enable_console_messages(False)
 root = ida_nalt.get_root_filename
@@ -165,7 +165,7 @@ with patch.object(idapro, 'open_database', wraps=idapro.open_database) as opener
     def after_two(fn):
         return lambda: fn() if opener.call_count >= 3 else None
     with patch.object(ida_nalt, 'get_root_filename', after_two(root)), patch(
-        'ida_multi_mcp.identity.read_input_fingerprint', after_two(read_input_fingerprint)
+        'ida_auto_mcp.identity.read_input_fingerprint', after_two(read_input_fingerprint)
     ):
         _open_verified(idapro, Path(sys.argv[1]))
     assert 3 <= opener.call_count <= 4
@@ -189,8 +189,8 @@ def test_gui_open_empty_root_retry(build, tmp_path, request):
     """Simulate the missing root twice, including the deferred read on the UI thread."""
     import hashlib
     import json
-    from ida_multi_mcp.tools import database as db
-    from ida_multi_mcp.gui_startup import OPEN_ENV
+    from ida_auto_mcp.tools import database as db
+    from ida_auto_mcp.gui_startup import OPEN_ENV
 
     target = tmp_path / "повтор.i64"
     with database(build("decomp_callsite"), create=True) as (c, _):
@@ -201,7 +201,7 @@ def test_gui_open_empty_root_retry(build, tmp_path, request):
         expected = InstanceRegistry().get_instance(c.instance)["input_fingerprint"]
         before = hashlib.sha256(target.read_bytes()).digest()
         profile = Path(os.environ["MCP_TEST_DIALOG_DIR"])
-        loader = profile / "plugins" / "ida_multi_mcp.py"
+        loader = profile / "plugins" / "ida_auto_mcp.py"
         failed = profile / "failed-load"
         # This temporary plugin exists only for this test. Let the third
         # process read the actual, unchanged database.
@@ -209,7 +209,7 @@ def test_gui_open_empty_root_retry(build, tmp_path, request):
             f.write(f"""
 import os
 from pathlib import Path
-from ida_multi_mcp import gui_startup
+from ida_auto_mcp import gui_startup
 _seen = Path({str(failed)!r})
 if {OPEN_ENV!r} in os.environ and (not _seen.exists() or len(_seen.read_text().splitlines()) < 2):
     def _no_root(path):

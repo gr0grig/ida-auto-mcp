@@ -17,7 +17,7 @@ if str(SRC_ROOT) not in sys.path:
 
 def _load_plugin_module(monkeypatch, *, is_idaq: bool, input_path: str = "sample.bin"):
     for name in list(sys.modules):
-        if name == "ida_multi_mcp.plugin.ida_multi_mcp":
+        if name == "ida_auto_mcp.plugin.ida_auto_mcp":
             sys.modules.pop(name, None)
 
     idaapi = types.ModuleType("idaapi")
@@ -34,7 +34,7 @@ def _load_plugin_module(monkeypatch, *, is_idaq: bool, input_path: str = "sample
     ida_kernwin.register_timer = MagicMock()
     monkeypatch.setitem(sys.modules, "ida_kernwin", ida_kernwin)
 
-    registration = types.ModuleType("ida_multi_mcp.plugin.registration")
+    registration = types.ModuleType("ida_auto_mcp.plugin.registration")
     registration.register_instance = MagicMock(return_value="abcd")
     registration.unregister_instance = MagicMock()
     registration.update_heartbeat = MagicMock()
@@ -46,16 +46,16 @@ def _load_plugin_module(monkeypatch, *, is_idaq: bool, input_path: str = "sample
             "arch": "metapc-64",
         }
     )
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.plugin.registration", registration)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.plugin.registration", registration)
 
-    module = importlib.import_module("ida_multi_mcp.plugin.ida_multi_mcp")
+    module = importlib.import_module("ida_auto_mcp.plugin.ida_auto_mcp")
     importlib.reload(module)
     return module
 
 
 def test_plugin_init_autostarts_only_in_gui(monkeypatch):
     module = _load_plugin_module(monkeypatch, is_idaq=True)
-    plugin = module.IdaMultiMcpPlugin()
+    plugin = module.IdaAutoMcpPlugin()
     plugin.start_server = MagicMock()
 
     rc = plugin.init()
@@ -66,7 +66,7 @@ def test_plugin_init_autostarts_only_in_gui(monkeypatch):
 
 def test_plugin_init_skips_autostart_in_headless(monkeypatch):
     module = _load_plugin_module(monkeypatch, is_idaq=False)
-    plugin = module.IdaMultiMcpPlugin()
+    plugin = module.IdaAutoMcpPlugin()
     plugin.start_server = MagicMock()
 
     rc = plugin.init()
@@ -77,7 +77,7 @@ def test_plugin_init_skips_autostart_in_headless(monkeypatch):
 
 def test_database_inited_starts_only_in_gui(monkeypatch):
     module = _load_plugin_module(monkeypatch, is_idaq=True)
-    plugin = module.IdaMultiMcpPlugin()
+    plugin = module.IdaAutoMcpPlugin()
     plugin.start_server = MagicMock()
 
     hooks = module.UiHooks(plugin)
@@ -89,7 +89,7 @@ def test_database_inited_starts_only_in_gui(monkeypatch):
 
 def test_database_inited_skips_in_headless(monkeypatch):
     module = _load_plugin_module(monkeypatch, is_idaq=False)
-    plugin = module.IdaMultiMcpPlugin()
+    plugin = module.IdaAutoMcpPlugin()
     plugin.start_server = MagicMock()
 
     hooks = module.UiHooks(plugin)
@@ -106,11 +106,11 @@ def test_start_server_passes_input_fingerprint_to_registry(monkeypatch):
     server = MagicMock()
     server._http_server.server_address = ("127.0.0.1", 12345)
     monkeypatch.setattr(module, "_load_ida_mcp", lambda: (server, object, lambda: None))
-    rpc = types.ModuleType("ida_multi_mcp.ida_mcp.rpc")
+    rpc = types.ModuleType("ida_auto_mcp.ida_mcp.rpc")
     rpc.set_download_base_url = MagicMock()
     monkeypatch.setitem(sys.modules, rpc.__name__, rpc)
     monkeypatch.setattr(module.threading, "Thread", MagicMock())
-    plugin = module.IdaMultiMcpPlugin()
+    plugin = module.IdaAutoMcpPlugin()
 
     plugin.start_server()
 
@@ -126,8 +126,8 @@ def test_database_close_clears_python_contexts_before_stopping_server(monkeypatc
     module=_load_plugin_module(monkeypatch,is_idaq=True)
     events=[]
     api=types.SimpleNamespace(clear_python_contexts=lambda:events.append('clear'))
-    monkeypatch.setitem(sys.modules,'ida_multi_mcp.ida_mcp.api_python',api)
-    plugin=module.IdaMultiMcpPlugin()
+    monkeypatch.setitem(sys.modules,'ida_auto_mcp.ida_mcp.api_python',api)
+    plugin=module.IdaAutoMcpPlugin()
     plugin.stop_server=lambda:events.append('stop')
     assert module.IdbHooks(plugin).closebase()==0
     assert events==['clear','stop']

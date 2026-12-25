@@ -1,6 +1,6 @@
 # 01 — v1 Production Design (implementation-ready)
 
-Last updated: 2026-07-07
+Last updated: 2026-12-25
 Status: Draft — ready for implementation
 
 This is the build spec for the **zero-dependency v1 similarity feature**. It is written so an implementer can execute it without further design decisions. Every parameter has a default; every integration point cites the exact file.
@@ -181,7 +181,7 @@ compare_functions(a={instance_id,func}, b={instance_id,func}, weights={})
 `scope`: `"binary"` (query's own index), `"instances"` (union of `instances`), `"all"` (every registered instance holding an index). Cross-instance results are tagged with their `instance_id`. `func` accepts an address or a name (resolved via the target instance). Auto-index-on-miss: if the query's binary has no index, `similar_functions` computes just the query's features live and errors with a hint to run `index_functions` for the gallery (do **not** silently full-scan — respects the 15s-timeout lesson).
 
 ## 7. Storage & Incremental Indexing
-- Location: `<registry_base>/index/<binary_sha256>.json` where `registry_base` follows the registry's path resolution (`IDA_MULTI_MCP_REGISTRY_PATH` dir or `~/.ida-mcp/`). One `index_store.py` module owns locate/read/write with the existing `FileLock`.
+- Location: `<registry_base>/index/<binary_sha256>.json` where `registry_base` follows the registry's path resolution (`IDA_AUTO_MCP_REGISTRY_PATH` dir or `~/.ida-mcp/`). One `index_store.py` module owns locate/read/write with the existing `FileLock`.
 - Keying by **content sha256** means the same binary reused across GUI and idalib instances shares one index.
 - v1 indexing is **full rebuild on request** (`index_functions`). Incremental update is a documented enhancement: store a per-function `feat_hash`; on re-index, diff the live `{name|addr→feat_hash}` against the stored map and recompute only changed functions. Ship full-rebuild first; incremental behind the same tool with `rebuild=False` semantics.
 - Corrupt/again-partial index → treat like the registry contract: quarantine `*.corrupt-<ts>` and rebuild.

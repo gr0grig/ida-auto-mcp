@@ -1,6 +1,6 @@
 """Tests for ida_mcp/utils.py — Pure Python helpers (IDA modules stubbed).
 
-The utils module lives inside ida_multi_mcp.ida_mcp, whose __init__.py
+The utils module lives inside ida_auto_mcp.ida_mcp, whose __init__.py
 eagerly imports many IDA-dependent submodules.  We pre-populate sys.modules
 with MagicMock stubs for every IDA and internal module so that only the pure
 Python helpers in utils.py actually execute.
@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 # ---------------------------------------------------------------------------
-# Build stubs BEFORE any ida_multi_mcp.ida_mcp import
+# Build stubs BEFORE any ida_auto_mcp.ida_mcp import
 # ---------------------------------------------------------------------------
 
 _IDA_MODULES = [
@@ -28,7 +28,7 @@ for _name in _IDA_MODULES:
         sys.modules[_name] = MagicMock()
 
 # Stub the ida_mcp sub-package and all its submodules that __init__.py imports.
-_PKG = "ida_multi_mcp.ida_mcp"
+_PKG = "ida_auto_mcp.ida_mcp"
 _SUBMODULES = [
     "http", "framework", "api_settings",
     "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_scenarios", "api_analysis", "api_annotations", "api_operand_offset", "api_reviews", "api_cpp", "api_decomp_scan", "api_memory", "api_types",
@@ -56,7 +56,7 @@ for _sub in _SUBMODULES:
 # Now we can safely import utils — it will resolve its `from .sync import IDAError`
 # through our real _sync_stub above, and all ida_* modules are MagicMocks.
 # The __init__.py imports of api_* etc. will hit our MagicMock stubs harmlessly.
-from ida_multi_mcp.ida_mcp.utils import (
+from ida_auto_mcp.ida_mcp.utils import (
     compact_whitespace,
     get_function,
     parse_address,
@@ -68,7 +68,7 @@ from ida_multi_mcp.ida_mcp.utils import (
     read_bytes_bss_safe,
     read_int_bss_safe,
 )
-import ida_multi_mcp.ida_mcp.utils as utils
+import ida_auto_mcp.ida_mcp.utils as utils
 
 utils.idaapi.BADADDR = -1
 utils.idaapi.get_name_ea.side_effect = lambda _badaddr, _name: -1

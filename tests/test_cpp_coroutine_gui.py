@@ -72,7 +72,7 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
     )
     ramp = symbols["_Z8sequencei"]
     entries = dict(ramp=hex(ramp), resume=hex(resume), destroy=hex(destroy))
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "coroutine.i64"
     snapshot = 0x30000000
 
@@ -173,7 +173,7 @@ def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
         for name, values in states.items()
     }
     run([*wsl, "strip", "--strip-all", "-o", "stripped", "fixture"], tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     snapshot = 0x30000000
     saved = tmp_path / "stripped.i64"
     resume, destroy = states["suspended"]
@@ -367,7 +367,7 @@ def test_coroutine_auxiliary_entries(compiler, tmp_path, monkeypatch):
     _, states, symbols = build(
         compiler, tmp_path, optimization="-O0", extra_flags=["-DCORO_SECOND_AWAIT"]
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
     saved = tmp_path / "wrappers.i64"
 
     def verify(client):

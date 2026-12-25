@@ -11,7 +11,7 @@ import pytest
 
 
 def load_operations(**overrides):
-    path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp/api_analysis.py'
+    path = Path(__file__).parents[1] / 'src/ida_auto_mcp/ida_mcp/api_analysis.py'
     names = {'_compile_search_pattern', '_bin_search_address', 'find_bytes', 'find',
              'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile', 'analyze_batch', 'analysis_snapshot',
              '_pack_snapshot', '_snapshot_difference'}

@@ -10,9 +10,9 @@ import time
 
 import pytest
 
-from ida_multi_mcp.registry import InstanceRegistry
-from ida_multi_mcp.gui_startup import OPEN_ENV
-from ida_multi_mcp.manual_reopen import REOPEN_ENV, REOPEN_EXIT
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.gui_startup import OPEN_ENV
+from ida_auto_mcp.manual_reopen import REOPEN_ENV, REOPEN_EXIT
 from test_gui_exit import Client, HEADLESS, build, database, pytestmark as live_mark
 
 pytestmark = [live_mark, pytest.mark.skipif(HEADLESS, reason="requires an interactive GUI")]
@@ -30,7 +30,7 @@ def test_manual_empty_root(build, tmp_path, edit):
     before = hashlib.sha256(target.read_bytes()).digest()
     profile = Path(os.environ["MCP_TEST_DIALOG_DIR"])
     observed = profile / "armed"
-    loader = profile / "plugins" / "ida_multi_mcp.py"
+    loader = profile / "plugins" / "ida_auto_mcp.py"
     # Fault injection is local to this profile. Keep the fault on the
     # replacement too, so a missing one-shot guard would cause a loop.
     with loader.open("a", encoding="utf-8") as stream:
@@ -38,10 +38,10 @@ def test_manual_empty_root(build, tmp_path, edit):
 import os
 from pathlib import Path
 import ida_bytes, ida_name
-from ida_multi_mcp import gui_startup as gs
+from ida_auto_mcp import gui_startup as gs
 gs._empty_root = lambda p: True
 if {edit!r} == 'early_comment':
-    from ida_multi_mcp.plugin import ida_multi_mcp as plugin_module
+    from ida_auto_mcp.plugin import ida_auto_mcp as plugin_module
     _original = plugin_module.UiHooks.database_inited
     def _early(self, *args):
         assert ida_bytes.set_cmt({ea}, 'manual edit', False)

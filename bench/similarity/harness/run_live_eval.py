@@ -30,9 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
-from ida_multi_mcp.registry import InstanceRegistry          # noqa: E402
-from ida_multi_mcp.router import InstanceRouter               # noqa: E402
-from ida_multi_mcp.tools import similarity, index_store       # noqa: E402
+from ida_auto_mcp.registry import InstanceRegistry          # noqa: E402
+from ida_auto_mcp.router import InstanceRouter               # noqa: E402
+from ida_auto_mcp.tools import similarity, index_store       # noqa: E402
 
 GT_PATH = Path(__file__).resolve().parents[1] / "livetest" / "simbench.gt.json"
 

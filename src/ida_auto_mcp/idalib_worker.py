@@ -1,0 +1,188 @@
+"""Headless idalib worker subprocess.
+
+This module is launched by :class:`IdalibManager` as a child process.
+It opens one binary via ``idapro``, registers all MCP tools from
+:mod:`ida_auto_mcp.ida_mcp`, then serves them over HTTP JSON-RPC on
+the given port.
+
+Usage::
+
+    python -m ida_auto_mcp.idalib_worker --host 127.0.0.1 --port 12345 /path/to/binary
+
+**This is the only module that requires the ``idapro`` package.**
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import logging
+import signal
+import sys
+import time
+from pathlib import Path
+
+from .identity import EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, snapshot_stamp as _snapshot_stamp
+
+logger = logging.getLogger("idalib-worker")
+
+
+class EmptySnapshot(RuntimeError):
+    """Repeatedly empty root in an unchanged packed database."""
+
+
+def _open_verified(idapro, path: Path) -> None:
+    """Open on IDA's main thread before arming any save-on-exit handler."""
+    import ida_auto
+    import ida_nalt
+    from .identity import read_input_fingerprint
+
+    stamp = _snapshot_stamp(path) if path.suffix.lower() in {".i64", ".idb"} else None
+    # 9.5 can report success twice in a row with an empty root node.
+    # Cap attempts and never persist or serve such a view.
+    attempts = 4 if stamp is not None else 1
+    for attempt in range(1, attempts + 1):
+        status = idapro.open_database(str(path), run_auto_analysis=True)
+        if status:
+            raise RuntimeError(f"idapro.open_database returned {status} for {path}")
+        try:
+            ida_auto.auto_wait()
+            module = ida_nalt.get_root_filename()
+            fingerprint = read_input_fingerprint()
+            if isinstance(module, str) and module.strip() and fingerprint:
+                return
+        except BaseException:
+            idapro.close_database(save=False)
+            raise
+
+        # On 9.4 and 9.5 a fresh packed snapshot can load with segments but no root
+        # metadata. Saving this incomplete view can damage the packed IDB.
+        idapro.close_database(save=False)
+        if stamp is None or module or fingerprint or _snapshot_stamp(path) != stamp:
+            break
+        if attempt == attempts:
+            raise EmptySnapshot(f"Empty root metadata in unchanged database {path}")
+        time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+        if _snapshot_stamp(path) != stamp:
+            break
+        logger.warning("Missing root metadata after attempt %d, reopening unchanged snapshot: %s", attempt, path)
+    raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Headless idalib MCP worker (one binary per process)"
+    )
+    parser.add_argument("--host", type=str, default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--unsafe", action="store_true",
+                        help="Enable unsafe / destructive tools")
+    parser.add_argument("--verbose", "-v", action="store_true")
+    parser.add_argument("input_path", type=Path, help="Binary or IDB to open")
+
+    args = parser.parse_args()
+
+    # --- Configure logging ---------------------------------------------------
+    log_level = logging.DEBUG if args.verbose else logging.INFO
+    logging.basicConfig(
+        level=log_level,
+        format="[idalib-worker %(process)d] %(levelname)s %(message)s",
+    )
+
+    # --- Validate input path before heavy imports ----------------------------
+    if not args.input_path.exists():
+        logger.error("File not found: %s", args.input_path)
+        sys.exit(1)
+
+    # --- Initialize idalib (must happen before any ida_* import) -------------
+    try:
+        import idapro  # noqa: F401 — side-effect: initialises headless IDA
+    except ImportError:
+        logger.error(
+            "The 'idapro' package is not installed in this Python (%s). "
+            "Install it or point --idalib-python at the correct interpreter.",
+            sys.executable,
+        )
+        sys.exit(1)
+
+    # Suppress console noise unless verbose
+    idapro.enable_console_messages(args.verbose)
+
+    # --- Open the database ---------------------------------------------------
+    resolved = args.input_path.resolve()
+    logger.info("Opening database: %s", resolved)
+    try:
+        _open_verified(idapro, resolved)
+    except EmptySnapshot as exc:
+        logger.error("%s", exc)
+        sys.exit(EMPTY_SNAPSHOT_EXIT)
+    except Exception as exc:
+        logger.error("Failed to open database: %s", exc)
+        sys.exit(1)
+
+    # --- Import tool package (triggers @tool registration) -------------------
+    from ida_auto_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE  # noqa: E402
+    from ida_auto_mcp.ida_mcp import ctree_repairs
+    ctree_repairs.restore()
+    from ida_auto_mcp import masked_xor
+    if masked_xor.enabled():
+        masked_xor.install()
+
+    # Gate unsafe tools unless --unsafe.
+    MCP_SERVER.allow_unsafe = args.unsafe
+    if not args.unsafe:
+        for name in list(MCP_UNSAFE):
+            MCP_SERVER.tools.methods.pop(name, None)
+        if MCP_UNSAFE:
+            logger.info("Unsafe tools disabled (start with --unsafe to enable)")
+
+    # --- Clean shutdown -------------------------------------------------------
+    # close_database persists the IDB and releases the idalib lock. Register it
+    # via atexit so it also runs on normal interpreter exit. On Windows,
+    # proc.terminate() maps to TerminateProcess, which kills the process without
+    # delivering SIGTERM — so the signal handler alone is not enough there.
+    _closed = False
+
+    def _close_db_once():
+        nonlocal _closed
+        if _closed:
+            return
+        _closed = True
+        try:
+            idapro.close_database()
+        except Exception:
+            pass
+
+    atexit.register(_close_db_once)
+
+    def _shutdown(signum, frame):
+        logger.info("Received signal %s — shutting down...", signum)
+        _close_db_once()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+    # Windows: the manager sends CTRL_BREAK_EVENT for graceful shutdown,
+    # which arrives as SIGBREAK when the worker shares a Windows console.
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _shutdown)
+
+    # --- Serve ---------------------------------------------------------------
+    # Truncated tool output hands back a download URL, and only this process can
+    # serve it — the cache lives here, in rpc's module state. Without this the URL
+    # keeps rpc's default (port 13337), which nothing listens on.
+    from ida_auto_mcp.ida_mcp.rpc import set_download_base_url
+    set_download_base_url(f"http://{args.host}:{args.port}")
+
+    logger.info("Serving on %s:%d", args.host, args.port)
+    if sys.platform == "win32":
+        from .idalib_win_close import watch_for_close
+        watch_for_close(MCP_SERVER)
+    try:
+        MCP_SERVER.serve(host=args.host, port=args.port, background=False, foreground_controls=True)
+    finally:
+        _close_db_once()
+
+
+if __name__ == "__main__":
+    main()

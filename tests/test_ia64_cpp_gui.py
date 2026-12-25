@@ -26,7 +26,7 @@ def test_windows_ia64_descriptors(case, tmp_path, monkeypatch):
     gp_rva, size = struct.unpack_from("<II", data, optional + 112 + 8 * 8)
     assert gp_rva and size == 0
     gp = image + gp_rva
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "itanium.i64"
 
     def evidence(c, scope, addr):
@@ -137,7 +137,7 @@ def test_windows_ia64_throw(case, tmp_path, monkeypatch):
     throw = symbols["_TI4?AUEvent@@"]
     raiser = symbols[".?raise_event@@YAXPEBUEvent@@@Z"]
     destroy = "??1Event@@QEAA@XZ"
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "throw.i64"
 
     def verify(client):

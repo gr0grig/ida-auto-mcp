@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-_PKG = "ida_multi_mcp.ida_mcp"
+_PKG = "ida_auto_mcp.ida_mcp"
 _ABSENT = object()
 
 _IDA_MODULES = ["idaapi", "ida_funcs", "ida_nalt", "ida_typeinf",
@@ -51,7 +51,7 @@ def _load_compat(saved, *, kernel_version="9.3", present=(), absent=()):
     import importlib.util
     import pathlib
 
-    path = pathlib.Path(__file__).resolve().parents[1] / "src" / "ida_multi_mcp" / "ida_mcp" / "compat.py"
+    path = pathlib.Path(__file__).resolve().parents[1] / "src" / "ida_auto_mcp" / "ida_mcp" / "compat.py"
     spec = importlib.util.spec_from_file_location(f"{_PKG}.compat", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -220,7 +220,7 @@ def test_types_resource_uses_compat_ordinal_limit(load):
     ti.get_ordinal_limit.return_value = 4
     ti.tinfo_t.return_value.get_numbered_type.side_effect = [True, False, True]
     ti.tinfo_t.return_value.get_type_name.return_value = "sample"
-    source = Path(__file__).parents[1] / "src/ida_multi_mcp/ida_mcp/api_resources.py"
+    source = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/api_resources.py"
     node = next(n for n in ast.parse(source.read_text("utf8")).body
                 if isinstance(n, ast.FunctionDef) and n.name == "types_resource")
     node.decorator_list = []
@@ -328,7 +328,7 @@ def test_version_and_declaration_dispatch_stay_in_compatibility_layer():
     import ast
     from pathlib import Path
 
-    root = Path(__file__).parents[1] / "src" / "ida_multi_mcp" / "ida_mcp"
+    root = Path(__file__).parents[1] / "src" / "ida_auto_mcp" / "ida_mcp"
     offenders = []
     for path in root.glob("*.py"):
         if path.name == "compat.py":

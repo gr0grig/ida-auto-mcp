@@ -20,7 +20,7 @@ Last updated: 2026-12-25
 3. Compare [registry paths](../../cli.md#paths-and-interpreters) and confirm the worker with `server_health`.
 4. Run `refresh_tools` if needed
 
-For a busy worker, use [operation diagnostics](../../troubleshooting.md#an-operation-appears-stuck). See the [worker implementation](../../../src/ida_multi_mcp/ida_mcp/api_core.py).
+For a busy worker, use [operation diagnostics](../../troubleshooting.md#an-operation-appears-stuck). See the [worker implementation](../../../src/ida_auto_mcp/ida_mcp/api_core.py).
 
 ## Improvement Opportunities
 - No structured logs (JSON)

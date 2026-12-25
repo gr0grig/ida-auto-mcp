@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 LIVE = Path(__file__).resolve().parents[1] / "livetest"
 
 import json  # noqa: E402
-from ida_multi_mcp.registry import InstanceRegistry  # noqa: E402
-from ida_multi_mcp.router import InstanceRouter  # noqa: E402
-from ida_multi_mcp.tools import similarity, neural_backend  # noqa: E402
+from ida_auto_mcp.registry import InstanceRegistry  # noqa: E402
+from ida_auto_mcp.router import InstanceRouter  # noqa: E402
+from ida_auto_mcp.tools import similarity, neural_backend  # noqa: E402
 import neural_xc_disasm as nx  # noqa: E402
 
 os.environ["IDA_MCP_SIM_NEURAL"] = "1"

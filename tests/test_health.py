@@ -6,7 +6,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from ida_multi_mcp.health import (
+from ida_auto_mcp.health import (
     is_process_alive,
     ping_instance,
     check_instance_health,
@@ -109,7 +109,7 @@ class TestPingInstance:
 class TestCheckInstanceHealth:
     def test_short_circuits_on_dead_process(self):
         instance = {"pid": 99999, "host": "127.0.0.1", "port": 5000}
-        with patch("ida_multi_mcp.health.is_process_alive", return_value=False):
+        with patch("ida_auto_mcp.health.is_process_alive", return_value=False):
             assert check_instance_health(instance) is False
 
 
@@ -125,7 +125,7 @@ class TestCleanupStaleInstances:
         def fake_alive(pid):
             return pid != 100  # pid=100 is "dead"
 
-        with patch("ida_multi_mcp.health.is_process_alive", side_effect=fake_alive):
+        with patch("ida_auto_mcp.health.is_process_alive", side_effect=fake_alive):
             removed = cleanup_stale_instances(populated_registry)
 
         assert len(removed) == 1
@@ -172,7 +172,7 @@ class TestQueryBinaryMetadata:
 
 class TestConsoleOutput:
     def test_windows_uses_oem_and_replace(self):
-        with patch("ida_multi_mcp.health.sys.platform", "win32"):
+        with patch("ida_auto_mcp.health.sys.platform", "win32"):
             with patch("subprocess.CREATE_NO_WINDOW", 0, create=True):
                 with patch("subprocess.check_output", return_value=None) as mock_output:
                     assert _console_output(["tasklist", "/FO", "CSV", "/NH"]) == ""
@@ -192,8 +192,8 @@ class TestConsoleOutput:
 
 class TestFindIdaListeningPorts:
     def test_empty_console_output_does_not_crash(self):
-        with patch("ida_multi_mcp.health.sys.platform", "win32"):
-            with patch("ida_multi_mcp.health._console_output", return_value=""):
+        with patch("ida_auto_mcp.health.sys.platform", "win32"):
+            with patch("ida_auto_mcp.health._console_output", return_value=""):
                 assert _find_ida_listening_ports() == []
 
     def test_parses_english_listen_state(self):
@@ -202,8 +202,8 @@ class TestFindIdaListeningPorts:
                 return '"ida.exe","4242","Console","1","100,000 K"\n'
             return "  TCP    127.0.0.1:57079         0.0.0.0:0              LISTENING       4242\n"
 
-        with patch("ida_multi_mcp.health.sys.platform", "win32"):
-            with patch("ida_multi_mcp.health._console_output", side_effect=fake_output):
+        with patch("ida_auto_mcp.health.sys.platform", "win32"):
+            with patch("ida_auto_mcp.health._console_output", side_effect=fake_output):
                 assert _find_ida_listening_ports() == [(4242, 57079)]
 
     def test_parses_localized_listen_state_and_session_name(self):
@@ -212,8 +212,8 @@ class TestFindIdaListeningPorts:
                 return '"ida64.exe","4242","控制台","1","100,000 K"\n'
             return "  TCP    127.0.0.1:57079         0.0.0.0:0              侦听            4242\n"
 
-        with patch("ida_multi_mcp.health.sys.platform", "win32"):
-            with patch("ida_multi_mcp.health._console_output", side_effect=fake_output):
+        with patch("ida_auto_mcp.health.sys.platform", "win32"):
+            with patch("ida_auto_mcp.health._console_output", side_effect=fake_output):
                 assert _find_ida_listening_ports() == [(4242, 57079)]
 
     def test_parses_ipv6_local_address(self):
@@ -222,8 +222,8 @@ class TestFindIdaListeningPorts:
                 return '"ida.exe","99","Console","1","8 K"\n'
             return "  TCP    [::1]:12345            [::]:0                 LISTENING       99\n"
 
-        with patch("ida_multi_mcp.health.sys.platform", "win32"):
-            with patch("ida_multi_mcp.health._console_output", side_effect=fake_output):
+        with patch("ida_auto_mcp.health.sys.platform", "win32"):
+            with patch("ida_auto_mcp.health._console_output", side_effect=fake_output):
                 assert _find_ida_listening_ports() == [(99, 12345)]
 
 

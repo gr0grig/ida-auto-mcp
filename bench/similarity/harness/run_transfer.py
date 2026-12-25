@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from ida_multi_mcp.server import IdaMultiMcpServer
+from ida_auto_mcp.server import IdaAutoMcpServer
 
 
 def symbols(path):
@@ -49,7 +49,7 @@ def main():
     parser.add_argument("--maps", nargs=2)
     parser.add_argument("--review", action="store_true", help="Evaluate read-only top-five lists for unresolved functions")
     args = parser.parse_args()
-    call = IdaMultiMcpServer().server.registry.methods["tools/call"]
+    call = IdaAutoMcpServer().server.registry.methods["tools/call"]
     def invoke(**params):
         reply = call("transfer_functions", params)
         value = reply["structuredContent"]
@@ -98,7 +98,7 @@ def main():
                     blocked = call("transfer_functions", dict(action="apply", **pair))
                     assert blocked["isError"] and "not a resolved candidate" in blocked["structuredContent"]["error"]
                     for window in candidates[targets.index(correct)]["windows"][:1]:
-                        from ida_multi_mcp.tools.similarity import _call_ida
+                        from ida_auto_mcp.tools.similarity import _call_ida
                         for iid, field in ((args.source, "source_ea"), (args.target, "target_ea")):
                             data, = _call_ida(iid, "get_bytes", {"regions": {"addr": window[field], "size": 8}})
                             assert bytes(int(x, 16) for x in data["data"].split()).hex() == window["bytes"]

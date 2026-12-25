@@ -99,7 +99,7 @@ def test_metrowerks_eabi(tmp_path, monkeypatch, stripped):
     }
     if stripped:
         run([llvm / "llvm-objcopy.exe", "--strip-all", "fixture"], tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "restored.i64"
 
     def verify(c):

@@ -1,6 +1,6 @@
 # Function Similarity — Plan Overview
 
-Last updated: 2026-07-07
+Last updated: 2026-12-25
 Status: Draft (active plan) — revised after adversarial design review
 Change class: B (scope/architecture) — feeds a future ADR
 
@@ -19,7 +19,7 @@ Implementation and testing are delegated (to a Sonnet session). These documents 
 ---
 
 ## 1. Goal
-Add **local, per-function similarity search** to ida-multi-mcp: given a function, rank the most similar functions within the same binary or **across instances** (dropper ↔ payload ↔ C2), with CFG / call-graph structural signals. Primary use cases: patch diffing, library-function identification, cross-binary variant hunting, and "is this the same function?" spot checks.
+Add **local, per-function similarity search** to ida-auto-mcp: given a function, rank the most similar functions within the same binary or **across instances** (dropper ↔ payload ↔ C2), with CFG / call-graph structural signals. Primary use cases: patch diffing, library-function identification, cross-binary variant hunting, and "is this the same function?" spot checks.
 
 ## 2. Strategy (revised after adversarial review)
 The original plan was "synthetic corpus → pick a neural embedding → productionize on IDA." An adversarial review (recorded in §4) found that path measures toy functions, in a toy-scale gallery, with a non-IDA extractor — so its "winner" may not transfer to real 150K-function IDA/PE targets, and the apparatus risks becoming the project instead of shipping a feature (contradicting the repo's KISS/YAGNI stance and its `dependencies = []` identity).

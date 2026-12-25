@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 import pytest
 
-from ida_multi_mcp.health import query_binary_identity, rediscover_instances
-from ida_multi_mcp.identity import compare_disk_input, normalize_fingerprint, read_input_digest, read_input_fingerprint
-from ida_multi_mcp.registry import InstanceRegistry
-from ida_multi_mcp.router import InstanceRouter
-from ida_multi_mcp.tools import similarity
+from ida_auto_mcp.health import query_binary_identity, rediscover_instances
+from ida_auto_mcp.identity import compare_disk_input, normalize_fingerprint, read_input_digest, read_input_fingerprint
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.router import InstanceRouter
+from ida_auto_mcp.tools import similarity
 
 
 def fingerprint(data):
@@ -73,7 +73,7 @@ def test_same_name_different_content_never_forwards(registered):
     # The registration baseline survives a server/registry restart.
     registry = InstanceRegistry(registry.registry_path)
     router = InstanceRouter(registry)
-    with patch("ida_multi_mcp.router.query_binary_identity", return_value={
+    with patch("ida_auto_mcp.router.query_binary_identity", return_value={
         "module": "sample.exe", "input_fingerprint": REPLACEMENT,
     }), patch.object(router, "_send_request") as forward:
         result = router.route_request("tools/call", {"arguments": {"instance_id": iid}})
@@ -83,7 +83,7 @@ def test_same_name_different_content_never_forwards(registered):
 
 def test_unavailable_identity_is_retryable_without_forwarding(registered):
     _, router, iid = registered
-    with patch("ida_multi_mcp.router.query_binary_identity", side_effect=[None, {
+    with patch("ida_auto_mcp.router.query_binary_identity", side_effect=[None, {
         "module": "sample.exe", "input_fingerprint": ORIGINAL,
     }]) as query, patch.object(router, "_send_request", return_value={"ok": True}) as forward:
         params = {"arguments": {"instance_id": iid}}
@@ -97,7 +97,7 @@ def test_legacy_registration_requires_reregistration(registered):
     registry, router, iid = registered
     info = registry.get_instance(iid)
     info.pop("input_fingerprint")
-    with patch("ida_multi_mcp.router.query_binary_identity") as query:
+    with patch("ida_auto_mcp.router.query_binary_identity") as query:
         assert router._verify_binary_path(iid, info) is False
     query.assert_not_called()
 
@@ -110,7 +110,7 @@ def test_legacy_registration_requires_reregistration(registered):
 def test_cached_identity_is_bound_to_registration(registered, field, value):
     registry, router, iid = registered
     info = registry.get_instance(iid)
-    with patch("ida_multi_mcp.router.query_binary_identity", side_effect=[
+    with patch("ida_auto_mcp.router.query_binary_identity", side_effect=[
         {"module": "sample.exe", "input_fingerprint": ORIGINAL},
         {"module": "sample.exe", "input_fingerprint": REPLACEMENT},
     ]) as query:
@@ -123,8 +123,8 @@ def test_cached_identity_is_bound_to_registration(registered, field, value):
 def test_cache_refresh_detects_same_name_swap(registered):
     registry, router, iid = registered
     info = registry.get_instance(iid)
-    with patch("ida_multi_mcp.router.time.monotonic", side_effect=[100, 106]), patch(
-        "ida_multi_mcp.router.query_binary_identity", side_effect=[
+    with patch("ida_auto_mcp.router.time.monotonic", side_effect=[100, 106]), patch(
+        "ida_auto_mcp.router.query_binary_identity", side_effect=[
             {"module": "sample.exe", "input_fingerprint": ORIGINAL},
             {"module": "sample.exe", "input_fingerprint": REPLACEMENT},
         ],
@@ -171,7 +171,7 @@ def test_metadata_identifies_loaded_input_after_replacement(tmp_path, monkeypatc
         retrieve_input_file_crc32=lambda: zlib.crc32(original),
     )
     monkeypatch.setitem(sys.modules, "ida_nalt", ida)
-    path = Path(__file__).resolve().parents[1] / "src/ida_multi_mcp/ida_mcp" / filename
+    path = Path(__file__).resolve().parents[1] / "src/ida_auto_mcp/ida_mcp" / filename
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry)
     node.decorator_list = []
@@ -200,7 +200,7 @@ def test_similarity_refuses_path_and_count_fallback():
 
 
 def test_gui_registration_captures_idb_digest(monkeypatch):
-    path = Path(__file__).resolve().parents[1] / "src/ida_multi_mcp/plugin/registration.py"
+    path = Path(__file__).resolve().parents[1] / "src/ida_auto_mcp/plugin/registration.py"
     spec = importlib.util.spec_from_file_location("registration_under_test", path)
     registration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(registration)
@@ -216,11 +216,11 @@ def test_gui_registration_captures_idb_digest(monkeypatch):
 
 def test_rediscovery_captures_identity(tmp_path):
     registry = InstanceRegistry(str(tmp_path / "instances.json"))
-    with patch("ida_multi_mcp.health._find_ida_listening_ports", return_value=[(42, 12345)]), patch(
-        "ida_multi_mcp.health.ping_instance", return_value=True,
-    ), patch("ida_multi_mcp.health.query_binary_metadata", return_value={
+    with patch("ida_auto_mcp.health._find_ida_listening_ports", return_value=[(42, 12345)]), patch(
+        "ida_auto_mcp.health.ping_instance", return_value=True,
+    ), patch("ida_auto_mcp.health.query_binary_metadata", return_value={
         "module": "sample.exe", "path": "sample.i64",
-    }), patch("ida_multi_mcp.health.query_binary_identity", return_value={
+    }), patch("ida_auto_mcp.health.query_binary_identity", return_value={
         "module": "sample.exe", "input_fingerprint": ORIGINAL,
     }):
         ids = rediscover_instances(registry)
@@ -230,7 +230,7 @@ def test_rediscovery_captures_identity(tmp_path):
 
 def test_ida_identity_resource_never_opens_original_file():
     # Load the actual resource body without importing unrelated IDA-only tools.
-    path = Path(__file__).resolve().parents[1] / "src/ida_multi_mcp/ida_mcp/api_resources.py"
+    path = Path(__file__).resolve().parents[1] / "src/ida_auto_mcp/ida_mcp/api_resources.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "idb_identity_resource")
     node.decorator_list = []

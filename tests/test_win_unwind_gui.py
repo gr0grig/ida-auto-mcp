@@ -49,7 +49,7 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
     )
     assert native["results"] == [7, 13, 17, 19, 23, 5]
     image, symbols = link_symbols(tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "exceptions.i64"
 
     def verify(client):
@@ -240,7 +240,7 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
     _, symbols = link_symbols(tmp_path)
     throw = next(v for k, v in symbols.items() if k.lstrip("_") == "TI4?AUEvent@@")
     raiser = next(v for k, v in symbols.items() if k.startswith("?raise_event@@"))
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "throw.i64"
 
     def verify(client):
@@ -343,7 +343,7 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
     )
     assert native["results"] == [7, 13, 17, 19, 23, 5]
     image, symbols = link_symbols(tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "frame.i64"
 
     def verify(client):
@@ -501,7 +501,7 @@ def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
         src=FIXTURES / "msvc_member_pointer.cpp",
         compiler_flags=(flags, "/" + model),
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary) as client:
         for label, owner, size in zip(
             ("single", "multiple", "virtual"),
@@ -605,7 +605,7 @@ def test_windows_member_pointer_evidence_requires_valid_bytes(tmp_path, monkeypa
         src=FIXTURES / "msvc_member_pointer.cpp",
         compiler_flags=("/EHsc", "/vmb"),
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary) as client:
         function = client.call(
             "cpp_evidence", scope="function", addr=client.exports["throw_single"]
@@ -687,7 +687,7 @@ def test_windows_data_member_pointer(case, model, tmp_path, monkeypatch):
         src=FIXTURES / "msvc_data_member.cpp",
         compiler_flags=(flags, "/" + model),
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     width = 8 if case.endswith("x64") else 4
 
     def verify(client):
@@ -813,7 +813,7 @@ def test_windows_pointers_to_callback_array_and_method_fields(
         src=FIXTURES / "msvc_nested_member.cpp",
         compiler_flags=(flags, "/vmb"),
     )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary) as client:
         for name, delta in zip(
             ("callback", "array", "method"), native["offsets"], strict=True

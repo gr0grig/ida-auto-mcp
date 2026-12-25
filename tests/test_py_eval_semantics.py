@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-API_PYTHON = REPO_ROOT / "src" / "ida_multi_mcp" / "ida_mcp" / "api_python.py"
+API_PYTHON = REPO_ROOT / "src" / "ida_auto_mcp" / "ida_mcp" / "api_python.py"
 
 
 def _module(name: str, **attrs):
@@ -20,7 +20,7 @@ def _module(name: str, **attrs):
 
 @contextmanager
 def _loaded_api_python():
-    touched_prefixes = ("ida_multi_mcp.ida_mcp",)
+    touched_prefixes = ("ida_auto_mcp.ida_mcp",)
     ida_modules = [
         "idaapi",
         "idc",
@@ -86,21 +86,21 @@ def _loaded_api_python():
         for name in list(touched_names):
             sys.modules.pop(name, None)
 
-        pkg = _module("ida_multi_mcp.ida_mcp")
+        pkg = _module("ida_auto_mcp.ida_mcp")
         pkg.__path__ = []
         sys.modules[pkg.__name__] = pkg
-        sys.modules["ida_multi_mcp.ida_mcp.rpc"] = _module(
-            "ida_multi_mcp.ida_mcp.rpc",
+        sys.modules["ida_auto_mcp.ida_mcp.rpc"] = _module(
+            "ida_auto_mcp.ida_mcp.rpc",
             tool=lambda f: f,
             unsafe=lambda f: f,
         )
-        sys.modules["ida_multi_mcp.ida_mcp.sync"] = _module(
-            "ida_multi_mcp.ida_mcp.sync",
+        sys.modules["ida_auto_mcp.ida_mcp.sync"] = _module(
+            "ida_auto_mcp.ida_mcp.sync",
             idasync=lambda f: f,
             CancelledError=type("CancelledError", (Exception,), {}),
         )
-        sys.modules["ida_multi_mcp.ida_mcp.utils"] = _module(
-            "ida_multi_mcp.ida_mcp.utils",
+        sys.modules["ida_auto_mcp.ida_mcp.utils"] = _module(
+            "ida_auto_mcp.ida_mcp.utils",
             parse_address=lambda value: int(str(value), 0),
             get_function=lambda value: None,
         )
@@ -110,7 +110,7 @@ def _loaded_api_python():
         sys.modules["ida_typeinf"].tinfo_t = type("tinfo_t", (), {})
 
         spec = importlib.util.spec_from_file_location(
-            "ida_multi_mcp.ida_mcp.api_python",
+            "ida_auto_mcp.ida_mcp.api_python",
             API_PYTHON,
         )
         module = importlib.util.module_from_spec(spec)

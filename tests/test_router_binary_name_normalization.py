@@ -13,8 +13,8 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestRouterBinaryNameNormalization(unittest.TestCase):
     def test_verify_binary_path_accepts_windows_path_style_name(self):
-        from ida_multi_mcp.registry import InstanceRegistry
-        from ida_multi_mcp.router import InstanceRouter
+        from ida_auto_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.router import InstanceRouter
 
         with tempfile.TemporaryDirectory() as td:
             registry = InstanceRegistry(os.path.join(td, "instances.json"))
@@ -32,12 +32,12 @@ class TestRouterBinaryNameNormalization(unittest.TestCase):
             router = InstanceRouter(registry)
             instance = registry.get_instance(instance_id)
 
-            with patch("ida_multi_mcp.router.query_binary_identity", return_value={"module": "claude.exe", "input_fingerprint": {"algorithm": "sha256", "digest": "a" * 64}}):
+            with patch("ida_auto_mcp.router.query_binary_identity", return_value={"module": "claude.exe", "input_fingerprint": {"algorithm": "sha256", "digest": "a" * 64}}):
                 self.assertTrue(router._verify_binary_path(instance_id, instance))
 
     def test_verify_binary_path_is_case_insensitive(self):
-        from ida_multi_mcp.registry import InstanceRegistry
-        from ida_multi_mcp.router import InstanceRouter
+        from ida_auto_mcp.registry import InstanceRegistry
+        from ida_auto_mcp.router import InstanceRouter
 
         with tempfile.TemporaryDirectory() as td:
             registry = InstanceRegistry(os.path.join(td, "instances.json"))
@@ -55,7 +55,7 @@ class TestRouterBinaryNameNormalization(unittest.TestCase):
             router = InstanceRouter(registry)
             instance = registry.get_instance(instance_id)
 
-            with patch("ida_multi_mcp.router.query_binary_identity", return_value={"module": "claude.exe", "input_fingerprint": {"algorithm": "sha256", "digest": "a" * 64}}):
+            with patch("ida_auto_mcp.router.query_binary_identity", return_value={"module": "claude.exe", "input_fingerprint": {"algorithm": "sha256", "digest": "a" * 64}}):
                 self.assertTrue(router._verify_binary_path(instance_id, instance))
 
 

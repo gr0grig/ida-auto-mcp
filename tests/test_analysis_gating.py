@@ -10,17 +10,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ida_multi_mcp import server as server_mod
-from ida_multi_mcp.server import (
+from ida_auto_mcp import server as server_mod
+from ida_auto_mcp.server import (
     _ANALYSIS_SENSITIVE_TOOLS,
     _SERVER_INSTRUCTIONS,
-    IdaMultiMcpServer,
+    IdaAutoMcpServer,
 )
 
 
 @pytest.fixture
 def srv(tmp_path):
-    s = IdaMultiMcpServer(registry_path=str(tmp_path / "instances.json"))
+    s = IdaAutoMcpServer(registry_path=str(tmp_path / "instances.json"))
     s.router = MagicMock()
     return s
 
@@ -143,7 +143,7 @@ def test_analysis_wait_polls_until_finished(srv):
     blocking call that ignores any deadline -- measured live, a requested 30s
     wait ran 261s -- and it pins the main thread for the whole analysis.
     """
-    from ida_multi_mcp.tools import management
+    from ida_auto_mcp.tools import management
     management.set_router(srv.router)
     seq = [
         {"structuredContent": {"finished": False, "function_count": 100, "state": "queued"}},
@@ -162,7 +162,7 @@ def test_analysis_wait_polls_until_finished(srv):
 def test_analysis_wait_honours_its_timeout(srv):
     """finished=false on timeout, and it must actually return near the deadline."""
     import time
-    from ida_multi_mcp.tools import management
+    from ida_auto_mcp.tools import management
     management.set_router(srv.router)
     management._ANALYSIS_POLL_INTERVAL_SEC = 0.05
     srv.router.route_request.return_value = {
@@ -177,13 +177,13 @@ def test_analysis_wait_honours_its_timeout(srv):
 
 
 def test_analysis_wait_requires_instance_id(srv):
-    from ida_multi_mcp.tools import management
+    from ida_auto_mcp.tools import management
     management.set_router(srv.router)
     assert "error" in management.analysis_wait({})
 
 
 def test_analysis_wait_reports_unreachable_instance(srv):
-    from ida_multi_mcp.tools import management
+    from ida_auto_mcp.tools import management
     management.set_router(srv.router)
     srv.router.route_request.return_value = {"error": "Failed to connect to instance"}
     out = management.analysis_wait({"instance_id": "dead"})
@@ -198,7 +198,7 @@ def test_wait_result_does_not_oversell_completion(srv):
     analysis_status against the same idle instance. The note has to say so, or
     a caller will treat one True as proof and stop checking.
     """
-    from ida_multi_mcp.tools import management
+    from ida_auto_mcp.tools import management
     management.set_router(srv.router)
     srv.router.route_request.return_value = {
         "structuredContent": {"finished": True, "function_count": 5, "state": "idle"}
@@ -211,9 +211,9 @@ def test_wait_result_does_not_oversell_completion(srv):
 
 
 def test_analysis_wait_description_flags_the_snapshot_caveat():
-    from ida_multi_mcp.server import IdaMultiMcpServer  # noqa: F401
+    from ida_auto_mcp.server import IdaAutoMcpServer  # noqa: F401
     import inspect
-    from ida_multi_mcp import server as server_mod
+    from ida_auto_mcp import server as server_mod
     src = inspect.getsource(server_mod)
     i = src.index('cache["analysis_wait"]')
     desc = src[i:i + 1600]

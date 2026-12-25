@@ -9,7 +9,7 @@ Last updated: 2026-12-25
 - Enforcing explicit `instance_id` at the central server mitigates misrouting/confusion
 
 ## IDA HTTP Protections
-See the [HTTP handler](../../../src/ida_multi_mcp/ida_mcp/http.py) for request checks and the default local CORS policy.
+See the [HTTP handler](../../../src/ida_auto_mcp/ida_mcp/http.py) for request checks and the default local CORS policy.
 - `/config` POST: Origin validation
 - `/config.html` GET: Host validation
 - CSP + X-Frame-Options applied

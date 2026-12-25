@@ -161,7 +161,7 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
         "second",
         "first",
     ]
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "lifetime.i64"
     mask = ~1 if arm else -1
 
@@ -351,7 +351,7 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
         runtime_args=("--language-throws",) if language_only else (),
     )
     assert output == (["31 43 11 17 1"] if language_only else ["31 43 11 17 1 53"])
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     mask = ~1 if compiler.endswith(("-arm", "-thumb")) else -1
     saved = tmp_path / "throw.i64"
 
@@ -524,7 +524,7 @@ def test_mingw_throw_types(target, stripped, static, tmp_path, monkeypatch):
         )
     if stripped:
         run([bindir / "llvm-strip.exe", "--strip-all", binary], tmp_path)
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "throw.i64"
 
     def verify(client):

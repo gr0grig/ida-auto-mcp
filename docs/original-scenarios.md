@@ -18,7 +18,7 @@ Results on 2026-12-25 across revisions through `a18cae8`. The rows below overlap
 | Follow-up with the same 41 cases, callback propagation, both MSVC C++ targets and [initialization checks](../tests/test_analysis_gating.py) | 68 passed | 68 passed |
 | Original request tables, related management and dialog checks | 40 passed, 1 interactive skipped | 40 passed, 1 interactive skipped |
 | [Workloads](../tests/test_recovery_scale.py), including mixed versions | 6 passed | 6 passed |
-| Live schemas compared with the [catalogue](../src/ida_multi_mcp/ida_tool_schemas.json) | 125 identical | 125 identical |
+| Live schemas compared with the [catalogue](../src/ida_auto_mcp/ida_tool_schemas.json) | 125 identical | 125 identical |
 
 The broader regression run collected 916 tests per configuration before the last test splits. On each release 909 passed, six were skipped and one isolated resource test failed because its import environment did not include the listener. After fixing the [test environment](../tests/test_binary_identity.py), the complete identity module, live listener refresh and three split script and function-boundary tests passed together on both releases (30 per configuration). The separate offline run passed 683 tests. The three Unix process-health tests passed in WSL. This verification included MSVC x86 and x64 C++ artifacts. The full historical compiler matrix was outside this rerun.
 

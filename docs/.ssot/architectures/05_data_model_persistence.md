@@ -5,7 +5,7 @@ Last updated: 2026-12-25
 [Architecture index and current contracts](00_INDEX.md)
 
 ## Registry File
-Default path and overrides follow [Registry v1.7](../contracts/registry_contract.md#path-resolution). See the [registry implementation](../../../src/ida_multi_mcp/registry.py).
+Default path and overrides follow [Registry v1.8](../contracts/registry_contract.md#path-resolution). See the [registry implementation](../../../src/ida_auto_mcp/registry.py).
 
 Structure:
 - `instances`: `{instance_id -> instance_info}`
@@ -23,7 +23,7 @@ Key fields of `instance_info`:
 - Save: write `*.tmp` then `os.replace`
 
 ## Cache Model
-- [In-memory LRU cache](../../../src/ida_multi_mcp/cache.py) for [paged results](../contracts/tool_contract.md#output-rules) under Tool Federation v1.5
+- [In-memory LRU cache](../../../src/ida_auto_mcp/cache.py) for [paged results](../contracts/tool_contract.md#output-rules) under Tool Federation v1.5
 - Default max output: 10,000 chars
 - Entry lifetime defaults to 1,800 seconds. Set `IDA_MCP_CACHE_TTL` before starting the server to change it.
 - Max entries: 200

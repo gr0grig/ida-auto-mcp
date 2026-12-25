@@ -79,7 +79,7 @@ def test_arm_cpp_unwind(compiler, stripped, tmp_path, monkeypatch):
             ],
             tmp_path,
         )
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "unwind.i64"
 
     def verify(c):
@@ -279,7 +279,7 @@ def test_arm_standard_descriptors(personality, tmp_path, monkeypatch):
         if len(p := line.split()) == 3
         for addr, _, name in [p]
     }
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "scopes.i64"
 
     def verify(c):

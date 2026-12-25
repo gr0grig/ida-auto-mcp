@@ -14,11 +14,11 @@ Last updated: 2026-12-25
 - Local file system: `~/.ida-mcp/instances.json`, client configuration files
 
 ## System Boundary
-- Central server process: `src/ida_multi_mcp/server.py`
-- IDA in-process plugin: `src/ida_multi_mcp/plugin/ida_multi_mcp.py`
-- IDA tool provider layer: `src/ida_multi_mcp/ida_mcp/*`
+- Central server process: `src/ida_auto_mcp/server.py`
+- IDA in-process plugin: `src/ida_auto_mcp/plugin/ida_auto_mcp.py`
+- IDA tool provider layer: `src/ida_auto_mcp/ida_mcp/*`
 
-The [headless manager](../../../src/ida_multi_mcp/idalib_manager.py) can start an IDA Library worker for a separate database. Both modes use the same [router](../../../src/ida_multi_mcp/router.py).
+The [headless manager](../../../src/ida_auto_mcp/idalib_manager.py) can start an IDA Library worker for a separate database. Both modes use the same [router](../../../src/ida_auto_mcp/router.py).
 
 ## Context Flow
 1. The IDA plugin starts an HTTP MCP server on a dynamic port (0).

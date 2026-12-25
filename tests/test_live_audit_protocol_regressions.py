@@ -8,12 +8,12 @@ import jsonschema
 import pytest
 import importlib.util
 
-from ida_multi_mcp.vendor.zeromcp import McpServer
+from ida_auto_mcp.vendor.zeromcp import McpServer
 
 
 @pytest.mark.parametrize('relative', ['ida_mcp/zeromcp/mcp.py', 'vendor/zeromcp/mcp.py'])
 def test_any_nested_values_are_not_restricted_to_objects(relative):
-    path = Path(__file__).parents[1]/'src/ida_multi_mcp'/relative
+    path = Path(__file__).parents[1]/'src/ida_auto_mcp'/relative
     tree = ast.parse(path.read_text(encoding='utf-8'))
     cls = next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='McpServer')
     node = next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='_type_to_json_schema')
@@ -40,7 +40,7 @@ def test_list_return_is_object_wrapped_as_advertised():
 @pytest.mark.parametrize('relative',['ida_mcp/zeromcp/jsonrpc.py','vendor/zeromcp/jsonrpc.py'])
 @pytest.mark.parametrize('text',['"Привет, мир — 🎮"','[1,2]','42'])
 def test_union_accepting_string_preserves_literal_input(relative,text):
-    path=Path(__file__).parents[1]/'src/ida_multi_mcp'/relative
+    path=Path(__file__).parents[1]/'src/ida_auto_mcp'/relative
     spec=importlib.util.spec_from_file_location('audit_jsonrpc',path)
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 LIVE = Path(__file__).resolve().parents[1] / "livetest"
 
-from ida_multi_mcp.registry import InstanceRegistry          # noqa: E402
-from ida_multi_mcp.router import InstanceRouter               # noqa: E402
-from ida_multi_mcp.tools import neural_backend                # noqa: E402
+from ida_auto_mcp.registry import InstanceRegistry          # noqa: E402
+from ida_auto_mcp.router import InstanceRouter               # noqa: E402
+from ida_auto_mcp.tools import neural_backend                # noqa: E402
 
 GT = {"simbench_v2_clang": "simbench_v2_clang.gt.json", "simbench_v3": "simbench_v3.gt.json",
       "simbench_v2": "simbench_v2.gt.json", "simbench_stripped": "simbench.gt.json"}

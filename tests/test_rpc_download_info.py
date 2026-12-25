@@ -20,7 +20,7 @@ def rpc():
     # IDAPython package initializer or installing global SDK mocks at collection.
     name = "_test_download_rpc"
     package = types.ModuleType(name)
-    package.__path__ = [str(Path(__file__).resolve().parents[1] / "src" / "ida_multi_mcp" / "ida_mcp")]
+    package.__path__ = [str(Path(__file__).resolve().parents[1] / "src" / "ida_auto_mcp" / "ida_mcp")]
     sys.modules[name] = package
     try:
         yield importlib.import_module(f"{name}.rpc")

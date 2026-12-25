@@ -17,7 +17,7 @@ from pathlib import Path
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC_ROOT))
 
-from ida_multi_mcp.tools import index_store, sim_score, similarity  # noqa: E402
+from ida_auto_mcp.tools import index_store, sim_score, similarity  # noqa: E402
 
 
 # --- synthetic feature corpus -------------------------------------------------

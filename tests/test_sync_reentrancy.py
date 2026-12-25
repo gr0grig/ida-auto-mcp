@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-_PKG = "ida_multi_mcp.ida_mcp"
+_PKG = "ida_auto_mcp.ida_mcp"
 
 # Sentinel for "this sys.modules key did not exist before we stubbed it".
 _ABSENT = object()

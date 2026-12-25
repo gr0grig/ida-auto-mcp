@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ida_multi_mcp.idalib_manager import IdalibManager, _find_free_port
+from ida_auto_mcp.idalib_manager import IdalibManager, _find_free_port
 
 
 class TestFindFreePort:
@@ -28,10 +28,10 @@ class TestFindFreePort:
 def _mock_idalib_available():
     """Assume IDA Pro (idalib) is available in all manager tests."""
     # Mock processes must not recreate registry locks after pytest has removed tmp_path.
-    with patch("ida_multi_mcp.idalib_manager.atexit"), patch(
-        "ida_multi_mcp.idalib_manager.is_idalib_available", return_value=True
+    with patch("ida_auto_mcp.idalib_manager.atexit"), patch(
+        "ida_auto_mcp.idalib_manager.is_idalib_available", return_value=True
     ), patch(
-        "ida_multi_mcp.idalib_manager.query_binary_identity",
+        "ida_auto_mcp.idalib_manager.query_binary_identity",
         return_value={"module": "test.exe", "input_fingerprint": {
             "algorithm": "sha256", "digest": "ab" * 32,
         }},
@@ -44,7 +44,7 @@ class TestIdalibManagerSpawn:
         """Without IDA Pro, spawn_session should return a clear error."""
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
-        with patch("ida_multi_mcp.idalib_manager.is_idalib_available", return_value=False):
+        with patch("ida_auto_mcp.idalib_manager.is_idalib_available", return_value=False):
             mgr = IdalibManager(tmp_registry)
             result = mgr.spawn_session(str(binary))
             assert "error" in result
@@ -63,7 +63,7 @@ class TestIdalibManagerSpawn:
         worker.poll.return_value = 1
         worker.stderr.read.side_effect = [b"idapro.open_database returned 4", b""]
         manager = IdalibManager(tmp_registry)
-        with patch("ida_multi_mcp.idalib_manager.subprocess.Popen", return_value=worker):
+        with patch("ida_auto_mcp.idalib_manager.subprocess.Popen", return_value=worker):
             result = manager.spawn_session(str(binary))
         assert "exited with code 1" in result["error"]
         assert "open_database returned 4" in result["error"]
@@ -76,8 +76,8 @@ class TestIdalibManagerSpawn:
         result = mgr.spawn_session(str(binary))
         assert "error" in result
 
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance")
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance")
     def test_spawn_success(self, mock_ping, mock_popen, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
@@ -103,8 +103,8 @@ class TestIdalibManagerSpawn:
         assert info["type"] == "idalib"
         assert info["input_fingerprint"] == {"algorithm": "sha256", "digest": "ab" * 32}
 
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance")
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance")
     def test_spawn_uses_devnull_stdin(self, mock_ping, mock_popen, tmp_path, tmp_registry):
         """The worker must inherit stdin=DEVNULL, otherwise idalib.dll blocks
         reading the MCP protocol pipe when the server is a stdio child."""
@@ -123,8 +123,8 @@ class TestIdalibManagerSpawn:
 
         assert mock_popen.call_args.kwargs["stdin"] == subprocess.DEVNULL
 
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=True)
     def test_spawn_on_idb_uses_canonical_module_name(
         self, mock_ping, mock_popen, tmp_path, tmp_registry,
     ):
@@ -146,8 +146,8 @@ class TestIdalibManagerSpawn:
         info = tmp_registry.get_instance(result["instance_id"])
         assert info["binary_name"] == "test.exe"
 
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=False)
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=False)
     def test_spawn_timeout(self, mock_ping, mock_popen, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
@@ -173,8 +173,8 @@ class TestIdalibManagerSpawn:
 
 
 class TestIdalibManagerClose:
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=True)
     def test_close_session(self, mock_ping, mock_popen, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
@@ -227,7 +227,7 @@ class TestGracefulTermination:
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()
 
-    @patch("ida_multi_mcp.idalib_manager.sys.platform", "win32")
+    @patch("ida_auto_mcp.idalib_manager.sys.platform", "win32")
     def test_windows_uses_ctrl_break(self):
         import signal
         # CTRL_BREAK_EVENT only exists on Windows; create it so the win32 code
@@ -241,9 +241,9 @@ class TestGracefulTermination:
 
 
 class TestIdalibManagerList:
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True)
-    @patch("ida_multi_mcp.idalib_manager.is_process_alive", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.is_process_alive", return_value=True)
     def test_list_sessions(self, mock_alive, mock_ping, mock_popen, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
@@ -264,9 +264,9 @@ class TestIdalibManagerList:
 
 
 class TestIdalibManagerStatus:
-    @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
-    @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True)
-    @patch("ida_multi_mcp.idalib_manager.is_process_alive", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.subprocess.Popen")
+    @patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=True)
+    @patch("ida_auto_mcp.idalib_manager.is_process_alive", return_value=True)
     def test_status_healthy(self, mock_alive, mock_ping, mock_popen, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)
@@ -291,7 +291,7 @@ class TestListInstancesTypeField:
 
     def test_gui_instance_defaults_to_gui(self, tmp_registry):
         """Existing instances without explicit type should default to 'gui'."""
-        from ida_multi_mcp.tools.management import list_instances, set_registry
+        from ida_auto_mcp.tools.management import list_instances, set_registry
         set_registry(tmp_registry)
 
         tmp_registry.register(pid=1, port=100, idb_path="/a.i64",
@@ -301,7 +301,7 @@ class TestListInstancesTypeField:
         assert result["instances"][0]["type"] == "gui"
 
     def test_idalib_instance_shows_idalib(self, tmp_registry):
-        from ida_multi_mcp.tools.management import list_instances, set_registry
+        from ida_auto_mcp.tools.management import list_instances, set_registry
         set_registry(tmp_registry)
 
         tmp_registry.register(pid=2, port=200, idb_path="/b.i64",
@@ -316,7 +316,7 @@ def test_failed_registration_reaps_worker(tmp_registry, tmp_path):
     binary = tmp_path / "test.bin"
     binary.write_bytes(bytes(16))
     mgr = IdalibManager(tmp_registry)
-    with patch("ida_multi_mcp.idalib_manager.subprocess.Popen") as popen, \
+    with patch("ida_auto_mcp.idalib_manager.subprocess.Popen") as popen, \
          patch.object(mgr, "_wait_for_ready", return_value=True), \
          patch.object(tmp_registry, "register", side_effect=ValueError("Registry full")):
         proc = popen.return_value
@@ -336,7 +336,7 @@ def test_manager_preserves_another_managers_session(tmp_registry):
 
 @pytest.mark.parametrize("eventual_success", [True, False])
 def test_registration_waits_for_a_routable_identity(tmp_registry, tmp_path, eventual_success):
-    worker = "ida_multi_mcp.idalib_manager"
+    worker = "ida_auto_mcp.idalib_manager"
     idb = tmp_path / "renamed-copy.i64"
     idb.write_bytes(bytes(16))
     fingerprint = {"algorithm": "sha256", "digest": "cd" * 32}
@@ -372,7 +372,7 @@ def test_registration_waits_for_a_routable_identity(tmp_registry, tmp_path, even
 
 @pytest.mark.parametrize("case", ["recovered", "changed", "binary", "exhausted"])
 def test_restart_only_on_unchanged_empty_snapshot(tmp_registry, tmp_path, case):
-    from ida_multi_mcp.identity import EMPTY_SNAPSHOT_EXIT
+    from ida_auto_mcp.identity import EMPTY_SNAPSHOT_EXIT
 
     path = tmp_path / ("sample.dll" if case == "binary" else "snapshot.i64")
     path.write_bytes(b"fixture")
@@ -394,8 +394,8 @@ def test_restart_only_on_unchanged_empty_snapshot(tmp_registry, tmp_path, case):
         worker(None if case == "recovered" else EMPTY_SNAPSHOT_EXIT, 9902),
     ]
     with (
-        patch("ida_multi_mcp.idalib_manager.subprocess.Popen", side_effect=launch) as spawn,
-        patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True),
+        patch("ida_auto_mcp.idalib_manager.subprocess.Popen", side_effect=launch) as spawn,
+        patch("ida_auto_mcp.idalib_manager.ping_instance", return_value=True),
     ):
         result = manager.spawn_session(str(path), unsafe=True)
     assert spawn.call_count == (2 if case in ("recovered", "exhausted") else 1)

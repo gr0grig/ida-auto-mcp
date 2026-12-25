@@ -23,7 +23,7 @@
 
 ## File Structure
 
-- **Modify**: `src/ida_multi_mcp/tools/similarity.py` — all production code changes live here (module already owns `_jobs`, `_start_background`, `_load`, `similar_functions`).
+- **Modify**: `src/ida_auto_mcp/tools/similarity.py` — all production code changes live here (module already owns `_jobs`, `_start_background`, `_load`, `similar_functions`).
 - **Modify**: `tests/test_similarity.py` — extend with a `PausableRouter` test double (semaphore-gated page delivery, needed to deterministically pause a background build mid-page) and a new `PartialIndexTest` test class. No other file changes.
 
 ---
@@ -31,7 +31,7 @@
 ## Task 1: Instrument the background build — generation counter, live records, completion cleanup, bounded binary-change guard
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/similarity.py:10-17` (imports), `:356-414` (`_start_background`/`_on_page`/`_run`)
+- Modify: `src/ida_auto_mcp/tools/similarity.py:10-17` (imports), `:356-414` (`_start_background`/`_on_page`/`_run`)
 - Test: `tests/test_similarity.py` (new `PausableRouter` class + new `PartialIndexTest` class)
 
 **Interfaces:**
@@ -185,22 +185,22 @@ Add these two imports at the top of `tests/test_similarity.py` (alongside the ex
 import threading
 import time
 ```
-And add this import alongside the existing `from ida_multi_mcp.tools import sim_score, similarity`:
+And add this import alongside the existing `from ida_auto_mcp.tools import sim_score, similarity`:
 ```python
-from ida_multi_mcp.tools import index_store, sim_score, similarity  # noqa: E402
+from ida_auto_mcp.tools import index_store, sim_score, similarity  # noqa: E402
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```bash
-cd /Users/merozemory/projects/MeroZemory/ida-multi-mcp
+cd /path/to/ida-auto-mcp
 python -m pytest tests/test_similarity.py::PartialIndexTest -v
 ```
 Expected: all three `PartialIndexTest` tests FAIL — `test_background_build_exposes_gen_and_live_records` and `test_completion_clears_live_records_and_partial_cache` with `KeyError: 'gen'` (or similar, since `_jobs[iid]` doesn't have `gen`/`live_records`/`pages_seen` yet); `test_binary_change_mid_build_stops_and_does_not_persist` with the job never reaching `status == "error"` (times out in `_wait_until`, since there is no fingerprint-recheck yet).
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/similarity.py`, add `itertools` to the imports (`:12`, alphabetical):
+In `src/ida_auto_mcp/tools/similarity.py`, add `itertools` to the imports (`:12`, alphabetical):
 ```python
 import hashlib
 import itertools
@@ -339,7 +339,7 @@ Expected: all `PartialIndexTest` tests PASS; every pre-existing test in the file
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/similarity.py tests/test_similarity.py
+git add src/ida_auto_mcp/tools/similarity.py tests/test_similarity.py
 git commit -m "feat: track build generation, expose live records, bound binary-change exposure
 
 Tags each background similarity-index build with a monotonic generation,
@@ -355,7 +355,7 @@ similar_functions() results while a build is still in progress."
 ## Task 2: `_load_partial()` — debounced ephemeral partial index
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/similarity.py` (new function, placed after `_load`, `:458-472`)
+- Modify: `src/ida_auto_mcp/tools/similarity.py` (new function, placed after `_load`, `:458-472`)
 - Test: `tests/test_similarity.py` (extend `PartialIndexTest`)
 
 **Interfaces:**
@@ -421,11 +421,11 @@ Add to `PartialIndexTest` in `tests/test_similarity.py`:
 ```bash
 python -m pytest tests/test_similarity.py::PartialIndexTest -v -k load_partial
 ```
-Expected: all five FAIL with `AttributeError: module 'ida_multi_mcp.tools.similarity' has no attribute '_load_partial'`.
+Expected: all five FAIL with `AttributeError: module 'ida_auto_mcp.tools.similarity' has no attribute '_load_partial'`.
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/similarity.py`, add the TTL constant next to `_FP_CHECK_EVERY_N_PAGES` (added in Task 1):
+In `src/ida_auto_mcp/tools/similarity.py`, add the TTL constant next to `_FP_CHECK_EVERY_N_PAGES` (added in Task 1):
 ```python
 _FP_CHECK_EVERY_N_PAGES = int(os.environ.get("IDA_MCP_SIM_FP_CHECK_EVERY_N_PAGES", "20"))
 _PARTIAL_TTL_S = float(os.environ.get("IDA_MCP_SIM_PARTIAL_TTL_S", "2.0"))
@@ -487,7 +487,7 @@ Expected: all `PartialIndexTest` tests PASS (8 so far); all pre-existing tests s
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/similarity.py tests/test_similarity.py
+git add src/ida_auto_mcp/tools/similarity.py tests/test_similarity.py
 git commit -m "feat: add debounced ephemeral partial-index loader
 
 _load_partial() reuses the existing from-scratch _assemble_index /
@@ -658,7 +658,7 @@ git commit -m "test: regression-cover _load_partial's generation-mismatch write 
 ## Task 5: Wire `_load_partial` into `similar_functions()` — `partial` + `coverage`
 
 **Files:**
-- Modify: `src/ida_multi_mcp/tools/similarity.py:487-592` (`similar_functions`)
+- Modify: `src/ida_auto_mcp/tools/similarity.py:487-592` (`similar_functions`)
 - Test: `tests/test_similarity.py` (extend `PartialIndexTest`)
 
 **Interfaces:**
@@ -729,7 +729,7 @@ Expected: all three FAIL — `test_similar_functions_serves_partial_results_mid_
 
 - [ ] **Step 3: Implement**
 
-In `src/ida_multi_mcp/tools/similarity.py`, in `similar_functions()`, change the loop setup and the `entry is None` handling (`:525-536`):
+In `src/ida_auto_mcp/tools/similarity.py`, in `similar_functions()`, change the loop setup and the `entry is None` handling (`:525-536`):
 
 Before:
 ```python
@@ -812,7 +812,7 @@ Expected: all tests PASS, including both new ones and every pre-existing test (`
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/ida_multi_mcp/tools/similarity.py tests/test_similarity.py
+git add src/ida_auto_mcp/tools/similarity.py tests/test_similarity.py
 git commit -m "feat: serve partial similar_functions() results while a build is in progress
 
 Falls back to _load_partial() when no persisted index exists yet, tagging
@@ -832,7 +832,7 @@ until its page is processed."
 - [ ] **Step 1: Run the complete test suite**
 
 ```bash
-cd /Users/merozemory/projects/MeroZemory/ida-multi-mcp
+cd /path/to/ida-auto-mcp
 python -m pytest tests/ -v
 ```
 Expected: every test PASSES, including all pre-existing suites (`test_index_store.py`, `test_similarity.py`'s original classes, `test_similarity_neural.py`, and everything else under `tests/`) and every test added in Tasks 1–5. No skips introduced by this change.

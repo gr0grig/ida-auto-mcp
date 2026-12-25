@@ -11,4 +11,4 @@ Last updated: 2026-12-25
 - [Registration and startup failures](../../troubleshooting.md#missing-registrations)
 - [Cancellation and hang checks](../../troubleshooting.md#an-operation-appears-stuck)
 
-The [server](../../../src/ida_multi_mcp/server.py) supplies the [same recovery guide](../../../src/ida_multi_mcp/recovery-guide.md) through initialization, paged reads and a resource.
+The [server](../../../src/ida_auto_mcp/server.py) supplies the [same recovery guide](../../../src/ida_auto_mcp/recovery-guide.md) through initialization, paged reads and a resource.

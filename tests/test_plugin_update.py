@@ -7,9 +7,9 @@ import tomllib
 
 import pytest
 
-import ida_multi_mcp as package
-from ida_multi_mcp import _release, hot_reload, updater
-from ida_multi_mcp.plugin import update_menu
+import ida_auto_mcp as package
+from ida_auto_mcp import _release, hot_reload, updater
+from ida_auto_mcp.plugin import update_menu
 
 def metadata(files, version="1.124"):
     lines = ['[project]', 'name = "ida-auto-mcp"', f'version = "{version}"', '[tool.ida-auto-mcp.files]']
@@ -28,7 +28,7 @@ def distribution(tmp_path, monkeypatch):
     monkeypatch.setattr(_release, "update_dir", lambda base: folder)
     monkeypatch.setattr(updater, "update_dir", lambda base: folder)
     monkeypatch.setattr(package, "BASE_VERSION", "0.98")
-    files = {k: b"" for k in ("ida_mcp/__init__.py", "ida_mcp/api_core.py", "plugin/ida_multi_mcp.py",
+    files = {k: b"" for k in ("ida_mcp/__init__.py", "ida_mcp/api_core.py", "plugin/ida_auto_mcp.py",
                                "server.py", "recovery-guide.md", "_release.py", "updater.py", "hot_reload.py",
                                "__main__.py", "idalib_worker.py")}
     files["__init__.py"] = b'__version__ = "1.124"\n'
@@ -90,7 +90,7 @@ def test_main_only_fetches_changed_package_files(distribution, monkeypatch):
     info, files = updater.prepare("install")
     assert files["__init__.py"] == source and source_url("__init__.py", source) not in requests
     assert requests[0] == updater.PROJECT and len(requests) == len(files)
-    assert all(url.startswith(updater.MAIN + "/src/ida_multi_mcp/") for url in requests[1:])
+    assert all(url.startswith(updater.MAIN + "/src/ida_auto_mcp/") for url in requests[1:])
 
 
 def test_checked_in_file_hashes_match_the_runtime():
@@ -98,7 +98,7 @@ def test_checked_in_file_hashes_match_the_runtime():
     script = Path(__file__).resolve().parents[1] / "scripts" / "prepare_update.py"
     # The source archive should also be testable on a machine without Git.
     version, files = updater._project((script.parents[1] / "pyproject.toml").read_bytes())
-    path, expected = runpy.run_path(str(script))["render"]("src/ida_multi_mcp/" + name for name in files)
+    path, expected = runpy.run_path(str(script))["render"]("src/ida_auto_mcp/" + name for name in files)
     assert path.read_text("utf-8") == expected
     assert version == package.BASE_VERSION and "updater.py" in files
     assert len(files) > 100
@@ -177,7 +177,7 @@ def test_busy_worker_or_failed_publication_never_switches_tools(monkeypatch, bus
     previous = SimpleNamespace(api_core=SimpleNamespace(_SERVER_START_TIME=123),
                                api_python=SimpleNamespace(_PY_CONTEXTS={}, _PY_CONTEXT_SCOPE=None),
                                http=http)
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", previous)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp", previous)
     live = SimpleNamespace(dispatch_lock=threading.Lock(), active_dispatches=2 if busy else 1,
                            version="0.99", tools=old_tools, allow_unsafe=False)
     fresh = SimpleNamespace(tools=SimpleNamespace(methods=dict.fromkeys(

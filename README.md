@@ -13,7 +13,7 @@ This fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-multi-
 - **Make edits more reliable.** Preview type changes, verify local renames and search for UTF-8 strings without opening IDA dialogs.
 - **Save and close a GUI instance.** Save in place or write a snapshot. Close the selected IDA instance without dialogs after a successful save.
 
-The server and CLI are named `ida-auto-mcp`. The Python module is still `ida_multi_mcp`. Existing IDB settings and the IDA loader remain compatible.
+The package, CLI and MCP server use `ida-auto-mcp`. Use `ida_auto_mcp` for Python imports and `python -m` commands.
 
 ## Installation
 
@@ -57,16 +57,16 @@ python -m pip install .
 ### 3. Install and verify the IDA loader
 
 ```sh
-python -m ida_multi_mcp --install
-python -m ida_multi_mcp --verify
+python -m ida_auto_mcp --install
+python -m ida_auto_mcp --verify
 ```
 
-The [installer](src/ida_multi_mcp/__main__.py) deploys the loader and configures detected MCP clients. Review its output for skipped configuration files. The verification command should report `"match": true`.
+The [installer](src/ida_auto_mcp/__main__.py) deploys the loader and configures detected MCP clients. Review its output for skipped configuration files. The verification command should report `"match": true`.
 
 | Platform | Default loader location |
 | --- | --- |
-| Windows | `%APPDATA%\Hex-Rays\IDA Pro\plugins\ida_multi_mcp.py` |
-| macOS and Linux | `~/.idapro/plugins/ida_multi_mcp.py` |
+| Windows | `%APPDATA%\Hex-Rays\IDA Pro\plugins\ida_auto_mcp.py` |
+| macOS and Linux | `~/.idapro/plugins/ida_auto_mcp.py` |
 
 To install the loader in one specific IDA installation, append `--ida-dir "C:\Program Files\IDA Professional 9.5"` to **both** commands, substituting your IDA directory.
 
@@ -75,7 +75,7 @@ To install the loader in one specific IDA installation, append `--ida-dir "C:\Pr
 Restart the MCP client. If the installer configured it automatically, continue to step 5. For manual setup, print the configuration for the Python interpreter you used above.
 
 ```sh
-python -m ida_multi_mcp --config
+python -m ida_auto_mcp --config
 ```
 
 For clients that use `mcpServers`, merge the generated entry into the existing configuration. A Windows installation using Python 3.12 might produce this JSON.
@@ -85,7 +85,7 @@ For clients that use `mcpServers`, merge the generated entry into the existing c
   "mcpServers": {
     "ida-auto-mcp": {
       "command": "C:\\Python312\\python.exe",
-      "args": ["-m", "ida_multi_mcp"]
+      "args": ["-m", "ida_auto_mcp"]
     }
   }
 }
@@ -96,7 +96,7 @@ Use the path from your own `--config` output. For Codex, see the [TOML example](
 ### 5. Verify the connection
 
 1. Start IDA and open a binary or database. If IDA was already running during installation, save your work and restart that instance to load the plugin.
-2. Run `python -m ida_multi_mcp --list` in the terminal. Check the binary name and process ID.
+2. Run `python -m ida_auto_mcp --list` in the terminal. Check the binary name and process ID.
 3. In the MCP client, call `list_instances()`. Copy the selected entry's `id` into `server_health(instance_id="ID")`. Check `idb_path`, `ida_version` and `plugin_version`.
 4. For a newly opened binary, call `analysis_wait(instance_id="ID")` and check `finished` before relying on function counts or references.
 

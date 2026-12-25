@@ -2,7 +2,7 @@
 
 import pytest
 
-from ida_multi_mcp.vendor.zeromcp.jsonrpc import (
+from ida_auto_mcp.vendor.zeromcp.jsonrpc import (
     JsonRpcRegistry,
     JsonRpcException,
     register_pending_request,

@@ -14,7 +14,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-IDA_MCP_ROOT = SRC_ROOT / "ida_multi_mcp" / "ida_mcp"
+IDA_MCP_ROOT = SRC_ROOT / "ida_auto_mcp" / "ida_mcp"
 
 
 class _FakeString:
@@ -29,17 +29,17 @@ class _FakeString:
 @pytest.fixture
 def ida_mcp_modules(monkeypatch):
     """Load api_core/api_modify with IDA modules stubbed out."""
-    import ida_multi_mcp
+    import ida_auto_mcp
 
     # Remove any prior imports so this fixture gets a clean module state.
     for name in list(sys.modules):
-        if name == "ida_multi_mcp.ida_mcp" or name.startswith("ida_multi_mcp.ida_mcp."):
+        if name == "ida_auto_mcp.ida_mcp" or name.startswith("ida_auto_mcp.ida_mcp."):
             sys.modules.pop(name, None)
 
-    pkg = types.ModuleType("ida_multi_mcp.ida_mcp")
+    pkg = types.ModuleType("ida_auto_mcp.ida_mcp")
     pkg.__path__ = [str(IDA_MCP_ROOT)]
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", pkg)
-    monkeypatch.setattr(ida_multi_mcp, "ida_mcp", pkg, raising=False)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp", pkg)
+    monkeypatch.setattr(ida_auto_mcp, "ida_mcp", pkg, raising=False)
 
     ida_module_names = [
         "ida_auto",
@@ -63,12 +63,12 @@ def ida_mcp_modules(monkeypatch):
     for name in ida_module_names:
         monkeypatch.setitem(sys.modules, name, MagicMock())
 
-    rpc = types.ModuleType("ida_multi_mcp.ida_mcp.rpc")
+    rpc = types.ModuleType("ida_auto_mcp.ida_mcp.rpc")
     rpc.tool = lambda func: func
     rpc.unsafe = lambda func: func
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.rpc", rpc)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.rpc", rpc)
 
-    sync = types.ModuleType("ida_multi_mcp.ida_mcp.sync")
+    sync = types.ModuleType("ida_auto_mcp.ida_mcp.sync")
 
     class IDAError(Exception):
         pass
@@ -76,9 +76,9 @@ def ida_mcp_modules(monkeypatch):
     sync.IDAError = IDAError
     sync.idasync = lambda func: func
     sync.tool_timeout = lambda seconds: (lambda func: setattr(func, "__ida_mcp_timeout_sec__", seconds) or func)
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.sync", sync)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.sync", sync)
 
-    utils = types.ModuleType("ida_multi_mcp.ida_mcp.utils")
+    utils = types.ModuleType("ida_auto_mcp.ida_mcp.utils")
     utils.Metadata = dict
     utils.Function = dict
     utils.ConvertedNumber = dict
@@ -117,10 +117,10 @@ def ida_mcp_modules(monkeypatch):
     utils.local_id = MagicMock()
     utils.has_subscript_in_name = MagicMock(return_value=False)
     utils.refresh_decompiler_ctext = lambda _ea: None
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.utils", utils)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.utils", utils)
 
-    api_core = importlib.import_module("ida_multi_mcp.ida_mcp.api_core")
-    api_modify = importlib.import_module("ida_multi_mcp.ida_mcp.api_modify")
+    api_core = importlib.import_module("ida_auto_mcp.ida_mcp.api_core")
+    api_modify = importlib.import_module("ida_auto_mcp.ida_mcp.api_modify")
     return api_core, api_modify
 
 
@@ -129,7 +129,7 @@ def exit_session(ida_mcp_modules, monkeypatch, tmp_path):
     from concurrent.futures import Future
 
     core, _ = ida_mcp_modules
-    rpc = sys.modules["ida_multi_mcp.ida_mcp.rpc"]
+    rpc = sys.modules["ida_auto_mcp.ida_mcp.rpc"]
     server = object()
     rpc.MCP_SERVER = SimpleNamespace(_http_server=server)
     dbg, pro = MagicMock(), MagicMock()
@@ -170,7 +170,7 @@ def test_exit_rechecks_session_after_save(exit_session, change):
     if change == "switch":
         core.ida_loader.get_path.return_value = path + ".other"
     if change == "reopen":
-        sys.modules["ida_multi_mcp.ida_mcp.rpc"].MCP_SERVER._http_server = object()
+        sys.modules["ida_auto_mcp.ida_mcp.rpc"].MCP_SERVER._http_server = object()
     dbg.is_debugger_on.return_value = change == "debugger"
     if change == "cancel":
         reply.cancel()

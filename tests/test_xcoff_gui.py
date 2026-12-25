@@ -61,7 +61,7 @@ def test_xcoff_recovery(version, arch, width, tmp_path, monkeypatch):
     }
     table = symbols["_ZTV4Both"]
     primary, secondary = table + 2 * width, table + 6 * width
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "recovery.i64"
 
     def verify(c):

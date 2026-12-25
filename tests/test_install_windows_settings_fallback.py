@@ -14,7 +14,7 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestInstallMcpServersWindowsSettingsFallback(unittest.TestCase):
     def test_windows_access_denied_rename_falls_back_to_overwrite(self):
-        from ida_multi_mcp.__main__ import SERVER_NAME, install_mcp_servers
+        from ida_auto_mcp.__main__ import SERVER_NAME, install_mcp_servers
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -40,10 +40,10 @@ class TestInstallMcpServersWindowsSettingsFallback(unittest.TestCase):
                     return real_replace(src, dst)
 
                 with (
-                    mock.patch("ida_multi_mcp.__main__.sys.platform", "win32"),
-                    mock.patch("ida_multi_mcp.__main__.time.sleep", lambda *_: None),
-                    mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)),
-                    mock.patch("ida_multi_mcp.__main__.os.replace", side_effect=fake_replace),
+                    mock.patch("ida_auto_mcp.__main__.sys.platform", "win32"),
+                    mock.patch("ida_auto_mcp.__main__.time.sleep", lambda *_: None),
+                    mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)),
+                    mock.patch("ida_auto_mcp.__main__.os.replace", side_effect=fake_replace),
                 ):
                     install_mcp_servers(quiet=True)
 

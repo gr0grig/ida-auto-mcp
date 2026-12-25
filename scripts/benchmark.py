@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCP tool performance benchmark for ida-multi-mcp.
+"""MCP tool performance benchmark for ida-auto-mcp.
 
 Measures latency of each tool category against a live IDA instance.
 Run before and after plugin updates to compare.
@@ -402,7 +402,7 @@ def main():
     if args.port == 0:
         # Try to auto-detect from running instances
         try:
-            from ida_multi_mcp.registry import InstanceRegistry
+            from ida_auto_mcp.registry import InstanceRegistry
             reg = InstanceRegistry()
             instances = reg.list_instances()
             if instances:

@@ -16,7 +16,7 @@ from test_decomp_scan_gui import HEADLESS
 
 @pytest.mark.skipif(HEADLESS, reason="GUI launch and verification only")
 def test_gui_open_and_verify(build, tmp_path, request):
-    from ida_multi_mcp.tools import database as db
+    from ida_auto_mcp.tools import database as db
 
     with database(build("decomp_callsite"), create=True) as (c, path):
         version = c.python("print(idaapi.get_kernel_version())")
@@ -48,7 +48,7 @@ def test_gui_open_and_verify(build, tmp_path, request):
             closed = c.server.router.route_request("tools/call", {"name": "ida_close", "arguments": {
                 "instance_id": info["instance_id"], "expected_path": str(snapshot)}})
             assert closed["structuredContent"]["close_scheduled"]
-            from ida_multi_mcp.health import is_process_alive
+            from ida_auto_mcp.health import is_process_alive
             for _ in range(200):
                 if not is_process_alive(info["pid"]):
                     break

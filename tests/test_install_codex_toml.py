@@ -14,7 +14,7 @@ sys.path.insert(0, str(SRC_ROOT))
 
 class TestInstallMcpServersCodexToml(unittest.TestCase):
     def test_windows_codex_config_remains_valid_toml(self):
-        from ida_multi_mcp.__main__ import SERVER_NAME, install_mcp_servers
+        from ida_auto_mcp.__main__ import SERVER_NAME, install_mcp_servers
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -41,10 +41,10 @@ trust_level = "trusted"
                 os.environ["APPDATA"] = str(home / "AppData" / "Roaming")
 
                 with (
-                    mock.patch("ida_multi_mcp.__main__.sys.platform", "win32"),
-                    mock.patch("ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)),
+                    mock.patch("ida_auto_mcp.__main__.sys.platform", "win32"),
+                    mock.patch("ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)),
                     mock.patch(
-                        "ida_multi_mcp.__main__.get_python_executable",
+                        "ida_auto_mcp.__main__.get_python_executable",
                         return_value=r"C:\Users\MeroZemory\AppData\Local\Programs\Python\Python311\python.exe",
                     ),
                 ):
@@ -63,7 +63,7 @@ trust_level = "trusted"
                 )
                 self.assertEqual(
                     parsed["mcp_servers"][SERVER_NAME]["args"],
-                    ["-m", "ida_multi_mcp"],
+                    ["-m", "ida_auto_mcp"],
                 )
             finally:
                 os.environ.clear()
@@ -76,7 +76,7 @@ if __name__ == "__main__":
 
 def test_fallback_roundtrips_toml_tables_dates_and_controls():
     import io
-    from ida_multi_mcp.__main__ import _write_toml_fallback
+    from ida_auto_mcp.__main__ import _write_toml_fallback
 
     config = tomllib.loads('[[profiles]]\nname="one"\nday=2024-12-03\nclock=12:01:02\nstamp=2024-12-03T12:01:02Z')
     config["ctrl"] = chr(127)

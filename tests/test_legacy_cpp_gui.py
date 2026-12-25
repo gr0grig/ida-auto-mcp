@@ -104,7 +104,7 @@ def map_address(path, suffix, segments):
 @pytest.mark.parametrize("version", ["11", "19", "2"])
 @pytest.mark.parametrize("target", ["nt", "dos", "os2"])
 def test_watcom_rtti(version, target, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, oracle = watcom_build(version, target, tmp_path)
     native = {
         r[0]: list(map(int, r[1:]))
@@ -195,7 +195,7 @@ def test_watcom_rtti(version, target, tmp_path, monkeypatch):
 
 
 def test_watcom_rtti_disabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, oracle = watcom_build("19", "nt", tmp_path, False)
     addr = int(
         next(
@@ -248,7 +248,7 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         for line in oracle.splitlines()
         if (r := line.split()) and r[0] != "types"
     }
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         for label, name in [
             ("primary", "Gadget"),
@@ -646,7 +646,7 @@ def check_gnu2_vtables(
         for line in oracle.splitlines()
         if (r := line.split())
     }
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         for label, name in [
             ("primary", "Gadget"),
@@ -877,7 +877,7 @@ def test_turbo_cpp_101_vtables(model, data_width, code_width, tmp_path, monkeypa
     ]
     assert table == symbol_offset("Bird::")
     assert methods == [int(line.split()[1]) for line in out[3:5]]
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with live_session(binary, load_exports=False) as c:
         addresses = ast.literal_eval(
             c.python(
@@ -976,7 +976,7 @@ def test_cfront_method_records(width, tmp_path, monkeypatch):
         for addr, _, name in [parts]
     }
     assert len(native) == 2 and native[1][1] > 0
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "cfront.i64"
 
     def verify(c):

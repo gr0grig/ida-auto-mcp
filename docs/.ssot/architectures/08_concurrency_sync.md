@@ -16,7 +16,7 @@ Last updated: 2026-12-25
 ## Cancellation/Timeout
 - Default timeout: 15 seconds (`IDA_MCP_TOOL_TIMEOUT_SEC`)
 - Per-call override via `@tool_timeout` (e.g., `decompile` at 90 seconds)
-- The [router](../../../src/ida_multi_mcp/router.py) forwards cancellation for the matching request. The [worker](../../../src/ida_multi_mcp/ida_mcp/sync.py) observes the request event and native cancel flag. See [Routing v2.2](../contracts/routing_contract.md#request-cancellation).
+- The [router](../../../src/ida_auto_mcp/router.py) forwards cancellation for the matching request. The [worker](../../../src/ida_auto_mcp/ida_mcp/sync.py) observes the request event and native cancel flag. See [Routing v2.2](../contracts/routing_contract.md#request-cancellation).
 
 ## Reentrancy Protection
 - `call_stack` inspection detects reentrancy errors on the synchronization path

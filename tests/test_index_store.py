@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from ida_multi_mcp.tools import index_store
+from ida_auto_mcp.tools import index_store
 
 
 def _shard_files(index_dir: str, sha: str) -> list[str]:
@@ -69,7 +69,7 @@ class TestResolveIndexDir:
 
     def test_default_honors_env(self, monkeypatch, tmp_path):
         reg = tmp_path / "custom" / "instances.json"
-        monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(reg))
+        monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(reg))
         index_dir = index_store.resolve_index_dir()
         assert os.path.isdir(index_dir)
         assert Path(index_dir) == tmp_path / "custom" / "index"

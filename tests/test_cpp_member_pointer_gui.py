@@ -173,7 +173,7 @@ def check_values(c, case, native, width, obj):
     ),
 )
 def test_member_pointer_values(case, tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(
         case, tmp_path, src=FIXTURES / "cpp_member_pointer.cpp"
     )
@@ -263,7 +263,7 @@ def test_member_pointer_values(case, tmp_path, monkeypatch):
 
 
 def test_damaged_member_pointer(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(
         "gcc-elf", tmp_path, src=FIXTURES / "cpp_member_pointer.cpp"
     )
@@ -314,7 +314,7 @@ def test_ppc32_member_pointee_copy_relocation(tmp_path, monkeypatch):
     import struct
     from test_cpp_artifacts_gui import run
 
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(
         "gcc-ppc32-elf", tmp_path, src=FIXTURES / "cpp_member_pointer.cpp"
     )

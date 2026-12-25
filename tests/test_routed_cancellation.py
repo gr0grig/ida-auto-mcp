@@ -4,8 +4,8 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 import pytest
 
-from ida_multi_mcp.server import IdaMultiMcpServer
-from ida_multi_mcp.vendor.zeromcp.jsonrpc import _pending_requests
+from ida_auto_mcp.server import IdaAutoMcpServer
+from ida_auto_mcp.vendor.zeromcp.jsonrpc import _pending_requests
 
 FINGERPRINT={'algorithm':'sha256','digest':'a'*64}
 
@@ -72,7 +72,7 @@ def endpoint():
 
 def start_server(tmp_path,endpoint,workers=4):
     http,*_=endpoint
-    server=IdaMultiMcpServer(str(tmp_path/'registry.json'))
+    server=IdaAutoMcpServer(str(tmp_path/'registry.json'))
     target=server.registry.register(pid=os.getpid(),port=http.server_port,idb_path='test.i64',
                                     binary_name='test.exe',input_fingerprint=FINGERPRINT)
     stdin=Stdin();stdout=Stdout()
@@ -92,7 +92,7 @@ def test_cancel_is_forwarded_to_exact_unique_downstream_request(tmp_path,endpoin
         request(stdin,1,target);request(stdin,2,target)
         wait_until(lambda:len(jobs)==2)
         assert len(set(received))==2
-        assert all(isinstance(rid,str) and rid.startswith('ida-multi-') for rid in received)
+        assert all(isinstance(rid,str) and rid.startswith('ida-auto-') for rid in received)
         stdin.send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':1}})
         wait_until(lambda:any(r.get('id')==1 for r in stdout.responses()))
         reply=next(r for r in stdout.responses() if r.get('id')==1)

@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from ida_multi_mcp.tools import sim_score
+from ida_auto_mcp.tools import sim_score
 
 
 # --------------------------------------------------------------------------

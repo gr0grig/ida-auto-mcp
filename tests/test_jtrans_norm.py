@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from ida_multi_mcp.tools.jtrans_norm import norm_op
+from ida_auto_mcp.tools.jtrans_norm import norm_op
 
 
 def test_stack_vars_to_placeholder():

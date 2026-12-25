@@ -24,17 +24,17 @@ def stubbed_worker_env(monkeypatch):
     monkeypatch.setitem(sys.modules, "ida_nalt", nalt)
     monkeypatch.setitem(sys.modules, "idapro", idapro)
     monkeypatch.setitem(sys.modules, "ida_auto", MagicMock())
-    monkeypatch.setattr("ida_multi_mcp.masked_xor", types.SimpleNamespace(enabled=lambda: False), raising=False)
+    monkeypatch.setattr("ida_auto_mcp.masked_xor", types.SimpleNamespace(enabled=lambda: False), raising=False)
 
-    ida_mcp = types.ModuleType("ida_multi_mcp.ida_mcp")
+    ida_mcp = types.ModuleType("ida_auto_mcp.ida_mcp")
     ida_mcp.MCP_SERVER = MagicMock()
     ida_mcp.ctree_repairs = MagicMock()
     ida_mcp.MCP_UNSAFE = set()
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", ida_mcp)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp", ida_mcp)
 
-    rpc = types.ModuleType("ida_multi_mcp.ida_mcp.rpc")
+    rpc = types.ModuleType("ida_auto_mcp.ida_mcp.rpc")
     rpc.set_download_base_url = MagicMock()
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.rpc", rpc)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.rpc", rpc)
 
     return ida_mcp, rpc
 
@@ -45,7 +45,7 @@ def _run_worker(monkeypatch, tmp_path, port):
     monkeypatch.setattr(sys, "argv", [
         "idalib_worker", "--host", "127.0.0.1", "--port", str(port), str(binary),
     ])
-    from ida_multi_mcp import idalib_worker
+    from ida_auto_mcp import idalib_worker
     idalib_worker.main()
 
 
@@ -87,7 +87,7 @@ def test_download_base_url_is_set_before_serving(
 
 @pytest.mark.parametrize("suffix", [".i64", ".IDB"])
 def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suffix, monkeypatch):
-    from ida_multi_mcp import idalib_worker
+    from ida_auto_mcp import idalib_worker
     waits = []
     monkeypatch.setattr(idalib_worker, "time", types.SimpleNamespace(sleep=waits.append))
 
@@ -104,7 +104,7 @@ def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suf
 
 @pytest.mark.parametrize("case", ["changed", "during_wait", "partial", "binary", "exhausted", "exception"])
 def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, monkeypatch, case):
-    from ida_multi_mcp import idalib_worker
+    from ida_auto_mcp import idalib_worker
 
     path = tmp_path / ("sample.bin" if case == "binary" else "copy.i64")
     path.write_bytes(b"fixture")

@@ -19,7 +19,7 @@ class Cancelled(Exception):
 @pytest.fixture
 def scanner(monkeypatch):
     # Reuse the production scanner without booting IDA or introducing a real clock.
-    path = Path(__file__).parents[1] / "src/ida_multi_mcp/ida_mcp/api_decomp_scan.py"
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/api_decomp_scan.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     nodes = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)]
     for node in tree.body:

@@ -242,7 +242,7 @@ def test_reregister(build):
     if HEADLESS:
         import pytest
         pytest.skip("GUI listener registration only")
-    from ida_multi_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.registry import InstanceRegistry
 
     with database(build("decomp_callsite"), create=True) as (c, path):
         reg = InstanceRegistry()
@@ -260,8 +260,8 @@ def test_reregister(build):
 def test_reconnect_worker(build):
     import os
     import pytest
-    from ida_multi_mcp.idalib_manager import IdalibManager
-    from ida_multi_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.idalib_manager import IdalibManager
+    from ida_auto_mcp.registry import InstanceRegistry
 
     if not os.getenv("IDA_HEADLESS"):
         pytest.skip("needs idalib")
@@ -270,8 +270,8 @@ def test_reconnect_worker(build):
     import sys
 
     child = (
-        "import json,sys; from ida_multi_mcp.idalib_manager import IdalibManager; "
-        "from ida_multi_mcp.registry import InstanceRegistry; "
+        "import json,sys; from ida_auto_mcp.idalib_manager import IdalibManager; "
+        "from ida_auto_mcp.registry import InstanceRegistry; "
         "m=IdalibManager(InstanceRegistry()); "
         "print(json.dumps(m.spawn_session(sys.argv[1],persistent=True)))"
     )

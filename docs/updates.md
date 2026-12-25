@@ -6,7 +6,7 @@ Last updated: 2026-12-25
 
 ## From the IDA GUI
 
-Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer build from `main`. This command is separate from the existing server toggle. The [menu handler](../src/ida_multi_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
+Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer build from `main`. This command is separate from the existing server toggle. The [menu handler](../src/ida_auto_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
 
 ## From MCP
 
@@ -18,25 +18,25 @@ Check the target with `list_instances()` and `server_health(instance_id="ID")`. 
 | `plugin_update(instance_id="ID", action="install")` | Check, install if newer and activate the tools in this worker. Returns `updated`, `reloaded` or `current`. |
 | `plugin_update(instance_id="ID", action="reload")` | Load the installed worker tools again without network access. Useful after editing an active development checkout. |
 
-The [MCP command](../src/ida_multi_mcp/ida_mcp/api_core.py) runs without dialogs. Compare `previous_version`, `running_version`, `installed_version` and `latest_version`. The last value is null for an offline reload.
+The [MCP command](../src/ida_auto_mcp/ida_mcp/api_core.py) runs without dialogs. Compare `previous_version`, `running_version`, `installed_version` and `latest_version`. The last value is null for an offline reload.
 
-The [swap](../src/ida_multi_mcp/hot_reload.py) loads candidate tools and resources separately before replacing the running registries. It keeps the database, listener, PID, instance ID and Python contexts. It preserves disabled tools and headless restrictions. Busy workers reject activation. Wait for other requests to finish and retry. A failed import keeps the previous tools active.
+The [swap](../src/ida_auto_mcp/hot_reload.py) loads candidate tools and resources separately before replacing the running registries. It keeps the database, listener, PID, instance ID and Python contexts. It preserves disabled tools and headless restrictions. Busy workers reject activation. Wait for other requests to finish and retry. A failed import keeps the previous tools active.
 
 Other open instances retain their current code until reloaded or reopened. Restart the central MCP server to load new server code, instructions and schemas. The `restart_server` field compares the worker's startup version with the installed version. A separate server interpreter or checkout may require its own upgrade. Changes to the loader, GUI hooks, transport, synchronization and native callbacks require reopening the affected worker.
 
 ## Distribution and recovery
 
-The [updater](../src/ida_multi_mcp/updater.py) reads [pyproject.toml](../pyproject.toml) from [main](https://github.com/gr0grig/ida-auto-mcp/tree/main) over HTTPS. This single response supplies the project version and the SHA-256 of every runtime file. A check downloads only that metadata. Installation reuses matching local files and retrieves changed or missing files only from `src/ida_multi_mcp/`. Documentation, tests, banners and Git history stay out of the update.
+The [updater](../src/ida_auto_mcp/updater.py) reads [pyproject.toml](../pyproject.toml) from [main](https://github.com/gr0grig/ida-auto-mcp/tree/main) over HTTPS. This single response supplies the project version and the SHA-256 of every runtime file. A check downloads only that metadata. Installation reuses matching local files and retrieves changed or missing files only from `src/ida_auto_mcp/`. Documentation, tests, banners and Git history stay out of the update.
 
 The hashes bind the contents to the version the worker checked. If a concurrent push or a stale cache returns different bytes, the worker stops before activation. Retry after GitHub has refreshed the files. Both code and checksums come from the same trusted repository. The checksums do not independently authenticate the publisher.
 
-The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runtime under `~/.ida-mcp/updates/<installation-key>/`. The original checkout or installed package stays in place. To revert to the base installation, close affected workers and the server, move that installation's `current.json` aside, then restart. Keep older directories until processes using them have exited.
+The [bootstrap](../src/ida_auto_mcp/_release.py) selects a newer per-user runtime under `~/.ida-mcp/updates/<installation-key>/`. The original checkout or installed package stays in place. To revert to the base installation, close affected workers and the server, move that installation's `current.json` aside, then restart. Keep older directories until processes using them have exited.
 
 ## Maintainers
 
 Keep `0.99` during update testing. The first accepted release is `1.0`. Then increment the minor integer with every change commit under the [project rules](../AGENTS.md). Compare versions as integer pairs, so `1.124` comes after `1.99`.
 
-1. Update the version in `pyproject.toml` and `src/ida_multi_mcp/__init__.py` together. Stage new or removed package files so Git lists the intended runtime.
+1. Update the version in `pyproject.toml` and `src/ida_auto_mcp/__init__.py` together. Stage new or removed package files so Git lists the intended runtime.
 2. Run [`python scripts/prepare_update.py`](../scripts/prepare_update.py) from a working tree containing the intended source. The helper records SHA-256 values in `[tool.ida-auto-mcp.files]` with LF line endings. Commit the source and `pyproject.toml` together.
 3. Run `python scripts/prepare_update.py --check` and the [offline checks](../tests/test_plugin_update.py). Once authorized, push the reviewed commit to `main`. This is the only publication step.
 4. Set `IDA_UPDATE_NETWORK=1` for the [live update tests](../tests/test_plugin_update_live.py). Test on disposable installations and use an [isolated desktop](recovery-workflows.md#gui-dialog-checks) for the expected GUI windows.

@@ -8,7 +8,7 @@ import pytest
 
 
 def load_operation(filename, name, **bindings):
-    path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp' / filename
+    path = Path(__file__).parents[1] / 'src/ida_auto_mcp/ida_mcp' / filename
     node = next(n for n in ast.parse(path.read_text(encoding='utf-8')).body
                 if isinstance(n, ast.FunctionDef) and n.name == name)
     node.decorator_list = []

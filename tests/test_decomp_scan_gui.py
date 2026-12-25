@@ -14,9 +14,9 @@ import subprocess
 import pytest
 import jsonschema
 
-from ida_multi_mcp.idalib_manager import IdalibManager
-from ida_multi_mcp.registry import InstanceRegistry
-from ida_multi_mcp.server import IdaMultiMcpServer
+from ida_auto_mcp.idalib_manager import IdalibManager
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.server import IdaAutoMcpServer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 HEADLESS = os.environ.get("IDA_HEADLESS") == "1"
@@ -79,7 +79,7 @@ RECOVERY_CASES = {
 class Client:
     def __init__(self, instance):
         self.instance = instance
-        self.server = IdaMultiMcpServer()
+        self.server = IdaAutoMcpServer()
         self.exports = {}
 
     def call(self, name, /, **args):
@@ -189,7 +189,7 @@ def live_session(input_file, *, load_exports=True):
 
 @pytest.fixture
 def build(tmp_path, monkeypatch):
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
 
     def compile_sample(
         name, architecture="x86", optimization="/O1", *, native_entry=None
@@ -630,7 +630,7 @@ def test_arm64_direct_callees_use_the_processor_module(tmp_path, monkeypatch):
     clang, linker = llvm / "clang.exe", llvm / "lld-link.exe"
     if not clang.is_file() or not linker.is_file():
         pytest.skip("requires clang and lld-link with the AArch64 target")
-    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     subprocess.run(
         [clang, "--target=aarch64-pc-windows-msvc", "-O1", "-fno-stack-protector",
          "-c", FIXTURES / "decomp_callbacks.c", "-o", "arm.obj"],

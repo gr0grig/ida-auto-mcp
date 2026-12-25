@@ -1,6 +1,6 @@
 import pytest
 
-from ida_multi_mcp.tools.build_match import fingerprint, match_functions
+from ida_auto_mcp.tools.build_match import fingerprint, match_functions
 
 
 @pytest.mark.parametrize(("reply", "message"), [
@@ -9,7 +9,7 @@ from ida_multi_mcp.tools.build_match import fingerprint, match_functions
     ({"error": "Identity changed", "hint": "Reopen the database"}, "Identity changed Reopen the database"),
 ])
 def test_match_reports_worker_errors(monkeypatch, reply, message):
-    from ida_multi_mcp.tools import similarity
+    from ida_auto_mcp.tools import similarity
     from unittest.mock import Mock
 
     responses = [
@@ -49,7 +49,7 @@ def test_chunk_framing():
 
 
 def test_plan_pages_and_selected_pair():
-    from ida_multi_mcp.tools.build_match import transfer
+    from ida_auto_mcp.tools.build_match import transfer
 
     ends = {"a": [row("0x10", b"identical")], "b": [row("0x20", b"identical")]}
     writes = []
@@ -99,6 +99,6 @@ def test_import_slot_reused_for_different_ordinal():
     {"locals": [{"name": "v1"}]}, {"prototype": 1}, {"types": "Header"},
 ])
 def test_bad_metadata_options(opts):
-    from ida_multi_mcp.tools.build_match import _metadata_options
+    from ida_auto_mcp.tools.build_match import _metadata_options
     with pytest.raises(ValueError):
         _metadata_options(opts)

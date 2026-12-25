@@ -1,6 +1,6 @@
 """Tests for instance_id.py — ID generation and collision resolution."""
 
-from ida_multi_mcp.instance_id import (
+from ida_auto_mcp.instance_id import (
     BASE36_CHARS,
     DEFAULT_ID_LENGTH,
     generate_instance_id,

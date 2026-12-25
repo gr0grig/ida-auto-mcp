@@ -26,15 +26,15 @@ def _localhost_marker(origin):
 def http_module(monkeypatch):
     """Import ida_mcp.http with the IDA-dependent layer stubbed out."""
     # Stub the ida_mcp package so its IDA-heavy __init__ does not run.
-    pkg = types.ModuleType("ida_multi_mcp.ida_mcp")
-    pkg.__path__ = [str(SRC_ROOT / "ida_multi_mcp" / "ida_mcp")]
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", pkg)
+    pkg = types.ModuleType("ida_auto_mcp.ida_mcp")
+    pkg.__path__ = [str(SRC_ROOT / "ida_auto_mcp" / "ida_mcp")]
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp", pkg)
 
     monkeypatch.setitem(sys.modules, "ida_netnode", MagicMock())
 
-    sync = types.ModuleType("ida_multi_mcp.ida_mcp.sync")
+    sync = types.ModuleType("ida_auto_mcp.ida_mcp.sync")
     sync.idasync = lambda f: f  # no-op decorator
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.sync", sync)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.sync", sync)
 
     # Fake MCP_SERVER with the attributes http.py touches at import time.
     fake_server = types.SimpleNamespace()
@@ -42,17 +42,17 @@ def http_module(monkeypatch):
     fake_server.cors_localhost = _localhost_marker
     fake_server.cors_allowed_origins = None
 
-    rpc = types.ModuleType("ida_multi_mcp.ida_mcp.rpc")
+    rpc = types.ModuleType("ida_auto_mcp.ida_mcp.rpc")
     rpc.McpRpcRegistry = object
     rpc.McpHttpRequestHandler = type("McpHttpRequestHandler", (), {})
     rpc.MCP_SERVER = fake_server
     rpc.MCP_UNSAFE = set()
     rpc.get_cached_output = lambda *_a, **_k: None
-    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.rpc", rpc)
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.rpc", rpc)
 
     import importlib
-    sys.modules.pop("ida_multi_mcp.ida_mcp.http", None)
-    http = importlib.import_module("ida_multi_mcp.ida_mcp.http")
+    sys.modules.pop("ida_auto_mcp.ida_mcp.http", None)
+    http = importlib.import_module("ida_auto_mcp.ida_mcp.http")
     return http, fake_server
 
 

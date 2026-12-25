@@ -38,7 +38,7 @@ class _FactoryEnv:
         os.environ["HOME"] = str(home)
         os.environ["USERPROFILE"] = str(home)
         self._patcher = mock.patch(
-            "ida_multi_mcp.__main__.os.path.expanduser", return_value=str(home)
+            "ida_auto_mcp.__main__.os.path.expanduser", return_value=str(home)
         )
         self._patcher.start()
         return self
@@ -52,7 +52,7 @@ class _FactoryEnv:
 
 class TestInstallRobustness(unittest.TestCase):
     def _install(self):
-        from ida_multi_mcp.__main__ import install_mcp_servers
+        from ida_auto_mcp.__main__ import install_mcp_servers
         # Must not raise regardless of the config contents.
         install_mcp_servers(quiet=True)
 
@@ -94,7 +94,7 @@ class TestInstallRobustness(unittest.TestCase):
 
     def test_valid_config_still_installs(self):
         # Sanity: a normal config is installed (guards don't block the happy path).
-        from ida_multi_mcp.__main__ import SERVER_NAME
+        from ida_auto_mcp.__main__ import SERVER_NAME
         with _FactoryEnv(json.dumps({"mcpServers": {}})) as env:
             self._install()
             config = json.loads(env.config_path.read_text())
