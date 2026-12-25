@@ -85,6 +85,10 @@ def _ymm_overlaps(cf):
             continue
         if var.width >= 48 and var.type().is_array() and var.type().get_array_element().get_size() == 1:
             offsets.setdefault(index, set()).add(offset)
+        elif by_ref and var.is_overlapped_var and 0 < var.width < 32:
+            # Early Hex-Rays can anchor both 32-byte loads at a scalar in
+            # xmm1. Require both views, with offsets scaled by _address().
+            offsets.setdefault(index, set()).add(offset)
         elif by_ref and var.width == 32 and var.is_overlapped_var and abs(offset) == 16:
             # Hex-Rays can anchor the same overlap at the upper vector,
             # rendering the lower one as *(__m256i *)((char *)&v - 16).

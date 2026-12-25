@@ -708,7 +708,9 @@ import ida_hexrays as h, ida_typeinf as t
 cf=h.decompile({addr}); cf.get_pseudocode()
 x=next(i.cexpr for i in cf.treeitems if i.op==h.cot_num and i.cexpr.numval()==0xc0000417)
 ty=t.tinfo_t(); assert ty.get_named_type('SignedStatus')
-assert ty.get_edm('SignedFailure')[1].value==0xffffffffc0000417
+rows=t.enum_type_data_t()
+assert ty.get_enum_details(rows)
+assert [m.value for m in rows if m.name=='SignedFailure']==[0xffffffffc0000417]
 print(hex(x.ea),ord(x.n.nf.opnum))
 """).split()
         args = dict(addr=site, operand=int(operand), enum_name="SignedStatus")
