@@ -10,6 +10,7 @@ The ida_mcp package is bundled with ida-auto-mcp and provides all IDA tools.
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import idaapi
@@ -80,7 +81,11 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         self.hooks_installed = False
         self.startup_ticket = None
         from ida_multi_mcp.gui_startup import OPEN_ENV
+        from ida_multi_mcp.manual_reopen import REOPEN_ENV
         self.launch_request = os.environ.pop(OPEN_ENV, None)
+        self.reopened = os.environ.pop(REOPEN_ENV, None) == "1"
+        self.open_started = None
+        self.edit_watch = None
 
     def init(self):
         """Plugin initialization — install hooks, start if DB already open."""
@@ -225,9 +230,16 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                 print(f"[ida-auto-mcp] Heartbeat error: {e}")
             self.stop_event.wait(timeout=60.0)
 
+    def clear_startup(self):
+        self.startup_ticket = self.open_started = None
+        if self.edit_watch is not None:
+            self.edit_watch.unhook()
+            self.edit_watch = None
+
     def stop_server(self):
         """Stop the MCP server and unregister from the central registry."""
-        self.startup_ticket = self.launch_request = None
+        self.clear_startup()
+        self.launch_request = None
         if not self.mcp_server:
             return
 
@@ -284,6 +296,16 @@ class IdbHooks(idaapi.IDB_Hooks):
         super().__init__()
         self.plugin = plugin
 
+    def _early_edit(self, *args):
+        # A plugin registered before us may edit the new database from its
+        # own database_inited callback, before we sample the change counter.
+        self.plugin.open_started = None
+        return 0
+
+    changing_cmt = changing_range_cmt = extra_cmt_changed = _early_edit
+    changing_ti = changing_op_ti = changing_op_type = _early_edit
+    renamed = byte_patched = savebase = _early_edit
+
     def closebase(self):
         """Called when database is being closed — stop server and unregister."""
         print("[ida-auto-mcp] Database closing")
@@ -304,15 +326,36 @@ class UiHooks(idaapi.UI_Hooks):
         super().__init__()
         self.plugin = plugin
 
+    def initing_database(self):
+        self.plugin.clear_startup()
+        self.plugin.open_started = time.time_ns()
+        return 0
+
+    def preprocess_action(self, name):
+        self.plugin.open_started = None
+        if isinstance(self.plugin.startup_ticket, dict):
+            self.plugin.startup_ticket["edited"] = True
+        return 0
+
     def database_inited(self, is_new_database, idc_script):
         """Called when a new database is initialized — start server."""
         print("[ida-auto-mcp] Database initialized")
         request, self.plugin.launch_request = self.plugin.launch_request, None
+        since, self.plugin.open_started = self.plugin.open_started, None
+        reopened, self.plugin.reopened = self.plugin.reopened, False
         if _is_gui_runtime():
-            if request and not is_new_database and not idc_script:
-                from ida_multi_mcp.gui_startup import defer_empty_open
-                if defer_empty_open(request, self.plugin):
-                    return 0
+            if not is_new_database and not idc_script:
+                from ida_multi_mcp.gui_startup import defer_empty_open, defer_manual_open
+                if request:
+                    if defer_empty_open(request, self.plugin):
+                        return 0
+                elif since and not reopened:
+                    try:
+                        if defer_manual_open(self.plugin, since):
+                            return 0
+                    except Exception as exc:
+                        self.plugin.clear_startup()
+                        print(f"[ida-auto-mcp] Automatic reopen unavailable: {exc}")
             self.plugin.start_server()
         return 0
 

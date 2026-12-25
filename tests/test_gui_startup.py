@@ -148,3 +148,73 @@ def test_restart_is_owned_and_bounded(tmp_path, tmp_registry, monkeypatch, event
             assert "error" in result
     assert not db._opening
     assert calls.count(path) == dict(preexisting=0, limit=3, other=2).get(event, 1)
+
+
+@pytest.mark.parametrize(
+    "event", ["old_files", "batch", "undo", "revision", "file", "late_edit", "handoff_failed", "closed"]
+)
+def test_manual_restart_cancels_when_unsafe(tmp_path, monkeypatch, event):
+    from ida_multi_mcp import manual_reopen
+
+    path = tmp_path / "test.i64"
+    path.write_bytes(b"IDA2")
+    path.with_suffix(".id0").touch()
+    since = time.time_ns() + 1_000_000_000 if event == "old_files" else 1
+    queued = []
+    loader = SimpleNamespace(PATH_TYPE_IDB=1, get_path=lambda _: str(path))
+    ui = SimpleNamespace(
+        cvar=SimpleNamespace(batch=event == "batch"),
+        execute_ui_requests=lambda items: queued.extend(items) or True,
+    )
+    api = SimpleNamespace(_discard_target=lambda p, pid: snapshot_stamp(p), _exit_process=Mock())
+    for name, obj in [("ida_kernwin", ui), ("ida_loader", loader), ("ida_multi_mcp.ida_mcp.api_core", api)]:
+        monkeypatch.setitem(sys.modules, name, obj)
+    monkeypatch.setattr(startup, "os", SimpleNamespace(name="nt", getpid=os.getpid))
+    monkeypatch.setattr(startup, "_empty_root", lambda _: True)
+    monkeypatch.setattr(startup, "_watch_edits", Mock())
+    revision = [5, "edited" if event == "undo" else None, None]
+    monkeypatch.setattr(startup, "_revision", lambda: tuple(revision))
+    plugin = SimpleNamespace(start_server=Mock(), clear_startup=Mock(), mcp_server=None)
+    helper = Mock()
+    helper.poll.return_value = None
+
+    def prepare(*args):
+        if event == "handoff_failed":
+            raise OSError("no helper")
+        assert event == "late_edit"
+        plugin.startup_ticket["edited"] = True
+        return helper
+
+    monkeypatch.setattr(manual_reopen, "prepare", prepare)
+    armed = startup.defer_manual_open(plugin, since)
+    if event in ("old_files", "batch", "undo"):
+        assert not armed and not queued
+    else:
+        assert armed
+        if event == "closed":
+            plugin.startup_ticket = None
+        if event == "file":
+            path.write_bytes(b"changed")
+        if event == "revision":
+            revision[0] += 1
+        assert queued[0]() is False
+        assert plugin.start_server.call_count == int(event != "closed")
+    api._exit_process.assert_not_called()
+    if event == "late_edit":
+        helper.kill.assert_called_once()
+
+
+def test_manual_helper_rechecks_packed_file_and_sidecars(tmp_path):
+    from ida_multi_mcp.manual_reopen import _can_reopen
+
+    path = tmp_path / "test.i64"
+    path.write_bytes(b"IDA2")
+    stamp = snapshot_stamp(path)
+    assert _can_reopen(path, stamp)
+    for ext in (".id0", ".id1", ".id2", ".nam", ".til"):
+        other = path.with_suffix(ext)
+        other.touch()
+        assert not _can_reopen(path, stamp)
+        other.unlink()
+    path.write_bytes(b"replacement")
+    assert not _can_reopen(path, stamp)
