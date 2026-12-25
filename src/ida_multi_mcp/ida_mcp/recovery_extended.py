@@ -42,7 +42,7 @@ def interior_pointers(start, end):
             continue
         ea = start + pos
         func = ida_funcs.get_func(target)
-        if not func or func.start_ea == target or not ida_bytes.is_head(ida_bytes.get_flags(target)):
+        if not func or func.start_ea == target or not ida_bytes.is_code(ida_bytes.get_flags(target)):
             continue
         if ida_bytes.is_code(
             ida_bytes.get_flags(ida_bytes.get_item_head(ea))

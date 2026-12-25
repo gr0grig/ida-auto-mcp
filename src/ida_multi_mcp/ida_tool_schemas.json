@@ -4765,7 +4765,7 @@
         },
         "extended": {
           "type": "boolean",
-          "description": "Include audit, data_audit and hidden_function in a whole database summary"
+          "description": "Include audit, data_audit, hidden_function and raw_code_pointer in a whole database summary"
         },
         "resume": {
           "anyOf": [

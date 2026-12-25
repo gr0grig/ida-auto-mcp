@@ -2809,7 +2809,7 @@ def recovery_stats(
     offset: int = 0, count: int = 100, global_start: str = "", code_start: str = "",
     timeout_sec: int = 120, use_cache: bool = False,
     whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the extra audit passes."] = False,
-    extended: Annotated[bool, "Include audit, data_audit and hidden_function in a whole database summary"] = True,
+    extended: Annotated[bool, "Include audit, data_audit, hidden_function and raw_code_pointer in a whole database summary"] = True,
     resume: Annotated[dict | None, "Continuation returned by a whole scan. Counts cover only the new portion."] = None,
     examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
 ) -> dict:
