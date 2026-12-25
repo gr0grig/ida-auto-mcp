@@ -81,7 +81,6 @@ def test_bulk_reviews_and_literals(build, tmp_path):
         assert c.call("review_finding", action="list", count=1)["total"] == 4000
 
 
-@pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires two idalib workers")
 def test_bulk_local_transfer(build, tmp_path):
     import shutil
     from test_decomp_scan_gui import live_session
@@ -218,7 +217,7 @@ def test_fresh_idalib_snapshots(build, tmp_path):
             assert c.call("server_health")["idb_path"] == str(db)
 
 
-def test_mixed_versions(build, tmp_path, monkeypatch):
+def test_mixed_versions(build, tmp_path, monkeypatch, request):
     """Use one MCP router and two isolated workers of different versions."""
     import shutil
 
@@ -295,6 +294,15 @@ def test_mixed_versions(build, tmp_path, monkeypatch):
         version = adapters[1].removeprefix("ida-")
         verified = left.call("idb_verify", path=str(db), version=version)
         assert verified["ok"] and verified["compared"] and verified["version"] == version, verified
+        from ida_multi_mcp.tools import database as db_tools
+
+        def cleanup_pending():
+            proc = db_tools._pending.pop(db.resolve(), None)
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+        request.addfinalizer(cleanup_pending)
         opened = call("gui_open", dict(path=str(db), version=version))
         assert not opened["isError"], opened
         info = opened["structuredContent"]

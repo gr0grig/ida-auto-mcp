@@ -265,9 +265,6 @@ def test_extra_return_register_requires_callee_and_caller_evidence(build):
 def test_headless_control_during_busy_loop(build):
     import concurrent.futures
     import time
-    from test_decomp_scan_gui import HEADLESS
-    if not HEADLESS:
-        pytest.skip("requires IDA_HEADLESS")
     with live_session(build("decomp_callsite")) as c:
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             future = pool.submit(c.server.router.route_request, "tools/call", {

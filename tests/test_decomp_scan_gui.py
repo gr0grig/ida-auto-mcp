@@ -10,13 +10,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import time
 
 import pytest
 import jsonschema
 
 from ida_multi_mcp.idalib_manager import IdalibManager
-from ida_multi_mcp.health import query_binary_identity
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.server import IdaMultiMcpServer
 
@@ -91,6 +89,8 @@ class Client:
         return data
 
     def call_result(self, name, /, **args):
+        if folder := os.getenv("MCP_TEST_DIALOG_DIR"):
+            (Path(folder) / "stage").write_text(name, encoding="utf-8")
         reply = self.server.server.registry.dispatch(
             {
                 "jsonrpc": "2.0",
@@ -153,49 +153,11 @@ class Client:
 
 @contextmanager
 def _gui_instance(input_file):
-    process = subprocess.Popen(
-        [os.environ["IDA_GUI"], "-A", "-L" + str(input_file) + ".log", str(input_file)],
-        cwd=input_file.parent,
-    )
-    try:
-        until = time.monotonic() + 90
-        registry = InstanceRegistry()
-        while time.monotonic() < until:
-            assert process.poll() is None, "IDA exited during startup"
-            instance = next(
-                (
-                    key
-                    for key, info in registry.list_instances().items()
-                    if info.get("pid") == process.pid
-                ),
-                None,
-            )
-            if instance:
-                # GUI registration can precede the first response from the IDA thread.
-                info = registry.get_instance(instance)
-                if info and query_binary_identity(info["host"], info["port"], timeout=2):
-                    break
-            time.sleep(0.25)
-        else:
-            pytest.fail(f"IDA did not register and respond; see {input_file}.log")
-        yield instance
-    finally:
-        if process.poll() is None:
-            subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    f"(Get-Process -Id {process.pid}).CloseMainWindow() | Out-Null",
-                ],
-                timeout=10,
-            )
-        try:
-            process.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            process.terminate()  # only this disposable test child
-            process.wait(timeout=10)
+    from test_gui_exit import database
+
+    packed = input_file.suffix.lower() in (".i64", ".idb")
+    with database(input_file, create=not packed, loader_batch=True) as (c, _):
+        yield c.instance
 
 
 @contextmanager
@@ -228,21 +190,6 @@ def live_session(input_file, *, load_exports=True):
 @pytest.fixture
 def build(tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    if not HEADLESS and os.environ.get("IDA_GUI"):
-        # Different GUI releases can reject another release's hexrays.cfg.
-        # Keep test launches, including gui_open children, off the user's profile.
-        import shutil
-
-        source = Path(__file__).resolve().parents[1] / "src"
-        profile = tmp_path / "profile"
-        plugins = profile / "plugins"
-        plugins.mkdir(parents=True)
-        shutil.copyfile(
-            source / "ida_multi_mcp" / "plugin" / "ida_multi_mcp_loader.py",
-            plugins / "ida_multi_mcp.py",
-        )
-        monkeypatch.setenv("IDAUSR", str(profile))
-        monkeypatch.setenv("PYTHONPATH", str(source), prepend=os.pathsep)
 
     def compile_sample(
         name, architecture="x86", optimization="/O1", *, native_entry=None

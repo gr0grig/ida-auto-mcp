@@ -44,3 +44,42 @@ def populated_registry(tmp_registry):
 def response_cache():
     """ResponseCache with small capacity and short TTL for testing."""
     return ResponseCache(max_entries=5, ttl_seconds=2)
+
+
+@pytest.fixture(autouse=True)
+def isolated_gui_profile(request, monkeypatch):
+    """Only opt-in GUI runs get a private loader and a per-process Qt event log."""
+    import os
+
+    if not os.getenv("IDA_GUI") or os.getenv("IDA_HEADLESS") == "1":
+        return
+    import json
+    import shutil
+
+    if os.name == "nt":
+        from gui_observer import current_desktop
+
+        expected = os.getenv("MCP_TEST_DESKTOP", "")
+        if not expected.startswith("IdaMcpTests") or current_desktop() != expected:
+            pytest.fail("Use python scripts/ida_gui_tests.py to isolate GUI tests on Windows")
+
+    profile = request.getfixturevalue("tmp_path_factory").mktemp("gui_profile")
+    plugins = profile / "plugins"
+    plugins.mkdir(parents=True)
+    loader = plugins / "ida_multi_mcp.py"
+    shutil.copyfile(SRC_ROOT / "ida_multi_mcp" / "plugin" / "ida_multi_mcp_loader.py", loader)
+    observer = Path(__file__).with_name("gui_observer.py").resolve()
+    with loader.open("a", encoding="utf-8") as stream:
+        stream.write(f"\nimport runpy\nrunpy.run_path({str(observer)!r})\n")
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(profile / "registry.json"))
+    monkeypatch.setenv("IDAUSR", str(profile))
+    monkeypatch.setenv("PYTHONPATH", str(SRC_ROOT), prepend=os.pathsep)
+    monkeypatch.setenv("MCP_TEST_DIALOG_DIR", str(profile))
+
+    def verify():
+        events = [json.loads(row) for f in profile.glob("*.jsonl")
+                  for row in f.read_text(encoding="utf-8").splitlines()]
+        unexpected = [e for e in events if e["event"] not in ("attached", "progress")]
+        assert not unexpected, unexpected
+
+    request.addfinalizer(verify)

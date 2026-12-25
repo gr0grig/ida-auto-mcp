@@ -1,6 +1,8 @@
 """Live headless catalogue checks on disposable IDBs only."""
 
 # ruff: noqa: F401, F811
+import pytest
+from test_decomp_scan_gui import HEADLESS
 from test_original_cases import build, pytestmark, sample
 
 
@@ -35,6 +37,7 @@ def test_search_text_and_read_back(build):
         ]
 
 
+@pytest.mark.skipif(not HEADLESS, reason="Checks refusal on managed IDALib sessions")
 def test_gui_commands_reject_managed_session(build):
     with sample(build) as c:
         info = c.call("server_health")

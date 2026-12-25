@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @contextmanager
-def database(target, *, create=False):
+def database(target, *, create=False, loader_batch=False):
     if HEADLESS:
         with live_session(target,load_exports=False) as c:
             path=Path(c.call("server_health")["idb_path"])
@@ -29,14 +29,17 @@ def database(target, *, create=False):
             assert c.python("import ida_kernwin as k\nprint(int(k.is_idaq()))")=="0"
             yield c,path
         return
-    # Only the initial PE loader needs automatic answers. Reopen IDBs with the
-    # ordinary GUI and no dialog responder, so a save/quit prompt fails the test.
+    # The cross-compiler fixtures can show processor-specific startup tips.
+    # Return to interactive mode before the first tool under test. Lifecycle
+    # tests still reopen existing IDBs without any automatic startup answers.
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = subprocess.SW_HIDE
+    profile = Path(os.environ["MCP_TEST_DIALOG_DIR"])
+    (profile / "stage").write_text("opening", encoding="utf-8")
     log = target.with_name(target.name + ".log")
     args = [os.environ["IDA_GUI"], "-L" + str(log)]
-    if create:
+    if create or loader_batch:
         args.append("-A")
     proc = subprocess.Popen([*args, str(target)], cwd=target.parent, startupinfo=si)
     registry = InstanceRegistry()
@@ -57,9 +60,14 @@ def database(target, *, create=False):
         assert c.call("analysis_wait")["finished"]
         path = c.call("server_health")["idb_path"]
         assert Path(path).parent == target.parent
+        import json
+        events = (profile / f"{proc.pid}.jsonl").read_text(encoding="utf-8").splitlines()
+        assert any(json.loads(row)["event"] == "attached" for row in events), "GUI observer did not start"
         if not create:
             assert Path(path) == target
-            assert c.python("import ida_kernwin as k\nprint(int(k.cvar.batch))") == "0"
+        if create or loader_batch:
+            c.python("import idc\nidc.batch(0)")
+        assert c.python("import ida_kernwin as k\nprint(int(k.is_idaq()), int(k.cvar.batch))") == "1 0"
         yield c, Path(path)
         result = c.call("ida_close", expected_path=path)
         assert result["ok"] and result["close_scheduled"] and result["pid"] == proc.pid

@@ -165,3 +165,23 @@ Run `python -m pytest -q tests/test_new_tools_headless.py` with the environment 
 The [coverage tools](../src/ida_multi_mcp/ida_mcp/api_coverage.py), [MSVC plans](../src/ida_multi_mcp/ida_mcp/cpp_metadata.py), [register flow](../src/ida_multi_mcp/ida_mcp/register_flow.py), [workflow tools](../src/ida_multi_mcp/ida_mcp/api_workflow.py), [format readers](../src/ida_multi_mcp/ida_mcp/api_formats.py), [machine evidence](../src/ida_multi_mcp/ida_mcp/recovery_evidence.py) and [central server](../src/ida_multi_mcp/server.py) implement these paths. The [workflow suite](../tests/test_workflow_gui.py) uses [MSVC fixtures](../tests/fixtures/decomp_workflow.c) and isolated registries. It exercises IDA Pro 9.2 and 9.5 on Windows. The [scan tests](../tests/test_recovery_scan_rules.py) cover pagination and false-positive controls. The [extended checks](../tests/test_recovery_extended_gui.py) cover typed transfers, stack stores, management and SDK readback. The [compiler matrix](compiler-test-matrix.md) is a separate group.
 
 Leave `IDA_GUI` unset. Set `MSVC_X86_BIN`, `IDADIR`, `IDA_HEADLESS=1` and a private `IDA_MULTI_MCP_REGISTRY_PATH`. Set `IDA_TEST_CAPSTONE=1` when IDAPython has Capstone. Run `python -m pytest -q tests/test_original_cases.py tests/test_recovery_extended_gui.py tests/test_workflow_gui.py tests/test_recovery_tools_gui.py tests/test_recovery_scan_rules.py`. Use a fresh temporary directory for each run.
+
+
+## GUI dialog checks
+
+Use disposable databases on a separate Windows desktop. Install pywin32 in the test interpreter. Configure the compiler paths as for the headless suite. Select one installed release at a time. On a machine with a separate license for each installation, the [license launcher](../scripts/with_ida_license.ps1) checks the backup, runs the test block synchronously and restores the primary file. Keep its block open until every child exits.
+
+```powershell
+Remove-Item Env:IDA_HEADLESS -ErrorAction SilentlyContinue
+.\scripts\with_ida_license.ps1 -Version 9.2 -Run {
+    $env:IDA_GUI = Join-Path $env:IDADIR 'ida.exe'
+    python scripts/ida_gui_tests.py -q tests/test_dialog_regressions.py tests/test_gui_exit.py
+    if ($LASTEXITCODE) { throw "GUI checks failed" }
+}
+```
+
+Omit the test paths to run the full suite. Enable large workloads with `IDA_TEST_SCALE=1`. Point `IDA_GUI_OTHER` at a different release for the mixed-version transfer. GUI tests use a private registry and plugin profile. The [launcher](../scripts/ida_gui_tests.py) creates a desktop without switching to it. The [pytest fixture](../tests/conftest.py) checks the desktop before launching IDA and the [Qt observer](../tests/gui_observer.py) verifies it inside the child. Failure to establish isolation stops the GUI check.
+
+The [database fixture](../tests/test_gui_exit.py) uses automatic startup for input loading and processor-specific tips on compiler fixtures. It resets batch mode and verifies `is_idaq() == 1` and `cvar.batch == 0` before yielding the client. Lifecycle tests also reopen packed IDBs without automatic startup answers. The observer records a Qt Show event even if the dialog closes before the next MCP call. Ordinary “Please wait...” progress windows are recorded separately. Any other modal window or dialog fails the test. The observer starts when the test plugin loads. A failure before plugin loading is diagnosed from registration, the child exit status and the startup log.
+
+The [invalid-input tests](../tests/test_dialog_regressions.py) cover missing data-reference origins, invalid binary patterns through the parser and search helper, invalid C declarations, rejected names, warnings, questions and imported aliases held across Python requests. The [Python guards](../src/ida_multi_mcp/ida_mcp/api_python.py) run on the request thread. The tests also exercise valid calls and verify that the session remains responsive.

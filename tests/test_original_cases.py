@@ -3,10 +3,10 @@
 # ruff: noqa: F401, F811
 from contextlib import contextmanager
 import pytest
-from test_gui_exit import database, build, HEADLESS, pytestmark as live_mark
+from test_gui_exit import database, build, pytestmark as live_mark
 from test_recovery_tools_gui import exports
 
-pytestmark = [live_mark, pytest.mark.skipif(not HEADLESS, reason="Requires IDA_HEADLESS")]
+pytestmark = [live_mark]
 
 
 @contextmanager

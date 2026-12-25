@@ -8,7 +8,7 @@ If the end marker is missing, call `get_instructions()`, then pass each `next_of
 
 **One agent per database.** Only one agent may work on a given IDB at a time, even for read-only queries. Concurrent access by multiple agents can cause IDA to hang. Wait until the current agent has finished all pending operations and explicitly handed over the database before taking over.
 
-**Test databases.** Open test inputs, disposable copies and schema-generation databases headlessly, without any GUI. Use an isolated IDA Library worker for each test database. Set `IDA_HEADLESS=1` for the regression suite. Use `idb_verify` for a disposable headless CLI check of a packed snapshot. Keep the primary database separate.
+**Test databases.** Open test inputs, disposable copies and schema-generation databases headlessly by default. Use an isolated IDA Library worker for each test database. Set `IDA_HEADLESS=1` for the regression suite. Use `idb_verify` for a disposable headless CLI check of a packed snapshot. Keep the primary database separate. For GUI-specific checks or an explicitly requested GUI test suite on Windows, launch test applications on a separate Windows desktop. Verify the desktop inside each process and never switch the user's desktop. If isolation fails, stop the GUI checks.
 
 **Required MCP commands for saving and closing.** Always use `idb_save(instance_id=...)` to save the open database or `idb_save(instance_id=..., path=...)` to write a backup. Check `ok=true`. Always use `ida_close(instance_id=..., expected_path=...)` for normal GUI exit without dialogs. It saves in place before closing, so no separate save is needed. Use `idalib_close` for managed headless sessions. Do not use GUI automation, keyboard shortcuts or `py_eval` for these operations.
 
@@ -74,7 +74,7 @@ Check local names and types in fresh pseudocode. For verified upstream library f
 
 Preview edits when the tool supports it. Re-decompile affected functions and callers, verify changed fields against representative objects, and use `idb_save` to persist edits. Before declaring full recovery, account for each applicable checklist item by module, including failed decompilations, IDA Problems, unresolved types, globals and indirect calls. Record verified coverage with addresses, source references or tests. Mark absent categories with the basis for that conclusion. Identify outstanding items and the evidence needed to resolve them.
 
-**Temporary files.** Permanently delete temporary files and directories you created for the task as soon as they are no longer needed, including after failed or cancelled operations. Bypass the Recycle Bin or Trash. Close any temporary IDA sessions before removing their disposable database copies and sidecar files. Preserve working databases, rolling backups, user files and requested deliverables.
+**Temporary files.** Permanently delete temporary files and directories you created for the task as soon as they are no longer needed, including after failed or cancelled operations. If direct removal is unavailable, move only those temporary items to the Recycle Bin or Trash. Close any temporary IDA sessions before removing their disposable database copies and sidecar files. Preserve working databases, rolling backups, user files and requested deliverables.
 
 ## Choose the smallest relevant tool
 
