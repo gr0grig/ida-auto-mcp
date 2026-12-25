@@ -2,6 +2,12 @@
 
 If the end marker is missing, call `get_instructions()`, then pass each `next_offset` as `offset` until it is null. The complete guide is also available at `ida-auto-mcp://recovery-guide`. Neither requires an IDA instance.
 
+## Use the built-in tools first
+
+- Wait for autoanalysis with `analysis_wait`. Inspect the kernel problem list with `decomp_scan(kinds="ida_problem")`.
+- Use `analyze_batch` for several functions or `decompile_to_file` for a longer listing. Use `xref_query` for references and call sites.
+- Declare records, enums and callback types with `declare_type`. For a function note use `append_comments` with `scope="func"`. To replace a note use `apply_annotations` with `func_comment`.
+
 ## Select the database
 
 **Primary database.** Always work on the primary database through the interactive IDA GUI. Route all MCP reads, edits and saves for that database to its GUI instance. Never open the primary IDB in CLI, headless or idalib mode. Reserve those modes for separate reference databases and temporary copies.

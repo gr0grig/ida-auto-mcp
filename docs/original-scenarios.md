@@ -1,0 +1,34 @@
+# Original recovery scenarios
+
+Last updated: 2026-12-25
+
+The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs its own assertion and two headless results. Interactive behavior must be distinguished from testing callbacks with a simulated window. The [test suite](../tests/test_original_cases.py) uses isolated databases only.
+
+| Source lines | Required outcome | Verification |
+| --- | --- | --- |
+| 71 | Main-thread response independent of operation progress | Pending |
+| 113 | Every local and all uses | 9.2 + 9.5 · `test_locals` |
+| 131 | Correct 177 callback field conventions | 9.2 + 9.5 · `test_table` · all 177 field types checked on x64 |
+| 134 | Create eight missing entries from two embedded Mach-O images | 9.2 + 9.5 · `test_embedded` · opt-in straight-line entries, matching x86 CPU only |
+| 139/172 | Explicitly discard without saving a damaged session | Pending |
+| 159 | Join split string items | 9.2 + 9.5 · `test_strings` · UTF-8 and unreferenced controls |
+| 194 | Restore a lost unaligned store in actual pseudocode | Pending |
+| 45–50 | Guide users to existing tools | 9.2 + 9.5 · `test_guide` |
+| 20 | Suppress modal prompts during evaluation | Pending |
+| 35 | Follow pointer chains and writes | Pending |
+| 37/143 | Transfer across different builds with the source closed | Pending |
+| 108 | Stabilize types through a large call graph | Pending |
+| 110 | Find spurious functions inside record tables | Pending |
+| 111 | Resume a long Python traversal | Pending |
+| 124 | Extract lexer rules and parser symbols | Pending |
+| 128 | Narrow base receivers through casts | Pending |
+| 130 | Report missing return writes and caller reads | Pending |
+| 142 | Determine preserved registers across calls | Pending |
+| 153 | Format composite enum masks | Pending |
+| 155 | Reconstruct generated instruction sequences | Pending |
+| 165 | Preserve caller names or undo an unsafe change | Pending |
+| 168/171 | Resolve different arities and narrow Win64 stack arguments | Pending |
+| 175/198 | Separate automatically merged register lifetimes | Pending |
+| 179 | Recover dispatch through an array of table pointers | Pending |
+| 185 | Select local types by position or register | 9.2 + 9.5 · `test_selectors` |
+| 191/192 | Split argument homes and constructor lifetimes | Pending |

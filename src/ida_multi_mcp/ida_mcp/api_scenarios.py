@@ -1,0 +1,150 @@
+"""Additional recovery tools with explicit object selection and readback."""
+
+import ida_bytes
+import ida_ida
+import ida_nalt
+import ida_typeinf as ti
+import idautils
+
+from . import api_formats, compat
+from .rpc import tool
+from .sync import IDAError, idasync, operation_progress
+from .utils import get_type_by_name, parse_address
+
+
+@tool
+@idasync
+def table_convention(
+    struct: str, convention: str, fields: list[str] | None = None, source: str = "", preview: bool = True
+) -> dict:
+    """Change the calling convention of a whole record of callback pointers or selected fields. Optionally require a source convention. Preserve all remaining member metadata and validate the saved layout and signatures. Supported x86 conventions are stdcall, fastcall, thiscall and cdecl."""
+    choices = {k: getattr(ti, "CM_CC_" + k.upper()) for k in ("cdecl", "stdcall", "fastcall", "thiscall")}
+    if (
+        ida_ida.inf_get_procname() != "metapc"
+        or convention not in choices
+        or (source and source not in choices)
+    ):
+        raise IDAError("Expected a supported x86 convention")
+    record = get_type_by_name(struct)
+    layout = ti.udt_type_data_t()
+    if not record.is_struct() or not record.get_udt_details(layout):
+        raise IDAError("Select a complete structure")
+    shape = [(m.name, m.offset, m.size) for m in layout]
+    wanted = {}
+    rows = []
+    selected = None if fields is None else set(fields)
+    if selected is not None and not selected.issubset({m.name for m in layout if m.type.is_funcptr()}):
+        raise IDAError("Unknown or non-callable field")
+    for i, m in enumerate(layout):
+        if not m.type.is_funcptr() or selected is not None and m.name not in selected:
+            continue
+        d = ti.func_type_data_t()
+        if not m.type.get_pointed_object().get_func_details(d, ti.GTD_NO_ARGLOCS):
+            raise IDAError(m.name)
+        old = compat.SDK.calling_convention(d)
+        if old == choices[convention] or source and old != choices[source]:
+            continue
+        if d.is_vararg_cc() or d.is_user_cc() or old not in choices.values():
+            raise IDAError(f"Unsupported field convention in {m.name}")
+        d.set_cc(choices[convention])
+        f, p = ti.tinfo_t(), ti.tinfo_t()
+        if not f.create_func(d) or not p.create_ptr(f) or p.get_size() * 8 != m.size:
+            raise IDAError(f"Cannot safely rebuild {m.name}")
+        wanted[i] = p
+        rows.append(dict(field=m.name, offset=m.offset // 8, before=str(m.type), after=str(p)))
+    result = dict(changes=rows, total=len(rows), applied=False, preview=preview)
+    if preview or not rows:
+        return result
+
+    def commit():
+        snapshot = ti.udt_type_data_t()
+        if not record.get_udt_details(snapshot):
+            raise IDAError("Type disappeared")
+        for i, p in wanted.items():
+            snapshot[i].type = p
+        replacement = ti.tinfo_t()
+        if (
+            not replacement.create_udt(snapshot, record.get_realtype())
+            or replacement.get_size() != record.get_size()
+        ):
+            raise IDAError("Cannot preserve layout")
+        rc = replacement.set_named_type(None, struct, ti.NTF_REPLACE)
+        if rc != ti.TERR_OK:
+            raise IDAError(ti.tinfo_errstr(rc))
+        actual = ti.udt_type_data_t()
+        if (
+            not get_type_by_name(struct).get_udt_details(actual)
+            or [(m.name, m.offset, m.size) for m in actual] != shape
+        ):
+            raise IDAError("Member layout changed")
+        for i, m in enumerate(actual):
+            if not m.type.equals_to(wanted.get(i, layout[i].type)):
+                raise IDAError(f"Readback failed for {m.name}")
+
+    return api_formats._undoable(result, commit)
+
+
+@tool
+@idasync
+def join_string_items(start: str, end: str, preview: bool = True, require_refs: bool = True) -> dict:
+    """Find printable NUL-terminated UTF-8 strings split into 1/2/4/8 byte items, such as chunks compared by code. Report code references. Refuse protected names, explicit types, instruction bytes and unrelated data. Apply only to the reviewed range (end exclusive, up to 1 MiB)."""
+    lo, hi = parse_address(start), parse_address(end)
+    if not 1 <= hi - lo <= 1048576:
+        raise IDAError("Invalid byte range")
+    data = ida_bytes.get_bytes(lo, hi - lo)
+    if not data or len(data) != hi - lo:
+        raise IDAError("Range must be loaded")
+    rows = []
+    pos = lo
+    while pos < hi:
+        operation_progress(pos)
+        parts = []
+        refs = set()
+        cursor = pos
+        while cursor < hi and cursor - pos < 4096:
+            flags = ida_bytes.get_flags(cursor)
+            width = ida_bytes.get_item_size(cursor)
+            if (
+                not ida_bytes.is_data(flags)
+                or not ida_bytes.is_head(flags)
+                or width not in (1, 2, 4, 8)
+                or ida_bytes.is_strlit(flags)
+                or ida_bytes.has_user_name(flags)
+                or ida_nalt.has_ti(cursor)
+                or ida_bytes.is_off(flags, 0)
+                or cursor + width > hi
+            ):
+                break
+            parts.append(width)
+            refs.update(x for x in idautils.DataRefsTo(cursor) if ida_bytes.is_code(ida_bytes.get_flags(x)))
+            cursor += width
+            if 0 in data[cursor - lo - width : cursor - lo]:
+                break
+        if len(parts) >= 2 and (refs or not require_refs):
+            raw = data[pos - lo : cursor - lo]
+            if raw.endswith(b"\0") and b"\0" not in raw[:-1]:
+                try:
+                    value = raw[:-1].decode("utf-8")
+                except UnicodeDecodeError:
+                    value = ""
+                if len(value) >= 3 and value.isprintable():
+                    rows.append(
+                        dict(addr=hex(pos), widths=parts, text=value, refs=list(map(hex, sorted(refs))))
+                    )
+        pos = max(pos + ida_bytes.get_item_size(pos), cursor)
+    result = dict(rows=rows, applied=False, preview=preview)
+    if preview or not rows:
+        return result
+
+    def commit():
+        for row in rows:
+            ea = int(row["addr"], 0)
+            n = sum(row["widths"])
+            if not ida_bytes.del_items(ea, ida_bytes.DELIT_SIMPLE, n) or not ida_bytes.create_strlit(
+                ea, n, 0
+            ):
+                raise IDAError("Cannot create string")
+            if not ida_bytes.is_strlit(ida_bytes.get_flags(ea)) or ida_bytes.get_item_size(ea) != n:
+                raise IDAError("Unexpected string extent")
+
+    return api_formats._undoable(result, commit)

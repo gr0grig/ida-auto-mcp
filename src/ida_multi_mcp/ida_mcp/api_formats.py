@@ -495,7 +495,7 @@ def _mach(data, start):
     if cursor != head + size or not segments:
         raise ValueError("No complete executable segments")
     if not symbols:
-        return [], wide
+        return [], wide, None
     sym, n, strings, size = symbols
     stride = 16 if wide else 12
     if n > 262144 or start + sym + n * stride > len(data) or start + strings + size > len(data):
@@ -513,17 +513,56 @@ def _mach(data, start):
             continue
         for vm, off, length in segments:
             if vm <= va < vm + length:
-                rows.append((start + off + va - vm, data[namepos:end].decode("utf-8", "replace")))
+                pos = start + off + va - vm
+                if pos >= head + struct.unpack_from(endian + "I", data, start + 20)[0]:
+                    rows.append((pos, data[namepos:end].decode("utf-8", "replace"), start + off + length))
                 break
-    return rows, wide
+    return rows, wide, struct.unpack_from(endian + "I", data, start + 4)[0]
+
+
+def _new_entry(ea, limit):
+    """Bound a fresh straight-line body without asking autoanalysis to chase addresses."""
+    import ida_ua
+    import ida_idp
+
+    cursor = ea
+    while cursor < min(limit, ea + 4096):
+        ins = ida_ua.insn_t()
+        n = ida_ua.decode_insn(ins, cursor)
+        if n <= 0 or cursor + n > limit:
+            return None
+        for pos in range(cursor, cursor + n):
+            flags = ida_bytes.get_flags(pos)
+            if (
+                not ida_bytes.is_unknown(flags)
+                or ida_bytes.has_user_name(flags)
+                or ida_nalt.has_ti(pos)
+                or ida_bytes.has_cmt(flags)
+                or (pos != ea and ida_bytes.has_xref(flags))
+            ):
+                return None
+        cursor += n
+        if ida_idp.is_ret_insn(ins):
+            return cursor
+        if ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP) or ins.get_canon_mnem().startswith(
+            "j"
+        ):
+            return None
+    return None
 
 
 @tool
 @idasync
 def embedded_images(
-    start: str, end: str, offset: int = 0, count: int = 100, preview: bool = True, prefix: str = "embedded"
+    start: str,
+    end: str,
+    offset: int = 0,
+    count: int = 100,
+    preview: bool = True,
+    prefix: str = "embedded",
+    create_functions: bool = False,
 ) -> dict:
-    """Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. No code creation."""
+    """Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a bounded straight-line body ending in a return. Existing data and user labels are protected."""
     import re
 
     lo = parse_address(start)
@@ -535,16 +574,34 @@ def embedded_images(
         if i >= 128:
             raise IDAError("Narrow the range to at most 128 candidate images")
         try:
-            symbols, wide = _mach(data, m.start())
+            symbols, wide, cpu = _mach(data, m.start())
         except (ValueError, struct.error):
             continue
         images.append(dict(addr=hex(lo + m.start()), bits=64 if wide else 32, symbols=len(symbols)))
-        for pos, name in symbols:
+        import ida_ida
+
+        compatible = (
+            ida_ida.inf_get_procname() == "metapc"
+            and ida_ida.inf_is_64bit() == wide
+            and cpu == (0x1000007 if wide else 7)
+        )
+        positions = sorted(set(x[0] for x in symbols))
+        limits = dict(zip(positions, positions[1:] + [len(data)]))
+        for pos, name, bound in symbols:
             ea = lo + pos
             f = ida_funcs.get_func(ea)
             eligible = bool(f and f.start_ea == ea and not ida_bytes.has_user_name(ida_bytes.get_flags(ea)))
+            end_ea = None
+            if create_functions and compatible and not f:
+                end_ea = _new_entry(ea, lo + min(bound, limits[pos]))
             rows.append(
-                dict(addr=hex(ea), symbol=name, eligible=eligible, proposed=f"{prefix}_{m.start():x}_{name}")
+                dict(
+                    addr=hex(ea),
+                    symbol=name,
+                    eligible=eligible or bool(end_ea),
+                    create_end=hex(end_ea) if end_ea else None,
+                    proposed=f"{prefix}_{m.start():x}_{name}",
+                )
             )
     result = dict(
         images=images,
@@ -560,6 +617,19 @@ def embedded_images(
         for row in result["rows"]:
             if row["eligible"]:
                 ea = int(row["addr"], 0)
+                if row["create_end"]:
+                    import ida_ua
+
+                    stop = int(row["create_end"], 0)
+                    if (
+                        _new_entry(ea, stop) != stop
+                        or not ida_ua.create_insn(ea)
+                        or not ida_funcs.add_func(ea, stop)
+                    ):
+                        raise IDAError(f"Cannot create function at {ea:#x}")
+                    fn = ida_funcs.get_func(ea)
+                    if not fn or fn.start_ea != ea or fn.end_ea != stop:
+                        raise IDAError("Unexpected function extent")
                 if not ida_name.set_name(ea, row["proposed"], ida_name.SN_NOWARN | ida_name.SN_NOCHECK):
                     raise IDAError("Symbol name conflict")
                 row["stored_name"] = ida_name.get_ea_name(ea)

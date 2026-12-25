@@ -2259,7 +2259,7 @@
   },
   {
     "name": "embedded_images",
-    "description": "Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. No code creation.",
+    "description": "Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a bounded straight-line body ending in a return. Existing data and user labels are protected.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2280,6 +2280,9 @@
         },
         "prefix": {
           "type": "string"
+        },
+        "create_functions": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3664,6 +3667,34 @@
     }
   },
   {
+    "name": "join_string_items",
+    "description": "Find printable NUL-terminated UTF-8 strings split into 1/2/4/8 byte items, such as chunks compared by code. Report code references. Refuse protected names, explicit types, instruction bytes and unrelated data. Apply only to the reviewed range (end exclusive, up to 1 MiB).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "require_refs": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "list_funcs",
     "description": "List functions in the binary, paginated.\n\n    Requires auto-analysis to be finished — call analysis_wait() first on a\n    freshly opened binary or this returns a partial list. On large binaries use\n    count/offset rather than fetching everything; count=0 with a glob filter is\n    a full scan.",
     "inputSchema": {
@@ -3842,7 +3873,7 @@
   },
   {
     "name": "local_usage",
-    "description": "Inspect one storage location in a fresh ctree, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness.",
+    "description": "Inspect every local in one ctree traversal or select one storage location, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3851,7 +3882,7 @@
         },
         "local": {
           "type": "string",
-          "description": "Exact local_id or unique local name"
+          "description": "Exact local_id, unique name or * for all bindings"
         },
         "offset": {
           "type": "integer"
@@ -3861,8 +3892,7 @@
         }
       },
       "required": [
-        "addr",
-        "local"
+        "addr"
       ]
     },
     "outputSchema": {
@@ -5809,6 +5839,22 @@
                     "type": "string",
                     "description": "Local variable name (for kind=local)"
                   },
+                  "position": {
+                    "type": "integer",
+                    "description": "Current zero-based position from list_locals"
+                  },
+                  "register": {
+                    "type": "string",
+                    "description": "Exact register from list_locals. Add definition if reused"
+                  },
+                  "definition": {
+                    "type": "string",
+                    "description": "Exact definition address from list_locals"
+                  },
+                  "stack_offset": {
+                    "type": "integer",
+                    "description": "Hex-Rays stack offset from list_locals"
+                  },
                   "local_id": {
                     "type": "string",
                     "description": "Definition and storage identifier returned by list_locals"
@@ -5888,6 +5934,22 @@
                 "variable": {
                   "type": "string",
                   "description": "Local variable name (for kind=local)"
+                },
+                "position": {
+                  "type": "integer",
+                  "description": "Current zero-based position from list_locals"
+                },
+                "register": {
+                  "type": "string",
+                  "description": "Exact register from list_locals. Add definition if reused"
+                },
+                "definition": {
+                  "type": "string",
+                  "description": "Exact definition address from list_locals"
+                },
+                "stack_offset": {
+                  "type": "integer",
+                  "description": "Hex-Rays stack offset from list_locals"
                 },
                 "local_id": {
                   "type": "string",
@@ -6442,6 +6504,47 @@
       },
       "required": [],
       "additionalProperties": false
+    }
+  },
+  {
+    "name": "table_convention",
+    "description": "Change the calling convention of a whole record of callback pointers or selected fields. Optionally require a source convention. Preserve all remaining member metadata and validate the saved layout and signatures. Supported x86 conventions are stdcall, fastcall, thiscall and cdecl.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "struct": {
+          "type": "string"
+        },
+        "convention": {
+          "type": "string"
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "struct",
+        "convention"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {

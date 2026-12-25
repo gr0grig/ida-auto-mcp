@@ -39,6 +39,7 @@ from . import api_recovery
 from . import api_workflow
 from . import api_formats
 from . import api_coverage
+from . import api_scenarios
 
 # Re-export key components for external use
 from .sync import idasync, IDAError, IDASyncError, CancelledError

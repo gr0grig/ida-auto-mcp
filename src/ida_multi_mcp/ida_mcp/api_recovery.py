@@ -404,13 +404,18 @@ def read_table(addr: str, struct: str, count: int = 10, stride: int = 0, offset:
 
 @tool
 @idasync
-def local_usage(addr: str, local: Annotated[str, "Exact local_id or unique local name"],
+def local_usage(addr: str, local: Annotated[str, "Exact local_id, unique name or * for all bindings"] = "*",
                 offset: int = 0, count: int = 50) -> dict:
-    """Inspect one storage location in a fresh ctree, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness."""
+    """Inspect every local in one ctree traversal or select one storage location, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness."""
     if offset < 0 or not 1 <= count <= 200:
         raise IDAError("Expected offset >= 0 and count 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
+    if local=="*":
+        page=api_types._stack_use_page(cf,None,offset,count,summarize=True)
+        page.update(selected="*",bindings=[dict(api_types._local_row(cf.entry_ea,v),position=i)
+                                          for i,v in enumerate(cf.get_lvars())])
+        return page
     matches = [v for v in cf.get_lvars() if local in (v.name, local_id(cf.entry_ea, v))]
     if not local or len(matches) != 1:
         raise IDAError("Select one current local_id from list_locals")

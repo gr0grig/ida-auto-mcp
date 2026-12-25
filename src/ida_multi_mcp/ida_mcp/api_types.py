@@ -428,6 +428,11 @@ def _local_row(ea, var):
     row = {"local_id": local_id(ea, var), "name": var.name, "type": str(var.type()),
            "width": var.width, "location": ida_hexrays.print_vdloc(var.location, var.width),
            "argument": var.is_arg_var, "user_type": var.has_user_type}
+    if var.is_reg1():
+        row["register"] = ida_hexrays.get_mreg_name(var.get_reg1(), var.width)
+    if var.is_stk_var():
+        row["stack_offset"] = var.get_stkoff()
+    row["definition"] = hex(var.defea)
     if var.is_split_var():
         row["split_at"] = hex(var.defea)
     return row
@@ -453,7 +458,7 @@ def list_locals(
     rows = []
     for i in range(offset, end):
         var = vars_[i]
-        rows.append(_local_row(cf.entry_ea, var))
+        rows.append(dict(_local_row(cf.entry_ea, var), position=i))
     return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
             "next_offset": end if end < len(vars_) else None}
 
@@ -465,7 +470,7 @@ def _stack_use_page(cf, location, offset, limit, summarize=False):
 
     h = ida_hexrays
     variables = {i: (local_id(cf.entry_ea, v), v.name) for i, v in enumerate(cf.get_lvars())
-                 if v.location.compare(location) == 0}
+                 if location is None or v.location.compare(location) == 0}
     flow = ida_gdl.FlowChart(ida_funcs.get_func(cf.entry_ea), flags=ida_gdl.FC_PREDS)
     blocks = sorted(flow, key=lambda b: b.start_ea)
     starts = [b.start_ea for b in blocks]
@@ -638,9 +643,16 @@ def _set_local_type(ea, edit):
     cf.get_pseudocode()
     key = edit.get("local_id")
     name = edit.get("variable")
-    matches = [v for v in cf.get_lvars()
-               if (key or name) and (not key or local_id(ea, v) == key)
-               and (not name or v.name == name)]
+    selectors = {k:edit[k] for k in ("register","stack_offset","position","definition") if k in edit}
+    matches = []
+    for pos,v in enumerate(cf.get_lvars()):
+        if not (key or name or selectors) or (key and local_id(ea,v)!=key) or (name and v.name!=name):
+            continue
+        if selectors:
+            current=dict(_local_row(ea,v),position=pos)
+            if any(current.get(k)!=value for k,value in selectors.items()):
+                continue
+        matches.append(v)
     if len(matches) != 1:
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
     var = matches[0]
@@ -1252,7 +1264,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     kind = "function"
                 elif "field" in edit:
                     kind = "field"
-                elif "variable" in edit or "local_id" in edit:
+                elif {"variable","local_id","position","register","stack_offset","definition"}.intersection(edit):
                     kind = "local"
                 elif "addr" in edit:
                     # Check if address points to a function
