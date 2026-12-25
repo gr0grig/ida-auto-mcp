@@ -23,7 +23,7 @@ from .registry import InstanceRegistry
 from .router import InstanceRouter
 from .health import cleanup_stale_instances, rediscover_instances
 from .idalib_manager import IdalibManager
-from .tools import management, idalib as idalib_tools, similarity
+from .tools import management, idalib as idalib_tools, similarity, database
 from .cache import get_cache, DEFAULT_MAX_OUTPUT_CHARS
 
 # Last readable installed catalogue, retained across incomplete updates.
@@ -351,6 +351,11 @@ class IdaMultiMcpServer:
                     "structuredContent": result,
                     "isError": "error" in result
                 }
+
+            elif name in database.SCHEMAS:
+                result = database.dispatch(self.router, name, arguments)
+                return {"content": [{"type": "text", "text": _json_text(result)}],
+                        "structuredContent": result, "isError": "error" in result}
 
             # Similarity tools (local, cross-instance capable)
             elif name in similarity.TOOL_NAMES:
@@ -736,7 +741,7 @@ class IdaMultiMcpServer:
             return self._build_tool_cache()
 
     def _build_tool_cache(self) -> int:
-        cache = {}
+        cache = copy.deepcopy(database.SCHEMAS)
 
         # Add management tools
         cache["list_instances"] = {

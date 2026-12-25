@@ -179,11 +179,27 @@ def _silent_type_declarations():
             args = (decl, til, flags | ida_typeinf.PT_SIL)
         original(instance, *args, **kwargs)
 
+    patched = []
+
+    def silent(fn):
+        def set_name(ea, name, flags=0):
+            if threading.get_ident() == owner:
+                flags |= ida_name.SN_NOWARN
+            return fn(ea, name, flags)
+        return set_name
+
     try:
+        for module in (ida_name, idc, idaapi):
+            fn = getattr(module, "set_name", None)
+            if callable(fn):
+                patched.append((module, fn))
+                module.set_name = silent(fn)
         cls.__init__ = initialize
         yield
     finally:
         cls.__init__ = original
+        for module, fn in reversed(patched):
+            module.set_name = fn
 
 
 def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False, raw: bool = False):

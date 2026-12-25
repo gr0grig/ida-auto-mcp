@@ -49,7 +49,7 @@ class InstanceRouter:
 
         # Never infer the target of an exit request, even with one instance.
         closing = method == "tools/call" and params.get("name") == "ida_close"
-        if params.get("name") in {"cancel_operation", "operation_status"} and not instance_id:
+        if params.get("name") in {"cancel_operation", "operation_status", "instance_dialogs"} and not instance_id:
             return {"error": "Select an explicit instance_id", "hint": "Call list_instances() first."}
         if closing and not instance_id:
             return {"error": "ida_close requires an explicit instance_id.",
@@ -91,7 +91,7 @@ class InstanceRouter:
             return {"error": "ida_close requires a GUI instance.",
                     "hint": "For a managed session use idb_save and idalib_close."}
 
-        control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation"}
+        control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation", "instance_dialogs"}
                    and instance_info.get("type", "gui") == "gui")
         problem = self._identity_error(instance_id, instance_info, control=control)
         if problem:

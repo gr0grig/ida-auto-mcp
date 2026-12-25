@@ -2775,6 +2775,23 @@
     }
   },
   {
+    "name": "instance_dialogs",
+    "description": "List visible modal dialogs in this IDA GUI. Only acknowledge a known rename or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dismiss": {
+          "type": "string",
+          "description": "Exact token of a listed, dismissible warning"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "int_convert",
     "description": "Convert numbers between hex, decimal, binary and ASCII, in batch.\n\n    Pure computation — no IDB access, so it needs no instance state.",
     "inputSchema": {

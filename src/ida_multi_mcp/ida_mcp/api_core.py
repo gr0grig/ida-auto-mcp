@@ -943,3 +943,61 @@ def cancel_operation(operation_id: Annotated[str, "Exact operation_id from opera
     """Request cooperative cancellation of one operation on this instance. Completed writes remain. Native SDK calls may take time to return."""
     from .sync import request_cancel
     return request_cancel(operation_id)
+
+
+def _modal_dialogs(dismiss):
+    if not ida_kernwin.is_idaq():
+        return {"error": "Requires an IDA GUI"}
+    import hashlib
+    try:
+        from PySide6 import QtWidgets as qt
+    except ImportError:
+        from PyQt5 import QtWidgets as qt
+    app = qt.QApplication.instance()
+    if not app:
+        return {"error": "No GUI application"}
+    rows = []
+    for widget in app.topLevelWidgets():
+        if not widget.isVisible() or not widget.isModal():
+            continue
+        title = widget.windowTitle()
+        labels = [x.text() for x in widget.findChildren(qt.QLabel) if x.isVisible()]
+        message = "\n".join(filter(None, labels))
+        buttons = [x for x in widget.findChildren(qt.QAbstractButton) if x.isVisible()]
+        names = [x.text().replace("&", "") for x in buttons]
+        token = hashlib.sha256(repr((int(widget.winId()), title, message, names)).encode()).hexdigest()[:20]
+        allowed = (widget == app.activeModalWidget() and title == "Warning"
+                   and (message.startswith("Decompilation failure")
+                        or ("can't rename" in message and "contains a bad character" in message))
+                   and names.count("OK") == 1 and set(names) <= {"OK", "Help"}
+                   and buttons[names.index("OK")].isEnabled())
+        if dismiss == token and allowed:
+            buttons[names.index("OK")].click()
+            return {"dismissed": token}
+        rows.append(dict(token=token, title=title, message=message[:1024], buttons=names, dismissible=allowed))
+    if dismiss:
+        return {"error": "Stale dialog token or dismissal is not allowed"}
+    return {"dialogs": rows}
+
+
+@tool
+def instance_dialogs(dismiss: Annotated[str, "Exact token of a listed, dismissible warning"] = "") -> dict:
+    """List visible modal dialogs in this IDA GUI. Only acknowledge a known rename or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions."""
+    import threading
+    done = threading.Event()
+    reply = {}
+    deadline = time.monotonic() + 2
+
+    def inspect_ui():
+        try:
+            if time.monotonic() < deadline:
+                reply.update(_modal_dialogs(dismiss))
+        except Exception as exc:
+            reply["error"] = str(exc)
+        finally:
+            done.set()
+        return False
+
+    if ida_kernwin.execute_ui_requests([inspect_ui]) and done.wait(2) and reply:
+        return reply
+    return {"error": "GUI did not process the dialog request within two seconds"}

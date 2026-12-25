@@ -46,7 +46,10 @@ def idalib_open(arguments: dict) -> dict:
         return {"error": "Missing required argument 'input_path'"}
     timeout = int(arguments.get("timeout", 120))
     unsafe = bool(arguments.get("unsafe", False))
-    return mgr.spawn_session(input_path, timeout=timeout, unsafe=unsafe)
+    result = mgr.spawn_session(input_path, timeout=timeout, unsafe=unsafe)
+    if "instance_id" in result:
+        result["py_eval_enabled"] = unsafe
+    return result
 
 
 def idalib_close(arguments: dict) -> dict:
@@ -110,7 +113,7 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
                 },
                 "unsafe": {
                     "type": "boolean",
-                    "description": "Enable unsafe/destructive tools (default false)",
+                    "description": "Enable unsafe tools including py_eval (default false)",
                 },
             },
             "required": ["input_path"],

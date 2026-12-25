@@ -136,7 +136,7 @@ class JsonRpcRegistry:
         params: JsonRpcParams = request.get("params")
 
         log_method = (_LOG_REQUESTS and method not in _LOG_SKIP_METHODS
-                      and method not in {"notifications/cancelled", "operation_status", "cancel_operation", "operation_identity_resource"}
+                      and method not in {"notifications/cancelled", "operation_status", "cancel_operation", "instance_dialogs", "operation_identity_resource"}
                       and not (method == "resources/read" and isinstance(params, dict)
                                and params.get("uri") == "ida://idb/operation-identity"))
         if log_method:

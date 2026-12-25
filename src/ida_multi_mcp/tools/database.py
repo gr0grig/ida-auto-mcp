@@ -1,0 +1,187 @@
+"""Launch a verified IDA GUI or read a disposable copy with the matching idat."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from ..health import query_binary_identity
+from ..identity import normalize_fingerprint
+from ..idalib_manager import _resolve_ida_dir
+from ..vendor.zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
+
+
+def _schema(name, description, required, **properties):
+    return dict(name=name, description=description, inputSchema=dict(
+        type="object", required=required, additionalProperties=False, properties=properties))
+
+
+_PATH = dict(type="string", description="Absolute local .i64 or .idb path")
+_VERSION = dict(type="string", description="IDA version, e.g. 9.2 or 9.5. Defaults to configured installation.")
+_TIMEOUT = dict(type="integer", minimum=1, maximum=240, default=60)
+SCHEMAS = {
+    "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. A timeout leaves the GUI open. Existing sessions are reused by exact path.",
+                        ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
+    "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Does not verify every annotation.",
+                          ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT,
+                          instance_id=dict(type="string", description="Optional comparison instance")),
+}
+_open_lock = threading.Lock()
+_pending = {}
+
+
+def _executable(version, gui):
+    if not isinstance(version, str) or (version and not re.fullmatch(r"\d+\.\d+", version)):
+        raise ValueError("Expected major.minor IDA version")
+    name = "ida" if gui else "idat"
+    if sys.platform == "win32":
+        name += ".exe"
+    paths = []
+    if version and sys.platform == "win32":
+        parent = Path(os.environ["ProgramFiles"])
+        paths.extend(parent / f"IDA {edition} {version}" for edition in ("Professional", "Pro"))
+    configured = _resolve_ida_dir()
+    if configured and (not version or version in Path(configured).name.split()):
+        paths.append(Path(configured))
+    for directory in paths:
+        if (directory / name).is_file():
+            return directory / name
+    raise ValueError(f"{name} not found for IDA {version or 'configured installation'}. Set IDADIR.")
+
+
+def _check_cancel():
+    event = get_current_cancel_event()
+    if event is not None and event.is_set():
+        raise RequestCancelledError("Database operation cancelled")
+
+
+def _ready(registry, path, pid=None):
+    for iid, info in registry.list_instances().items():
+        if pid is not None and info.get("pid") != pid:
+            continue
+        if Path(info.get("idb_path") or "") != path:
+            continue
+        if info.get("type", "gui") != "gui":
+            raise ValueError("The IDB is already managed by idalib")
+        fingerprint = normalize_fingerprint(info.get("input_fingerprint"))
+        identity = query_binary_identity(info["host"], info["port"], timeout=1) if fingerprint else None
+        if not identity or fingerprint != normalize_fingerprint(identity.get("input_fingerprint")):
+            if pid is None:
+                raise ValueError("Existing registration is not ready. Check operation_status before retrying.")
+            continue
+        if identity.get("module", "").casefold() != info.get("binary_name", "").casefold():
+            raise ValueError("Registered module does not match the loaded input")
+        return {"ok": True, "pid": info["pid"], "instance_id": iid, "idb_path": str(path),
+                "input_fingerprint": fingerprint, "reused": pid is None}
+
+
+def _open(registry, path, exe, timeout):
+    with _open_lock:
+        for key in list(_pending):
+            if _pending[key].poll() is not None:
+                del _pending[key]
+        existing = _ready(registry, path)
+        if existing:
+            return existing
+        proc = _pending.get(path)
+        if proc is None:
+            if any(path.with_suffix(suffix).exists() for suffix in (".id0", ".id1", ".id2", ".nam", ".til")):
+                raise ValueError("IDB sidecars still exist. Check the owning PID before reopening.")
+            env = dict(os.environ, IDA_MULTI_MCP_REGISTRY_PATH=str(Path(registry.registry_path).resolve()))
+            proc = subprocess.Popen([str(exe), str(path)], cwd=exe.parent, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _pending[path] = proc
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _check_cancel()
+        if proc.poll() is not None:
+            return {"error": "IDA exited before registration", "exit_code": proc.returncode, "pid": proc.pid}
+        ready = _ready(registry, path, proc.pid)
+        if ready:
+            return ready
+        time.sleep(.2)
+    return {"error": "GUI registration timed out. Check the existing PID.", "pid": proc.pid, "idb_path": str(path)}
+
+
+_VERIFY_SCRIPT = """
+import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
+from ida_multi_mcp.identity import read_input_fingerprint
+ida_auto.auto_wait()
+out = dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
+           functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
+           version=idaapi.get_kernel_version())
+with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
+    json.dump(out, f)
+ida_pro.qexit(0)
+"""
+
+
+def _verify(router, path, exe, timeout, instance_id):
+    expected = None
+    if instance_id:
+        info = router.registry.get_instance(instance_id)
+        if not info or not normalize_fingerprint(info.get("input_fingerprint")):
+            raise ValueError("Unknown comparison instance or missing input identity")
+        response = router.route_request("tools/call", {"name": "analysis_status",
+                                                       "arguments": {"instance_id": instance_id}})
+        count = (response.get("structuredContent") or {}).get("function_count")
+        if count is None:
+            raise ValueError("Cannot read the reference function count")
+        expected = (normalize_fingerprint(info["input_fingerprint"]), count)
+    with tempfile.TemporaryDirectory(prefix="ida-verify-") as directory:
+        tmp = Path(directory)
+        copied = tmp / ("verify" + path.suffix)
+        before = path.stat()
+        shutil.copyfile(path, copied)
+        after = path.stat()
+        if before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+            raise ValueError("IDB changed while copying. Retry after saving.")
+        script, result = tmp / "check.py", tmp / "report.json"
+        script.write_text(_VERIFY_SCRIPT, encoding="utf-8")
+        env = dict(os.environ, IDA_VERIFY_RESULT=str(result), IDA_MULTI_MCP_REGISTRY_PATH=str(tmp / "private.json"))
+        with subprocess.Popen([str(exe), "-A", "-Scheck.py", str(copied)], cwd=tmp, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            deadline = time.monotonic() + timeout
+            try:
+                while proc.poll() is None:
+                    _check_cancel()
+                    if time.monotonic() > deadline:
+                        raise ValueError("Timed out reopening the verification copy")
+                    time.sleep(.1)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait()
+        if proc.returncode or not result.exists():
+            return {"ok": False, "error": "idat did not reopen the copy", "exit_code": proc.returncode}
+        data = json.loads(result.read_text(encoding="utf-8"))
+        if not data["segments"] or not normalize_fingerprint(data["input_fingerprint"]):
+            return dict(data, ok=False, error="No segments or stored input digest")
+        if expected and (data["input_fingerprint"], data["functions"]) != expected:
+            return dict(data, ok=False, error="Input identity or function count differs from reference")
+        return dict(data, ok=True, compared=bool(expected), path=str(path))
+
+
+def dispatch(router, name, args):
+    try:
+        path = Path(args.get("path", ""))
+        if not path.is_absolute() or path.drive.startswith("\\\\") or path.suffix.lower() not in {".idb", ".i64"}:
+            raise ValueError("Expected an absolute local .i64 or .idb path")
+        path = path.resolve(strict=True)
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError("Expected a nonempty packed IDB")
+        timeout = args.get("timeout", 60)
+        if type(timeout) is not int or not 1 <= timeout <= 240:
+            raise ValueError("Expected timeout in 1..240 seconds")
+        exe = _executable(args.get("version", ""), name == "gui_open")
+        if name == "gui_open":
+            return _open(router.registry, path, exe, timeout)
+        return _verify(router, path, exe, timeout, args.get("instance_id"))
+    except (OSError, ValueError, TypeError) as exc:
+        return {"ok": False, "error": str(exc)}
