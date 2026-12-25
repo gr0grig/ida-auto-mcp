@@ -82,6 +82,12 @@ def _ready(registry, path, pid=None):
                 "input_fingerprint": fingerprint, "reused": pid is None}
 
 
+def _child_environment(exe, **overrides):
+    # A server started for one release can launch a different release.
+    # Otherwise the child may load the parent's incompatible cfg files.
+    return dict(os.environ, IDADIR=str(exe.parent), **overrides)
+
+
 def _open(registry, path, exe, timeout):
     with _open_lock:
         for key in list(_pending):
@@ -94,7 +100,7 @@ def _open(registry, path, exe, timeout):
         if proc is None:
             if any(path.with_suffix(suffix).exists() for suffix in (".id0", ".id1", ".id2", ".nam", ".til")):
                 raise ValueError("IDB sidecars still exist. Check the owning PID before reopening.")
-            env = dict(os.environ, IDA_MULTI_MCP_REGISTRY_PATH=str(Path(registry.registry_path).resolve()))
+            env = _child_environment(exe, IDA_MULTI_MCP_REGISTRY_PATH=str(Path(registry.registry_path).resolve()))
             proc = subprocess.Popen([str(exe), str(path)], cwd=exe.parent, env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             _pending[path] = proc
@@ -145,7 +151,7 @@ def _verify(router, path, exe, timeout, instance_id):
             raise ValueError("IDB changed while copying. Retry after saving.")
         script, result = tmp / "check.py", tmp / "report.json"
         script.write_text(_VERIFY_SCRIPT, encoding="utf-8")
-        env = dict(os.environ, IDA_VERIFY_RESULT=str(result), IDA_MULTI_MCP_REGISTRY_PATH=str(tmp / "private.json"))
+        env = _child_environment(exe, IDA_VERIFY_RESULT=str(result), IDA_MULTI_MCP_REGISTRY_PATH=str(tmp / "private.json"))
         with subprocess.Popen([str(exe), "-A", "-Scheck.py", str(copied)], cwd=tmp, env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:

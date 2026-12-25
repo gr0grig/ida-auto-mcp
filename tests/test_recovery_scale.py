@@ -216,3 +216,94 @@ def test_fresh_gui_snapshots(build, tmp_path):
             finally:
                 assert call("idalib_close", dict(instance_id=iid))["structuredContent"]["ok"]
             assert c.call("server_health")["idb_path"] == str(db)
+
+
+def test_mixed_versions(build, tmp_path, monkeypatch):
+    """Use one MCP router and two isolated GUI workers of different versions."""
+    import shutil
+
+    other = os.getenv("IDA_GUI_OTHER")
+    if not other:
+        pytest.skip("set IDA_GUI_OTHER to another IDA executable")
+    dll = build("decomp_evidence")
+    target = tmp_path / "destination.dll"
+    shutil.copyfile(dll, target)
+    with gui(dll, create=True) as (left, _):
+        parent_dir = os.path.dirname(os.environ["IDA_GUI"])
+        monkeypatch.setenv("IDA_GUI", other)
+        monkeypatch.setenv("IDADIR", os.path.dirname(other))
+        with gui(target, create=True) as (right, db):
+            call = left.server.server.registry.methods["tools/call"]
+
+            def health(instance):
+                result = call("server_health", dict(instance_id=instance))
+                assert not result["isError"], result
+                return result["structuredContent"]["sdk_adapter"]
+
+            adapters = health(left.instance), health(right.instance)
+            assert set(adapters) == {"ida-9.2", "ida-9.5"}
+            addr = left.python("print(hex(idc.get_name_ea_simple('read_word')))")
+            left.declare(
+                "enum PageIndex { PageZero=0, PageTwo=2 };",
+                "struct Page { PageIndex index; unsigned size; };",
+            )
+
+            def argument(client):
+                return next(r for r in client.call("list_locals", addr=addr)["locals"] if r["argument"])
+
+            key = argument(left)["local_id"]
+            left.edit("set_type", edits=dict(kind="local", addr=addr, local_id=key, ty="PageIndex"))
+            assert left.call("rename", batch={"local": dict(func_addr=addr, old=key, new="pageIndex")})[
+                "local"
+            ][0]["ok"]
+            plan = left.call(
+                "transfer_functions",
+                action="match",
+                source_instance=left.instance,
+                target_instance=right.instance,
+            )
+            args = dict(
+                plan_id=plan["plan_id"],
+                source_addr=addr,
+                target_addr=addr,
+                metadata=dict(locals=True, types=["Page"]),
+            )
+            for action, expected in [("preview", "pending"), ("apply", "applied"), ("apply", "unchanged")]:
+                result = left.call("transfer_functions", action=action, **args)["metadata"]
+                assert result["types"]["Page"] == expected, result
+                (row,) = result["locals"]
+                assert row["fields"] == dict(name=expected, type=expected), result
+            assert adapters == (health(left.instance), health(right.instance))
+            assert right.call("idb_save")["ok"]
+        import copy
+        import time
+        from ida_multi_mcp.health import is_process_alive
+
+        monkeypatch.setenv("IDADIR", parent_dir)
+        version = adapters[1].removeprefix("ida-")
+        verified = left.call("idb_verify", path=str(db), version=version)
+        assert verified["ok"] and verified["compared"] and verified["version"] == version, verified
+        opened = call("gui_open", dict(path=str(db), version=version))
+        assert not opened["isError"], opened
+        info = opened["structuredContent"]
+        assert not info["reused"] and info["instance_id"] != left.instance
+        again = copy.copy(left)
+        again.instance = info["instance_id"]
+        try:
+            assert health(again.instance) == adapters[1]
+            assert os.environ["IDADIR"] == parent_dir
+            observed = argument(again)
+            assert (observed["name"], observed["type"]) == ("pageIndex", "PageIndex")
+            assert (
+                again.python(
+                    "import ida_typeinf as t\nprint(t.get_idati().get_named_type('Page').get_size())"
+                )
+                == "8"
+            )
+        finally:
+            assert again.call("ida_close", expected_path=str(db))["close_scheduled"]
+            for _ in range(200):
+                if not is_process_alive(info["pid"]):
+                    break
+                time.sleep(0.1)
+            assert not is_process_alive(info["pid"])
