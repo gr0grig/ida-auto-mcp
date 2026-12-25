@@ -28,6 +28,9 @@ class SdkAdapter:
         """Prefer the legacy spelling, including for previously saved IDBs."""
         return (re.sub(r"[^\w]", "_", raw) + "_coro_frame_ty", raw + ".coro_frame_ty")
 
+    def declare_cpp_callback(self, declaration):
+        return None
+
     def declare_segmented_callback(self, declaration):
         """Return None to let the regular declaration parser handle this block."""
         return None
@@ -174,6 +177,28 @@ class Ida91(Ida92):
     def user_convention(self, details):
         return self.types.is_user_cc(details.cc)
 
+    def declare_cpp_callback(self, declaration):
+        # The 9.0 and 9.1 parsers reject a C++ ellipsis without any fixed parameters.
+        match = re.fullmatch(
+            r"\s*typedef\s+([\w\s*]+?)\s*\(\s*(?:__cdecl\s*)?\*\s*(\w+)\s*\)\s*\(\s*\.\.\.\s*\)\s*;\s*",
+            declaration,
+        )
+        if not match:
+            return None
+        result, name = match.groups()
+        t = self.types
+        base = self.parse_type(f"{result} __cdecl mcp_sample(void);")
+        details = t.func_type_data_t()
+        if not base or not base.get_func_details(details):
+            return None
+        self.set_convention(details, t.CM_CC_ELLIPSIS)
+        fn, ptr, stored = t.tinfo_t(), t.tinfo_t(), t.tinfo_t()
+        if not fn.create_func(details) or not fn.is_vararg_cc() or not ptr.create_ptr(fn):
+            return None
+        if stored.get_named_type(None, name):
+            return int(not stored.equals_to(ptr))
+        return int(ptr.set_named_type(None, name) != t.TERR_OK)
+
 
 class Ida90(Ida91):
     """Supply missing Python convenience methods on the original 9.0 SDK."""
@@ -239,6 +264,13 @@ class Ida90(Ida91):
         if not isinstance(cls, type):
             return
 
+        def initialize_text(instance, text, library, flags):
+            if (
+                t.parse_decl(instance, library, text.rstrip().rstrip(";") + ";", flags) is None
+                or instance.empty()
+            ):
+                raise ValueError(f"Invalid type declaration: {text}")
+
         def alignment(obj):
             rows = t.udt_type_data_t()
             return rows.effalign if obj.get_udt_details(rows) else 0
@@ -294,6 +326,7 @@ class Ida90(Ida91):
         for owner, name, method in (
             (t.til_t, "get_named_type", named),
             (t.til_t, "numbered_types", numbered),
+            (cls, "_mcp_initialize_text", initialize_text),
             (cls, "get_alignment", alignment),
             (cls, "get_edm_by_value", enum_value),
             (cls, "get_udm", field),

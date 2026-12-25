@@ -691,9 +691,10 @@ def _addressed_object(expr):
     return BAD
 
 
-def _array_end_reference(cast, parent, func, cf):
+def _array_end_reference(cast, parent, func, cf, endpoint=None):
     """Correlate a range endpoint in the ctree with a user-selected array offset."""
-    endpoint = _addressed_object(cast.x)
+    if endpoint is None:
+        endpoint = _addressed_object(cast.x)
     if endpoint == BAD or parent is None:
         return None
     comparison = hx.is_relational(parent.op)
@@ -746,6 +747,8 @@ def _array_end_reference(cast, parent, func, cf):
         name = ida_name.get_ea_name(ref.target) or hex(ref.target)
         evidence = (f"Operand {op.n} references the exclusive end &{name}[{array.get_array_nelems()}] "
                     f"({hex(ref.target)} + {hex(ref.tdelta)}); Hex-Rays displays {_text(cast, cf)}")
+        if cast.op == hx.cot_ref:
+            evidence += f" at {ida_name.get_ea_name(endpoint) or hex(endpoint)}"
         return ea, evidence
     return None
 
@@ -1993,6 +1996,21 @@ class Inspection:
                 self.table_store(left, right, e)
         elif op == hx.cot_ref:
             base = _bare(e.x)
+            # IDA 9.0 can fold the offset into &array[count] with no cast.
+            if (self.selected & {"array_end","type_conflict"} and base.op == hx.cot_idx
+                    and base.x.op == hx.cot_obj and base.y.op == hx.cot_num):
+                array = _declared_type(base.x.obj_ea)
+                if array.is_array() and base.y.numval() == array.get_array_nelems():
+                    endpoint = base.x.obj_ea + array.get_size()
+                    adjacent = _declared_type(endpoint)
+                    parent = self.parents.get(e.index)
+                    end = _array_end_reference(e,parent,self.func,self.cf,endpoint)
+                    if end:
+                        self.add("array_end",*end,status="remnant")
+                    elif (parent is not None and parent.op == hx.cot_call and adjacent.is_struct()
+                          and not adjacent.equals_to(array.get_array_element())):
+                        self.add("type_conflict", self.anchor(e),
+                                 f"One-past pointer {_text(e,self.cf)} at {endpoint:#x} passed without the array base. Adjacent object has type {adjacent}")
             if base.op == hx.cot_var:
                 self.writes.add(base.v.idx)  # may be initialized indirectly
         elif op == hx.cot_call:

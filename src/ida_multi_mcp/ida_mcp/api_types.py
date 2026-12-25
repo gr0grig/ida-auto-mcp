@@ -142,9 +142,11 @@ def declare_type(
             if language == "c++":
                 import ida_srclang
 
-                errors = ida_srclang.parse_decls_for_srclang(
-                    ida_srclang.SRCLANG_CPP, ida_typeinf.get_idati(), decl, False
-                )
+                errors = compat.SDK.declare_cpp_callback(decl)
+                if errors is None:
+                    errors = ida_srclang.parse_decls_for_srclang(
+                        ida_srclang.SRCLANG_CPP, ida_typeinf.get_idati(), decl, False
+                    )
                 if errors == -1:
                     results.append({"decl": decl, "error": "No IDA C++ parser is registered"})
                     continue

@@ -180,6 +180,9 @@ def _silent_type_declarations(namespace=None):
             decl = args[0]
             til = args[1] if len(args) > 1 else None
             flags = args[2] if len(args) > 2 else 0
+            if hasattr(cls,"_mcp_initialize_text"):
+                original(instance)
+                return instance._mcp_initialize_text(decl,til,flags | ida_typeinf.PT_SIL)
             args = (decl, til, flags | ida_typeinf.PT_SIL)
         original(instance, *args, **kwargs)
 
