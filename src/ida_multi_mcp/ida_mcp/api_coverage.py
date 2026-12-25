@@ -428,3 +428,246 @@ def remove_unused_arguments(
                 )
 
     return _undoable(result, apply)
+
+
+def _layout(typ):
+    return [(v.name, v.offset, v.size, v.type._print("member", 0), v.cmt or "") for v in typ.iter_udt()]
+
+
+def preserve_class(text, language, check):
+    """Retain detached copies of companion tables across a class redeclaration."""
+    import ida_typeinf as ti
+    from . import api_types
+    from .api_formats import _undoable
+
+    tables = {}
+    for name in re.findall(r"\b(?:struct|class)\s+__cppobj\s+([\w$]+)(?=\s*[:{])", text):
+        for suffix in ("_vtbl", "_vftable", "_vtable", "_vtbl_t"):
+            key = name + suffix
+            current = ti.tinfo_t()
+            if key in tables or not current.get_named_type(key):
+                continue
+            saved = ti.tinfo_t()
+            members = ti.udt_type_data_t()
+            if (
+                not current.is_udt()
+                or not current.get_udt_details(members)
+                or not saved.create_udt(members, current.get_realtype())
+                or current.get_size() != saved.get_size()
+                or _layout(current) != _layout(saved)
+            ):
+                raise IDAError(f"Cannot preserve {key} unambiguously")
+            tables[key] = (saved, _layout(current), current.get_size())
+    if not tables:
+        raise IDAError("Expected an existing companion vtable and an explicit __cppobj definition")
+    result = dict(decl=text, preserved=list(tables), restored=[])
+
+    def apply():
+        parsed = api_types.declare_type.__wrapped__(text, language, check, replace_cppobj=True)[0]
+        if not parsed.get("ok"):
+            raise IDAError(parsed.get("error", "Class definition rejected"))
+        for key, (saved, layout, size) in tables.items():
+            current = ti.tinfo_t()
+            if not (
+                current.get_named_type(key)
+                and current.is_udt()
+                and current.get_size() == size
+                and _layout(current) == layout
+            ):
+                if saved.set_named_type(None, key, ti.NTF_REPLACE) != ti.TERR_OK:
+                    raise IDAError(f"Cannot restore {key}")
+                result["restored"].append(key)
+        for key, (_, layout, size) in tables.items():
+            current = ti.tinfo_t()
+            if not (
+                current.get_named_type(key)
+                and current.is_udt()
+                and current.get_size() == size
+                and _layout(current) == layout
+            ):
+                raise IDAError(f"Verification failed for {key}")
+        if check:
+            result["layout"] = api_types._verify_layout(check)
+            if result["layout"]["mismatches"]:
+                raise IDAError("Layout changed when restoring a companion table")
+
+    out = _undoable(result, apply)
+    out["ok"] = out["applied"]
+    if not out["ok"]:
+        out["error"] = out.get("reason", "Restoration failed")
+    return out
+
+
+def _method_name(name):
+    import ida_name
+
+    pretty = ida_name.demangle_name(name, ida_name.MNG_SHORT_FORM) or name
+    return pretty.partition("(")[0].split("::")[-1].strip().split(" ")[-1]
+
+
+@tool
+@idasync
+def audit_vtables(
+    tables: Annotated[
+        list[dict],
+        "Rows with name (table type), optional base (reference table type), addr (first slot) and expected (byte offset to method name)",
+    ],
+) -> dict:
+    """Identify stale or generated virtual slot names by comparing table members with a base, an explicit map and named implementations. Conflicting evidence stays a review candidate. Read-only."""
+    import ida_name
+    from .utils import get_type_by_name
+    from .api_decomp_scan import AUTO_FN
+
+    if not 1 <= len(tables) <= 100:
+        raise IDAError("Select 1..100 table types")
+    rows = []
+    for spec in tables:
+        typ = get_type_by_name(spec["name"])
+        if not typ.is_udt() or typ.is_union():
+            raise IDAError("Expected a table structure")
+        expected = {int(k, 0): v for k, v in spec.get("expected", {}).items()}
+        base = get_type_by_name(spec["base"]) if spec.get("base") else None
+        address = parse_address(spec["addr"]) if spec.get("addr") else None
+        for member in typ.iter_udt():
+            if not member.type.is_funcptr() or member.offset % 8:
+                continue
+            pos = member.offset // 8
+            hints = {}
+            if pos in expected:
+                hints["expected"] = expected[pos]
+            if base is not None:
+                _, peer = base.get_udm_by_offset(member.offset)
+                if peer and peer.offset == member.offset and peer.type.is_funcptr():
+                    hints["base"] = peer.name
+            if address is not None:
+                raw = ida_bytes.get_bytes(address + pos, member.type.get_size())
+                if raw:
+                    target = int.from_bytes(raw, "big" if ida_ida.inf_is_be() else "little")
+                    fn = ida_funcs.get_func(target)
+                    if fn and fn.start_ea == target:
+                        name = ida_name.get_ea_name(target)
+                        if (
+                            name
+                            and not AUTO_FN.fullmatch(name)
+                            and not ida_bytes.has_dummy_name(ida_bytes.get_flags(target))
+                        ):
+                            hints["implementation"] = _method_name(name)
+            generated = bool(
+                re.fullmatch(r"(?:field|slot|func|sub|method|nullsub)_?[0-9a-f]+", member.name, re.I)
+            )
+            candidates = set(hints.values())
+            if generated or candidates - {member.name}:
+                rows.append(
+                    dict(
+                        table=spec["name"],
+                        offset=pos,
+                        current=member.name,
+                        sources=hints,
+                        generated=generated,
+                        conflict=len(candidates) > 1,
+                        suggested=next(iter(candidates)) if len(candidates) == 1 else None,
+                    )
+                )
+    return dict(findings=rows, total=len(rows))
+
+
+def flex_tokens(addr, switch_ea):
+    from .api_decomp_scan import _bare, _number
+
+    cf = workflow._tree(parse_address(addr))
+    site = parse_address(switch_ea) if switch_ea else None
+    switches = [i.cinsn for i in cf.treeitems if i.op == hx.cit_switch and (site is None or i.ea == site)]
+    if len(switches) != 1:
+        raise IDAError("Select exactly one rule dispatch with switch_ea")
+    dispatch = switches[0]
+    # Some decompilations share a return at the end of the enclosing block.
+    returned = None
+    for item in cf.treeitems:
+        if item.op != hx.cit_block:
+            continue
+        block = item.cinsn.cblock
+        for idx, statement in enumerate(block):
+            if (
+                statement.index == dispatch.index
+                and idx + 1 < len(block)
+                and block[idx + 1].op == hx.cit_return
+            ):
+                value = _bare(block[idx + 1].creturn.expr)
+                if value.op == hx.cot_var:
+                    returned = value.v.idx
+    tokens = {}
+    for arm in dispatch.cswitch.cases:
+        stmts = list(arm.cblock) if arm.op == hx.cit_block else [arm]
+        if not stmts:
+            continue
+        expr = None
+        if stmts[-1].op == hx.cit_return:
+            expr = stmts[-1].creturn.expr
+        elif len(stmts) > 1 and stmts[-1].op == hx.cit_break and stmts[-2].op == hx.cit_expr:
+            assignment = stmts[-2].cexpr
+            if (
+                assignment.op == hx.cot_asg
+                and assignment.x.op == hx.cot_var
+                and assignment.x.v.idx == returned
+            ):
+                expr = assignment.y
+        if expr is None or _number(expr) is None:
+            continue
+        # A conditional earlier return or goto can change the token.
+        if any(s.op not in (hx.cit_expr, hx.cit_empty) for s in stmts[:-1]):
+            continue
+        for value in arm.values:
+            tokens[int(value)] = dict(token=_number(expr), target=hex(arm.ea), expression=_text(expr, cf))
+    return tokens
+
+
+@tool
+@idasync
+def review_drafts(
+    items: Annotated[list[dict], "1..100 current decomp_scan findings"],
+    templates: Annotated[
+        dict | None, "Optional replacement text per rule or category (stl, crt, funclet, library, other)"
+    ] = None,
+) -> dict:
+    """Generate evidence-based review drafts after checking each live finding. Does not accept or hide findings. Check provenance and edit each note before sending reviewed items to review_batch."""
+    from .api_reviews import _record_many
+
+    if not 1 <= len(items) <= 100:
+        raise IDAError("Expected 1..100 findings")
+    verified = _record_many([dict(row, note="draft") for row in items], {}, persist=False)
+    suggestions = []
+    hints = {
+        "stl": "Check template instantiation and element lifetime against the standard library source",
+        "crt": "Verify the runtime helper signature and calling convention against the CRT source",
+        "funclet": "Verify the parent function and matching unwind state and cleanup edge",
+        "library": "Check the signature and source version of this library routine",
+        "other": "Confirm the reported behavior against the instructions and callers",
+    }
+    for record in verified:
+        finding = record["finding"]
+        func = ida_funcs.get_func(int(finding["function"], 0)) if finding.get("function") else None
+        name = ida_funcs.get_func_name(func.start_ea) if func else ""
+        if re.search(r"std::|@std@@|^__gnu_cxx", name):
+            category = "stl"
+        elif re.search(r"funclet|unwindfunclet|\$unwind|\$catch|^__eh", name, re.I):
+            category = "funclet"
+        elif re.search(
+            r"^_*(?:acrt|vcrt|crt|CxxFrameHandler|security_check_cookie|memcpy|memset|malloc|free|strlen)(?:\b|\d|_)",
+            name,
+            re.I,
+        ):
+            category = "crt"
+        else:
+            category = "library" if func and func.flags & ida_funcs.FUNC_LIB else "other"
+        hint = (templates or {}).get(finding["rule"], (templates or {}).get(category, hints[category]))
+        note = (
+            f"{name or finding['ea']} ({finding['rule']} at {finding['ea']}). {finding['evidence']}. {hint}."
+        )
+        suggestions.append(
+            dict(
+                category=category,
+                review_id=record["review_id"],
+                item=dict(finding, related_addrs=record["related_addrs"], note=note),
+            )
+        )
+    return dict(drafts=suggestions, saved=False)

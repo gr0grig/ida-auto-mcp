@@ -90,6 +90,7 @@ def declare_type(
     language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
     expected_layouts: Annotated[dict | list[dict] | None, "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."] = None,
     replace_cppobj: Annotated[bool, "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."] = False,
+    preserve_vtables: Annotated[bool,"Guard a __cppobj redeclaration by saving, restoring and verifying associated named tables under an undo point"] = False,
 ) -> list[dict]:
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
@@ -110,12 +111,18 @@ def declare_type(
         raise IDAError("Provide one layout check per input block")
     for decl in decls:
         try:
+            if preserve_vtables and "__cppobj" in decl:
+                if replace_cppobj:
+                    raise IDAError("Choose either preserve_vtables or replace_cppobj")
+                from .api_coverage import preserve_class
+                results.append(preserve_class(decl, language, checks[len(results)] if checks else None))
+                continue
             if not replace_cppobj and "__cppobj" in decl:
                 for name in re.findall(r"\b(?:struct|class)\s+__cppobj\s+([\w$]+)(?=\s*[:{])", decl):
                     if (ida_typeinf.tinfo_t().get_named_type(name) and
                             any(ida_typeinf.tinfo_t().get_named_type(name + suffix)
                                 for suffix in ("_vtbl", "_vftable", "_vtable", "_vtbl_t"))):
-                        raise IDAError(f"Protected {name} and its existing vtable. Edit members in place or explicitly pass replace_cppobj.")
+                        raise IDAError(f"Protected {name} and its existing vtable. Use preserve_vtables or explicitly pass replace_cppobj.")
             if language == "c++":
                 import ida_srclang
 

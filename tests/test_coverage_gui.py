@@ -107,3 +107,62 @@ def test_offset_without_load(build):
         assert rows and rows[0]["ea"] == site, str(rows)
         report = c.call("register_evidence", addrs=addr)["rows"][0]
         assert not report["image_offsets"] and report["offsets_without_load"][0]["target"] == "0x10001000"
+
+
+def test_companion_vtable(build):
+    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+        c.declare(
+            "struct __cppobj Container { int tag; };",
+            "struct Container_vtbl { int (__cdecl *get)(Container *self); };",
+            "struct Derived_vtbl { int (__cdecl *slot_0)(Container *self); };",
+        )
+        report = c.call("audit_vtables", tables=[dict(name="Derived_vtbl", base="Container_vtbl")])
+        assert report["findings"][0]["suggested"] == "get"
+        (out,) = c.call(
+            "declare_type",
+            decls="struct __cppobj Container { int tag; int more; }; struct Container_vtbl { int (*lost)(int); };",
+            preserve_vtables=True,
+            expected_layouts=dict(name="Container", size=8),
+        )
+        assert out["ok"] and out["preserved"] == ["Container_vtbl"], str(out)
+        assert (
+            c.python(
+                "t=ida_typeinf.tinfo_t(); t.get_named_type('Container_vtbl'); print(t.get_udm('get')[0])"
+            )
+            == "0"
+        )
+        assert c.call("undo_annotations", undo_token=out["undo_token"])["rolled_back"]
+
+
+def test_lexer_and_drafts(build):
+    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+        import struct
+
+        addr = exports(c)["lexer"]
+        base = int(c.python("print(idc.get_name_ea_simple('scratch'))"))
+        raw = bytearray(256)
+        raw[65:67] = bytes([1, 2])
+        tables = {"ec": dict(addr=hex(base), count=256)}
+        for key, vec in {
+            "base": [0, 0, 3, 6],
+            "nxt": [0, 2, 3, 0, 0, 0, 0, 0, 0],
+            "chk": [1, 1, 1, 2, 2, 2, 3, 3, 3],
+            "accept": [0, 0, 5, 2],
+            "def": [0, 0, 0, 0],
+        }.items():
+            tables[key] = dict(addr=hex(base + len(raw)), count=len(vec))
+            raw.extend(struct.pack("<" + "H" * len(vec), *vec))
+        c.python(f"ida_bytes.patch_bytes({base},{bytes(raw)!r})")
+        result = c.call("parser_tables", tables=tables, action_addr=addr)
+        rules = {row["rule"]: row for row in result["rows"]}
+        assert rules[5]["token"] == 899 and rules[5]["example"] == "A" and rules[2].get("unresolved"), str(
+            result
+        )
+        conflict = c.call("parser_tables", tables=tables, tokens={"5": 42}, action_addr=addr)
+        assert any(row.get("conflict") for row in conflict["rows"])
+        c.python(f"assert ida_name.set_name({addr},'unknown_libname_987')")
+        c.call("set_func_flags", addrs=addr, library=True, preview=False)
+        findings = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        draft = c.call("review_drafts", items=findings)
+        assert not draft["saved"] and draft["drafts"][0]["category"] == "library", draft
+        assert c.scan(addrs=addr, kinds="placeholder_name")["findings"] == findings

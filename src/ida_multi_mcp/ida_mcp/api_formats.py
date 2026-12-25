@@ -371,17 +371,21 @@ def parser_tables(
     jam: int = 0,
     meta_threshold: int = -1,
     tokens: dict | None = None,
+    action_addr: str = "",
+    switch_ea: str = "",
     max_states: int = 2048,
     offset: int = 0,
     count: int = 100,
 ) -> dict:
-    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. Optional tokens maps rule numbers to lexer token IDs. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
+    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
     from collections import deque
 
     if not 1 <= count <= 500 or offset < 0 or not 1 <= max_states <= 8192:
         raise IDAError("Expected count 1..500, nonnegative offset and max_states 1..8192")
     rows = []
     truncated = False
+    if (switch_ea and not action_addr) or (action_addr and kind!="flex"):
+        raise IDAError("Expected a Flex action_addr with optional switch_ea")
     if kind == "bison":
         translate = _integers(tables, "translate", 1)
         rows = [dict(token=i, symbol=x) for i, x in enumerate(translate)]
@@ -440,6 +444,19 @@ def parser_tables(
                     current = _at(fallback, current)
                     if meta and current >= meta_threshold:
                         cls = _at(meta, cls)
+        if action_addr:
+            from .api_coverage import flex_tokens
+            inferred=flex_tokens(action_addr,switch_ea)
+            for key,record in rules.items():
+                action=inferred.get(key)
+                if not action:
+                    record["unresolved"]=True
+                    continue
+                record["action"]=action
+                if record["token"] is None:
+                    record["token"]=action["token"]
+                elif record["token"]!=action["token"]:
+                    record["conflict"]=True
         rows = [rules[k] for k in sorted(rules)]
     else:
         raise IDAError("Expected flex or bison")

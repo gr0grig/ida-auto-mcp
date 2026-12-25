@@ -167,7 +167,7 @@ def review_finding(
                               subject=subject, evidence=evidence)], records)[0]
 
 
-def _record_many(items, records):
+def _record_many(items, records, *, persist=True):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
@@ -225,9 +225,11 @@ def _record_many(items, records):
         if key in seen:
             raise IDAError(f"Duplicate review in item {i}")
         seen.add(key)
-        records[key] = {"finding": row, "note": note, "related": related, "components": _components(row, related, cache)}
+        if persist:
+            records[key] = {"finding": row, "note": note, "related": related, "components": _components(row, related, cache)}
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
-    _save(records)
+    if persist:
+        _save(records)
     return result
 
 

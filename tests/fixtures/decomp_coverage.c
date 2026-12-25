@@ -71,3 +71,15 @@ other:
     }
 }
 #endif
+
+
+API int lexer(int rule, int dynamic) {
+    switch (rule) {
+        case 1:return 700;
+        case 2:return dynamic;
+        case 3:case 4:return 801;
+        case 5:return 899;
+        case 6:return 912;
+        default:return -1;
+    }
+}

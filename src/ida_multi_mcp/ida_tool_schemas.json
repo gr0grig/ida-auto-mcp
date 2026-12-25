@@ -772,6 +772,28 @@
     }
   },
   {
+    "name": "audit_vtables",
+    "description": "Identify stale or generated virtual slot names by comparing table members with a base, an explicit map and named implementations. Conflicting evidence stays a review candidate. Read-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Rows with name (table type), optional base (reference table type), addr (first slot) and expected (byte offset to method name)"
+        }
+      },
+      "required": [
+        "tables"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "auto_rename_locals",
     "description": "Suggest names for generated locals from call results, parameter copies, members and incremented integers. Skip library routines and existing user names. Apply via verified local rename.",
     "inputSchema": {
@@ -1382,6 +1404,10 @@
         "replace_cppobj": {
           "type": "boolean",
           "description": "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."
+        },
+        "preserve_vtables": {
+          "type": "boolean",
+          "description": "Guard a __cppobj redeclaration by saving, restoring and verifying associated named tables under an undo point"
         }
       },
       "required": [
@@ -4028,7 +4054,7 @@
   },
   {
     "name": "parser_tables",
-    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. Optional tokens maps rule numbers to lexer token IDs. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
+    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4057,6 +4083,12 @@
               "type": "null"
             }
           ]
+        },
+        "action_addr": {
+          "type": "string"
+        },
+        "switch_ea": {
+          "type": "string"
         },
         "max_states": {
           "type": "integer"
@@ -5016,6 +5048,39 @@
         }
       },
       "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "review_drafts",
+    "description": "Generate evidence-based review drafts after checking each live finding. Does not accept or hide findings. Check provenance and edit each note before sending reviewed items to review_batch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "1..100 current decomp_scan findings"
+        },
+        "templates": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional replacement text per rule or category (stl, crt, funclet, library, other)"
+        }
+      },
+      "required": [
+        "items"
+      ]
     },
     "outputSchema": {
       "type": "object"
