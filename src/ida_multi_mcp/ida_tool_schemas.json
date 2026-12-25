@@ -5299,6 +5299,34 @@
     }
   },
   {
+    "name": "repair_status",
+    "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Requires the plugin after reopening. Does not rewrite the saved records.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "resolve_virtual_call",
     "description": "Resolve a raw method call via a dereferenced receiver such as (*self->current)->vtbl. Require a matching receiver, exact constant slot offset, base table prefix and function pointer signature. Confirm in fresh pseudocode. Persists an IDB-local Hex-Rays repair and operand type, undoable as one edit.",
     "inputSchema": {

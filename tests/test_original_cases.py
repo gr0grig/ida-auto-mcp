@@ -726,6 +726,7 @@ getinfo endp
         kw = dict(addr=ea, sites=[row["site"]], insert=True, preview=False)
 
         def verify(c):
+            assert c.call("repair_status", addrs=ea)["rows"][0]["active"] == 1
             code = c.call("decompile", addr=ea)["code"]
             assert (
                 "info.priority = 1" in code
@@ -890,6 +891,7 @@ dual endp
         assert r["ok"] and r["applied"], r
         assert c.call("idb_save")["ok"]
     with database(path) as (c, _):
+        assert c.call("repair_status", addrs=ea)["rows"][0]["active"] == 1
         assert {x["type"] for x in bindings(c)} == {first + " *", second + " *"}
         code = c.call("decompile", addr=ea)["code"]
         assert "second->e += second->d" in code and f"({first} *)second" in code, code
@@ -1069,6 +1071,7 @@ def test_narrow_stack(call_dll):
             and "*(__int64 *)&" not in code
         ), code
         assert not c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
 
 
 def test_missing_identity_refresh(build, tmp_path, monkeypatch):

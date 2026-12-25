@@ -571,3 +571,84 @@ def test_164_snapshot_sample(build, tmp_path):
             "comment",
             "prototype",
         }
+
+
+def test_198_many_repairs(build, tmp_path):
+    pair = """  mov rax,[rbx+8]
+  mov rcx,[rax]
+  mov rax,[rcx]
+  mov edx,4
+  call qword ptr [rax+10h]
+  add dword ptr [rbx],eax
+"""
+    dll = assemble(
+        tmp_path,
+        """.code
+useSlots proc
+  push rbx
+  sub rsp,20h
+  mov rbx,rcx
+  cmp qword ptr [rbx],0
+  jz short skip
+"""
+        + pair
+        + "skip:\n"
+        + pair * 10
+        + """  add eax,1
+  add rsp,20h
+  pop rbx
+  ret
+useSlots endp""",
+        "useSlots",
+    )
+    with database(dll, create=True) as (c, path):
+        a = c.exports = exports(c)
+        ea = a["useSlots"]
+        c.declare(
+            "struct Plugin;",
+            "struct BaseTable { void *open; void *close; };",
+            "struct Plugin { BaseTable *vtbl; };",
+            "struct Container { void *pad; Plugin **current; };",
+            "struct DerivedTable { BaseTable base; int (__fastcall *init)(Plugin *obj,int arg); };",
+            "struct OtherTable { BaseTable base; int (__fastcall *other)(Plugin *obj,int arg); };",
+        )
+        c.types(useSlots="int __fastcall useSlots(Container *self)")
+        sites = c.python(
+            f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({ea}) if idc.print_insn_mnem(e)=='call'))"
+        ).split()
+        assert len(sites) == 11
+        for site in sites:
+            c.edit(
+                "set_type",
+                edits=dict(kind="callsite", addr=site, ty="int (__fastcall *)(Plugin *obj,int arg)"),
+            )
+        for index, site in enumerate(sites):
+            r = c.call(
+                "resolve_virtual_call",
+                site=site,
+                table="OtherTable" if index == 0 else "DerivedTable",
+                preview=False,
+            )
+            assert r["applied"], (index, r.get("reason"), r.get("before"))
+            if index == 4:
+                status = c.call("repair_status", addrs=ea)["rows"][0]
+                assert status["active"] == 5 and status["encoded_bytes"] < 1000, status
+        assert c.call("idb_save")["ok"]
+    with database(path) as (c, _):
+
+        def status():
+            return c.call("repair_status", addrs=ea)["rows"][0]
+
+        r = status()
+        assert r["active"] == 11 and r["encoded_bytes"] > 1000 and not r["inactive"], r
+        code = c.call("decompile", addr=ea)["code"]
+        assert code.count("->init(") == 10 and "->other(" in code, code
+        c.python("import ida_typeinf as ti\nassert ti.del_named_type(None,'OtherTable',ti.NTF_TYPE)")
+        r = status()
+        assert r["active"] == 10 and r["inactive"][0]["site"] == sites[0], r
+        patch = int(sites[-1], 0) - 4
+        c.python(f"assert ida_bytes.get_byte({patch})==4\nida_bytes.patch_byte({patch},5)")
+        r = status()
+        assert r["active"] == 0 and len(r["inactive"]) == 11 and "bytes" in r["inactive"][0]["reason"]
+        c.python(f"ida_bytes.revert_byte({patch})")
+        assert status()["active"] == 10

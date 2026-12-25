@@ -164,7 +164,10 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
-            "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache"} == set(inputs)
+            "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache", "skip_failed",
+            "deduplicate_globals"} == set(inputs)
+    assert inputs["deduplicate_globals"]["type"] == "boolean" and "deduplicate_globals" not in schema["inputSchema"]["required"]
+    assert "functions_skipped" in schema["outputSchema"]["properties"]
     assert inputs["include_reviewed"]["type"] == "boolean"
     for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result", "unowned_code", "hidden_function", "prototype_mismatch"):
         assert rule in inputs["kinds"]["description"]
@@ -194,3 +197,23 @@ def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):
     (folder / "test.py").write_bytes(b"a" * (1024 * 1024 + 1))
     with pytest.raises(ValueError, match="1 MiB"):
         server_mod._script_arguments(args)
+
+
+def test_compact_mixed_types_protect_source():
+    import runpy
+    from pathlib import Path
+    compact = runpy.run_path(str(Path(__file__).parents[1] / "src/ida_multi_mcp/ida_mcp/compact_view.py"))["compact_pseudocode"]
+    original = """void read()
+{
+  Obj v3; // (Obj *)variable
+  int v4;
+  int keep = source();
+  f("(int)x", (Obj *)buffer, (int)number);
+  /* (int)comment */
+  return (value) + keep;
+}"""
+    out=compact(original,lambda name:name=="Obj")
+    assert "v3;" not in out and "v4;" not in out
+    assert "int keep = source();" in out and 'f("(int)x", buffer, number);' in out
+    assert "// (Obj *)variable" in out and "/* (int)comment */" in out
+    assert "(value) + keep" in out

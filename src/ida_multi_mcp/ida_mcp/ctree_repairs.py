@@ -29,13 +29,55 @@ def _digest(ea):
     return digest.hexdigest()
 
 
-def _read(ea):
-    blob = ida_netnode.netnode(_NODE).supval(ea, "R")
-    return json.loads(blob) if blob else {}
+_LIMIT = 1024 * 1024
+_observed = {}
+
+
+def _storage(ea, create=False):
+    return ida_netnode.netnode(f"{_NODE}.{ea:x}", 0, create)
+
+
+def _read(ea, strict=False):
+    try:
+        raw = ida_netnode.netnode(_NODE).supval(ea, "R")
+        if not raw:
+            return {}
+        info = json.loads(raw)
+        if "bank" not in info:
+            return info
+        bank = info["bank"]
+        node = _storage(ea)
+        if bank not in ("B", "C") or not 0 < node.blobsize(0, bank) <= _LIMIT:
+            raise ValueError("Invalid repair storage")
+        blob = node.getblob(0, bank)
+        if not blob or hashlib.sha256(blob).hexdigest() != info["sha256"]:
+            raise ValueError("Repair checksum mismatch")
+        return json.loads(blob)
+    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+        if strict:
+            raise IDAError(f"Cannot load repairs for {ea:#x}: {exc}") from exc
+        return {}
+
+
+def _persist(ea, raw):
+    directory = ida_netnode.netnode(_NODE, 0, True)
+    if len(raw) > _LIMIT:
+        raise IDAError("Repair set exceeds 1 MiB")
+    if len(raw) > 1000:
+        # Keep the active bank intact until the replacement reads back byte for byte.
+        previous = json.loads(directory.supval(ea, "R") or b"{}")
+        bank = "C" if previous.get("bank") == "B" else "B"
+        node = _storage(ea, True)
+        node.delblob(0, bank)
+        if not node.setblob(raw, 0, bank) or node.getblob(0, bank) != raw:
+            raise IDAError("Repair staging failed")
+        raw = json.dumps(dict(bank=bank, sha256=hashlib.sha256(raw).hexdigest())).encode()
+    if not directory.supset(ea, raw, "R") or directory.supval(ea, "R") != raw:
+        raise IDAError("Repair directory write failed")
 
 
 def save(ea, kind, records):
-    edits = _read(ea)
+    edits = _read(ea, strict=True)
     if edits and edits["digest"] != _digest(ea):
         raise IDAError("Function changed since the previous repair")
     edits.update(digest=_digest(ea))
@@ -43,8 +85,7 @@ def save(ea, kind, records):
     for record in records:
         sites[record["site"]] = record
     raw = json.dumps(edits, separators=(",", ":")).encode()
-    if len(raw) > 1000 or not ida_netnode.netnode(_NODE, 0, True).supset(ea, raw, "R"):
-        raise IDAError("Cannot persist this many repairs on one function")
+    _persist(ea, raw)
     install()
     h.mark_cfunc_dirty(ea)
 
@@ -149,6 +190,7 @@ def _insert_store(cf, record):
         next(it)
     for stmt in statements:
         block.insert(it, stmt)
+    return True
 
 
 def _restore_win64_cc(cf, saved):
@@ -189,14 +231,70 @@ def _restore_win64_cc(cf, saved):
 
 
 def _repair(cf, edits):
-    if edits.get("virtual"):
+    observed = _observed.get(cf.entry_ea)
+    if edits.get("virtual") or (observed is not None and edits.get("calls")):
         for expr in _tree_items(cf)[0]:
-            if expr.op == h.cot_call and (row := edits["virtual"].get(hex(expr.ea))):
-                virtual_slot(expr, row["table"], True)
-    for record in edits.get("registers", {}).values():
-        _split_branch(cf, record)
-    for record in edits.get("stores", {}).values():
-        _insert_store(cf, record)
+            if expr.op != h.cot_call:
+                continue
+            key = hex(expr.ea)
+            if row := edits.get("virtual", {}).get(key):
+                if virtual_slot(expr, row["table"], True) and observed is not None:
+                    observed.add(("virtual", key))
+            if observed is not None and (row := edits.get("calls", {}).get(key)):
+                import ida_nalt
+                import ida_typeinf as ti
+
+                operand = ti.tinfo_t()
+                if (
+                    ida_nalt.get_op_tinfo(operand, expr.ea, 0)
+                    and operand.is_funcptr()
+                    and str(operand) == row["type"]
+                    and expr.a.functype.equals_to(operand.get_pointed_object())
+                ):
+                    observed.add(("calls", key))
+    for kind, apply in (("registers", _split_branch), ("stores", _insert_store)):
+        for key, record in edits.get(kind, {}).items():
+            if apply(cf, record) and observed is not None:
+                observed.add((kind, key))
+
+
+def status(ea):
+    from .api_workflow import _tree
+
+    edits = _read(ea, strict=True)
+    records = [
+        (kind, key) for kind in ("calls", "registers", "stores", "virtual") for key in edits.get(kind, {})
+    ]
+    result = dict(
+        addr=hex(ea),
+        records=len(records),
+        active=0,
+        inactive=[],
+        encoded_bytes=len(json.dumps(edits, separators=(",", ":")).encode()) if edits else 0,
+    )
+    if not records:
+        return result
+    seen = set()
+    reason = "Type, operand or ctree no longer matches"
+    if _digest(ea) != edits["digest"]:
+        reason = "Function bytes or chunk boundaries changed"
+    elif _hook is None:
+        reason = "Repair callback not installed"
+    else:
+        _observed[ea] = seen
+        try:
+            h.mark_cfunc_dirty(ea)
+            _tree(ea)
+        except (IDAError, RuntimeError, ValueError) as exc:
+            seen.clear()
+            reason = str(exc)
+        finally:
+            _observed.pop(ea, None)
+    result["active"] = len(seen)
+    result["inactive"] = [
+        dict(kind=k, site=site, reason=reason) for k, site in records if (k, site) not in seen
+    ]
+    return result
 
 
 def install():
@@ -405,6 +503,7 @@ def _split_branch(cf, record):
     end.op = h.cit_expr
     end.cexpr = copy
     block.push_back(end)
+    return True
 
 
 def _access_key(expr):
