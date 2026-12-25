@@ -1171,7 +1171,7 @@
   },
   {
     "name": "constant_stores",
-    "description": "Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Set combine=true to report contiguous writes to one base as runs. Optionally disassemble each store and run with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits.",
+    "description": "Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Set combine=true for contiguous runs on a single path. Unknown bytes appear as ?? with a bit mask in unresolved and partial_runs. Only fully known bytes are decoded. Optionally disassemble each store and run with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2298,7 +2298,7 @@
   },
   {
     "name": "embedded_images",
-    "description": "Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a bounded straight-line body ending in a return. Existing data and user labels are protected.",
+    "description": "Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a contiguous body with only forward local branches and verified returns. Existing data and user labels are protected.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4216,7 +4216,7 @@
   },
   {
     "name": "parser_tables",
-    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
+    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Use columns for a dense Flex table. Missing or conflicting actions remain unresolved. Bison mode reads translate and optional r1/r2, prhs/rhs and rline production tables. Does not execute semantic actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4251,6 +4251,10 @@
         },
         "meta_threshold": {
           "type": "integer"
+        },
+        "columns": {
+          "type": "integer",
+          "description": "Flex full table row width. Zero selects compressed tables. With columns, ec is optional and negative transitions stop."
         },
         "tokens": {
           "anyOf": [
@@ -4426,7 +4430,7 @@
   },
   {
     "name": "pe_metadata",
-    "description": "Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines eligible fixed record headers, preserving existing references. Page with next_start.",
+    "description": "Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines fixed records, linked export tables and relocation words within verified bounds, preserving existing references. Page with next_start.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4961,7 +4965,7 @@
         },
         "spoils": {
           "type": "string",
-          "description": "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct call trees, separately from offsets"
+          "description": "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct and read-only static pointer call trees, separately from offsets"
         },
         "sites": {
           "anyOf": [
@@ -4976,6 +4980,20 @@
             }
           ],
           "description": "Required exact instruction addresses for offset edits"
+        },
+        "conditions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Up to 100 x86 compare/test or conditional branch sites. Check earlier identical comparisons and writes on every incoming path."
         },
         "caller_limit": {
           "type": "integer",

@@ -26,7 +26,8 @@ def _access(ins, reg):
     return read, write, full
 
 
-def _call_targets(entry, include_slots):
+def _call_targets(entry, stats):
+    from .control_evidence import pointer_load,slot_for_call
     seen = set()
     for site in idautils.CodeRefsTo(entry, False):
         ins = ida_ua.insn_t()
@@ -38,7 +39,7 @@ def _call_targets(entry, include_slots):
         ):
             seen.add(site)
             yield site, None
-    if not include_slots:
+    if stats is None:
         return
     import ida_ida
 
@@ -61,13 +62,32 @@ def _call_targets(entry, include_slots):
             ):
                 seen.add(site)
                 yield site, slot
+                continue
+            if not ida_ua.decode_insn(ins,site) or not pointer_load(ins,ins.ops[0].reg,width):
+                stats.setdefault("unresolved",[]).append(hex(site))
+                continue
+            cursor=site
+            for _ in range(32):
+                refs=list(idautils.CodeRefsFrom(cursor,True))
+                if len(refs)!=1 or not ida_ua.decode_insn(ins,refs[0]):
+                    break
+                cursor=refs[0]
+                if ida_idp.is_call_insn(ins):
+                    if slot_for_call(ins)==slot:
+                        if cursor not in seen:
+                            seen.add(cursor)
+                            yield cursor,slot
+                        cursor=None
+                    break
+            if cursor is not None:
+                stats.setdefault("unresolved",[]).append(hex(site))
 
 
 def _consumers(entry, registers, limit=64, stats=None):
     seen = {}
     if stats is not None:
         stats.update(sites=0, site_limit=limit, step_limit=64, truncated=False)
-    for index, (site, slot) in enumerate(islice(_call_targets(entry, stats is not None), limit + 1)):
+    for index, (site, slot) in enumerate(islice(_call_targets(entry, stats), limit + 1)):
         if index == limit:
             if stats is not None:
                 stats["truncated"] = True
@@ -81,6 +101,8 @@ def _consumers(entry, registers, limit=64, stats=None):
             stats.setdefault("indirect_slots", {})[hex(site)] = hex(slot)
         caller = ida_funcs.get_func(site)
         if not caller:
+            if stats is not None:
+                stats.setdefault("unresolved",[]).append(hex(site))
             continue
         work = [(site + ins.size, frozenset(registers) - seen.keys())]
         visited = set()
@@ -88,20 +110,29 @@ def _consumers(entry, registers, limit=64, stats=None):
             ea, remaining = work.pop()
             pending = set(remaining) - seen.keys()
             state = (ea, frozenset(pending))
-            if not pending or state in visited or not ida_funcs.func_contains(caller, ea):
+            if not pending or state in visited:
+                continue
+            if not ida_funcs.func_contains(caller, ea):
+                if stats is not None:
+                    stats.setdefault("unresolved",[]).append(hex(ea))
                 continue
             visited.add(state)
             if (
                 not ida_bytes.is_code(ida_bytes.get_flags(ea))
                 or not ida_ua.decode_insn(ins, ea)
                 or ida_idp.is_call_insn(ins)
-                or ins.get_canon_mnem() in ("ret", "retn")
             ):
+                if stats is not None:
+                    stats.setdefault("unresolved",[]).append(hex(ea))
+                continue
+            if ins.get_canon_mnem() in ("ret", "retn"):
                 continue
             mnem = ins.get_canon_mnem()
             if mnem.startswith("j"):
                 if ins.ops[0].type in (ida_ua.o_near, ida_ua.o_far):
                     work.extend((n, pending) for n in idautils.CodeRefsFrom(ea, True))
+                elif stats is not None:
+                    stats.setdefault("unresolved",[]).append(hex(ea))
                 continue
             for reg in tuple(pending):
                 rw = _access(ins, reg)

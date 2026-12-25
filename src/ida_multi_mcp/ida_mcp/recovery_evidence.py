@@ -61,29 +61,11 @@ def _line(ea):
     return f"{ea:#x} {idc.generate_disasm_line(ea, 0) or ''}"[:220]
 
 
-def context(ea, depth=20):
-    """Previous comparison and register writes in a contiguous instruction window."""
-    f = ida_funcs.get_func(ea)
-    if not f:
-        return []
-    rows = []
-    for _ in range(depth):
-        ea = ida_bytes.prev_head(ea, f.start_ea)
-        if ea == idc.BADADDR or not ida_funcs.func_contains(f, ea):
-            break
-        ins = ida_ua.insn_t()
-        if (
-            not ida_ua.decode_insn(ins, ea)
-            or ida_idp.is_call_insn(ins)
-            or ins.get_canon_mnem().startswith("ret")
-        ):
-            break
-        access = _accesses(ins)
-        if ins.get_canon_mnem() in ("test", "cmp") or (access and access[1]):
-            rows.append(_line(ea))
-        if len(rows) == 6:
-            break
-    return rows[::-1]
+def context(ea, depth=64):
+    from .control_evidence import condition
+    row=condition(ea,depth)
+    return [row["status"],*row["comparisons"],*row["writes"],
+            *("unresolved "+addr for addr in row["unresolved"])][:10]
 
 
 def located(typ):
@@ -186,6 +168,9 @@ def machine(func, details=None, caller_limit=64):
             work.extend(links[node])
     coverage = {}
     observed = _consumers(entry, {result_reg}, caller_limit, coverage).get(result_reg) if missing else None
+    if coverage:
+        coverage["status"] = ("observed" if observed else "incomplete" if coverage.get("truncated")
+                              or coverage.get("unresolved") else "no_read_at_known_sites")
     consumer = dict(call=hex(observed[0]), read=hex(observed[1])) if observed else None
     gp = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"] if size == 8 else ["eax", "ecx", "edx"]
     offsets, unproven = flow.offsets()
@@ -256,7 +241,8 @@ def inspect(scan, exprs):
                 ("Pointer-slot caller" if consumer["call"] in report["caller_search"].get("indirect_slots",{}) else "Direct caller")
                 + f" at {consumer['call']} reads it at {consumer['read']}"
                 if consumer
-                else "No read confirmed within 64 direct or pointer-slot sites and 64 steps per caller"
+                else "Caller search incomplete" if report["caller_search"].get("status")=="incomplete"
+                else "No read at known direct or pointer-slot sites"
             )
             scan.add(
                 "unused_return",

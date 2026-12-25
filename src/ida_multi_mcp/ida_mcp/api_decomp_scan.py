@@ -1237,7 +1237,7 @@ class Inspection:
                 from .recovery_evidence import context
                 previous = context(w.ea)
                 if previous:
-                    evidence += ". Earlier comparisons and writes (linear window): " + " / ".join(previous)
+                    evidence += ". Reaching comparisons and input writes (bounded control flow): " + " / ".join(previous)
             row = self.add(rule, w.ea, evidence)
             if row and rule == "uninitialized_local" and w.ea != BAD:
                 self.undefined_warnings[w.ea, w.text] = row

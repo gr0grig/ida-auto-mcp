@@ -295,3 +295,279 @@ def test_33_induction_only(build, tmp_path):
         indices = [x for x in changes if x["new"].startswith("index")]
         assert len(indices) == 1, (changes, c.code("scan"))
         assert re.search(r"\b" + indices[0]["current"] + r"\s*<", c.code("scan")), c.code("scan")
+
+
+def test_105_condition_paths(build, tmp_path):
+    def body(name, prefix, change):
+        return f"""
+{name} proc
+  {prefix}
+  test edx,edx
+  jz short join_{name}
+  {change}
+join_{name}:
+  cmp ecx,7
+  sete al
+  ret
+{name} endp"""
+
+    dll = assemble(
+        tmp_path,
+        ".code"
+        + body("same", "cmp ecx,7", "mov eax,5")
+        + body("writePath", "cmp ecx,7", "inc ecx")
+        + body("bypass", "nop", "cmp ecx,7"),
+        "same writePath bypass",
+    )
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        for name, status in [
+            ("same", "all_paths_unchanged"),
+            ("writePath", "input_written"),
+            ("bypass", "unknown"),
+        ]:
+            site = c.python(
+                f"import idautils,idc\nprint(hex(max(e for e in idautils.FuncItems({a[name]}) if idc.print_insn_mnem(e)=='cmp')))"
+            )
+            row = c.call("register_evidence", addrs=a[name], conditions=[site])["rows"][0]["conditions"][0]
+            assert row["status"] == status and row["comparisons"], row
+            assert bool(row["writes"]) == (name == "writePath"), row
+
+
+def test_130_register_indirect(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """
+public sourceSlot,mutableSlot
+.const
+sourceSlot dq offset source
+.data
+mutableSlot dq offset source
+.code
+source proc
+  mov r10,rcx
+  ret
+source endp
+readBack proc
+  sub rsp,28h
+  mov r11,sourceSlot
+  call r11
+  add eax,4
+  add rsp,28h
+  ret
+readBack endp
+overrideSlot proc
+  sub rsp,28h
+  mov r11,mutableSlot
+  mov r11,rdx
+  call r11
+  add rsp,28h
+  ret
+overrideSlot endp""",
+        "source sourceSlot mutableSlot readBack overrideSlot",
+    )
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        c.types(
+            source="__int64 __fastcall source(void)",
+            readBack="int __fastcall readBack(void)",
+            overrideSlot="void __fastcall overrideSlot(void)",
+        )
+
+        def report():
+            return c.call("register_evidence", addrs=a["source"])["rows"][0]
+
+        row = report()
+        assert row["consumer"] and row["caller_search"]["status"] == "observed", row
+        assert list(row["caller_search"]["indirect_slots"].values()) == [a["sourceSlot"]]
+        plan = c.call("register_evidence", addrs=a["readBack"], spoils="preview")
+        assert "r10" in plan["rows"][0]["written"], plan
+        with pytest.raises(AssertionError, match="indirect"):
+            c.call("register_evidence", addrs=a["overrideSlot"], spoils="preview")
+        c.python(f"ida_bytes.patch_qword({a['sourceSlot']},0)")
+        assert report()["caller_search"]["status"] == "incomplete"
+
+
+def test_106_pe_arrays(build):
+    import struct
+
+    with sample(build, "x64") as c:
+        base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+        ea = int(c.exports["blob"], 0) + 256
+        rva = ea - base
+        data = bytearray(112)
+        struct.pack_into("<IIHH7I", data, 0, 0, 0, 0, 0, rva + 70, 1, 2, 2, rva + 40, rva + 48, rva + 56)
+        struct.pack_into("<4I2H", data, 40, 0x1000, 0x1010, rva + 62, rva + 64, 0, 1)
+        data[62:66] = b"a\0b\0"
+        data[70:74] = b"lib\0"
+        struct.pack_into("<IIHH", data, 96, 0x1000, 12, 0xA008, 0xA010)
+        c.python(f"""import ida_netnode
+p={ea}
+node=ida_netnode.netnode("$ PE header")
+header=bytearray(node.valobj())
+header[120:128]={struct.pack("<II", rva, 80)!r}
+header[160:168]={struct.pack("<II", rva + 96, 12)!r}
+assert node.set(bytes(header))
+ida_bytes.del_items(p,0,112)
+ida_bytes.patch_bytes(p,{bytes(data)!r})""")
+        for directory, offsets in [("exports", [(40, 8), (48, 8), (56, 4)]), ("reloc", [(104, 4)])]:
+            opts = dict(directory=directory, materialize=True)
+            result = c.call("pe_metadata", **opts, preview=False)
+            assert result["applied"], result
+            for off, size in offsets:
+                c.python(
+                    f"import ida_nalt,ida_typeinf as t\nx=t.tinfo_t()\nassert ida_nalt.get_tinfo(x,{ea + off}) and x.is_array() and x.get_size()=={size}"
+                )
+            assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+            c.python(f"assert not ida_nalt.has_ti({ea + offsets[0][0]})")
+        c.python(f"assert ida_name.set_name({ea + 40},'keptEntries')")
+        plan = c.call("pe_metadata", directory="exports", materialize=True)["rows"][0]["plan"]
+        assert "array" not in plan[hex(ea + 40)]
+        c.python(f"ida_bytes.patch_word({ea + 56},12)")
+        invalid = c.call("pe_metadata", directory="exports", materialize=True, preview=False)
+        assert not invalid["applied"] and "ordinal" in invalid["rows"][0]["reason"]
+        c.python(f"ida_bytes.patch_dword({ea + 100},16)")
+        invalid = c.call("pe_metadata", directory="reloc", materialize=True, preview=False)
+        assert not invalid["applied"] and "reason" in invalid["rows"][0]
+
+
+def test_124_dense_and_productions(build, tmp_path):
+    source = tmp_path / "dense.c"
+    arrays = dict(
+        ec=[0] * 256,
+        accept=[0, 0, 1, 2, 3],
+        nxt=[-1] * 20,
+        translate=[0, 2, 1],
+        r1=[0, 4, 5],
+        r2=[0, 2, 1],
+        prhs=[0, 1, 4],
+        rhs=[-1, 2, 3, -1, 1, 9],
+        rline=[0, 11, 18],
+    )
+    arrays["ec"][97:100] = [1, 2, 3]
+    arrays["nxt"][5:8] = [2, 3, 4]
+    source.write_text(
+        "\n".join(
+            "__declspec(dllexport) short vec_" + k + "[]={" + ",".join(map(str, v)) + "};"
+            for k, v in arrays.items()
+        )
+        + """
+    volatile int hits;
+    __declspec(dllexport) int scan(int rule,int mode) {
+        switch(rule) {
+        case 1: hits++; return 321;
+        case 2: return mode ? 441: 442;
+        case 3: hits=mode; return 323;
+        case 4: return 324;
+        case 5: return 325;
+        case 6: return 326;
+        default: return -1;
+        }
+    }"""
+    )
+    with sample(build, "x86", str(source)) as c:
+        tables = {
+            k: dict(addr=c.exports["vec_" + k], count=len(v), width=2, signed=True) for k, v in arrays.items()
+        }
+        result = c.call("parser_tables", tables=tables, columns=4, action_addr=c.exports["scan"])
+        assert [(r["example"], r["token"]) for r in result["rows"]] == [
+            ("a", 321),
+            ("b", None),
+            ("c", 323),
+        ], result
+        assert result["unresolved"] == [2]
+        result = c.call("parser_tables", tables=tables, kind="bison")
+        assert result["rows"][-2]["rhs"] == [2, 3] and result["rows"][-2]["line"] == 11
+        assert result["unresolved"] == [2]
+
+
+def test_155_split_stores(build, tmp_path):
+    source = tmp_path / "writes.c"
+    source.write_text("""__declspec(dllexport) void writes(unsigned int *dst,unsigned int v,int choice){
+        dst[0]=(v&65535u)|0x12340000u;
+        dst[1]=0x11223344;
+        if(choice){dst[2]=0x55555555;dst[3]=0x66666666;}
+        else{dst[4]=0x77777777;dst[5]=0x11111111;}
+    }""")
+    with sample(build, "x86", str(source)) as c:
+        c.types(writes="void __cdecl writes(unsigned int *dst,unsigned int v,int choice)")
+        opts = dict(addrs=c.exports["writes"], combine=True)
+        result = c.call("constant_stores", **opts)
+        assert result["unresolved"][0]["data"] == "????3412", result
+        assert result["partial_runs"][0]["data"] == "????341244332211"
+        assert {x["data"] for x in result["runs"]} == {"5555555566666666", "7777777711111111"}, result
+        known = c.call("constant_stores", arguments={"v": 0x5678}, **opts)
+        assert not known["unresolved"] and known["runs"][0]["data"] == "7856341244332211"
+
+
+def test_145_variant_nested_reopen(build):
+    check = """import ida_typeinf as ti
+for name, size, fields in [('VARIANT',16,{'vt':0,'value':8}), ('NestedVariant',32,{'prefix':0,'object':8,'tail':24})]:
+    t=ti.tinfo_t()
+    assert t.get_named_type(None,name) and t.get_size()==size,(name,t.get_size())
+    for key, offset in fields.items():
+        i,m=t.get_udm(key)
+        assert i>=0 and m.offset==offset*8,(key,m.offset)
+    if name=='NestedVariant':
+        field=t.get_udm('object')[1]
+        inner=ti.tinfo_t(field.type)
+        assert inner.get_final_type_name()=='tagVARIANT' and inner.get_size()==16,(str(inner),inner.get_final_type_name(),inner.get_size())"""
+    with database(build("decomp_workflow", "x64", optimization="/Od"), create=True) as (c, path):
+        c.declare(
+            "struct tagVARIANT { unsigned short vt, wReserved1, wReserved2, wReserved3; union { __int64 llVal; double dblVal; void *byref; } value; };",
+            "typedef struct tagVARIANT VARIANT;",
+        )
+        row = c.call("declare_type", decls="struct BrokenVariant { VARIANT v; MissingAlias other; };")[0]
+        assert any(
+            r["alias"] == "VARIANT" and r["explicit_tag"] == "struct tagVARIANT" for r in row["typedef_hints"]
+        ), row
+        c.declare("struct NestedVariant { int prefix; VARIANT object; unsigned char tail; };")
+        c.python(check)
+        assert c.call("idb_save")["ok"]
+    with database(path) as (c, _):
+        c.python(check)
+
+
+def test_164_snapshot_sample(build, tmp_path):
+    with database(build("decomp_workflow", "x64", optimization="/Od"), create=True) as (c, _):
+        a = c.exports = exports(c)
+        ea = a["indexed"]
+        version = c.python("print(idaapi.get_kernel_version())")
+        old = tmp_path / "old.i64"
+        current = tmp_path / "current.i64"
+        assert c.call("idb_save", path=str(old))["ok"]
+        c.types(indexed="int __fastcall indexed(int *items, int count)")
+        c.python(f"assert ida_bytes.set_cmt({ea},'Список',False)\nassert ida_name.set_name({ea},'sumItems')")
+        proto = c.python(
+            f"import ida_typeinf as t,ida_nalt\ns=t.tinfo_t()\nassert ida_nalt.get_tinfo(s,{ea})\nprint(s)"
+        )
+        local = next(x for x in c.call("list_locals", addr=ea)["locals"] if x["name"] == "items")
+        binding = {k: local[k] for k in ("name", "type", "local_id")}
+        expected = [dict(addr=ea, name="sumItems", comment="Список", prototype=proto, locals=[binding])]
+        assert c.call("idb_save", path=str(current))["ok"]
+
+        def verify(path):
+            return c.call("idb_verify", path=str(path), version=version, expected=expected)
+
+        result = verify(current)
+        assert result["ok"] and result["checked"] == 1, result
+        reply = c.server.server.registry.dispatch(
+            dict(
+                jsonrpc="2.0",
+                id=2,
+                method="tools/call",
+                params=dict(
+                    name="idb_verify",
+                    arguments=dict(path=str(old), version=version, expected=expected, instance_id=c.instance),
+                ),
+            )
+        )
+        assert reply["result"]["isError"]
+        other = reply["result"]["structuredContent"]
+        assert not other["ok"] and other["functions"] == result["functions"], other
+        assert {x["field"].split(".")[0] for x in other["mismatches"]} == {
+            "locals",
+            "name",
+            "comment",
+            "prototype",
+        }

@@ -158,7 +158,8 @@ def test_guide(build):
             assert word in guide
 
 
-def test_embedded(build):
+@pytest.mark.parametrize("branches",[False,True])
+def test_embedded(build, branches):
     import struct
 
     with sample(build, "x64") as c:
@@ -177,17 +178,25 @@ def test_embedded(build):
                 struct.pack_into("10s", data, start + 193 + i * 12, f"_test{i}".encode())
                 struct.pack_into("<BIB", data, start + off, 0xB8, i, 0xC3)
                 expected[ea + start + off] = f"embedded_{start:x}__test{i}"
+        if branches:
+            struct.pack_into("<I",data,516,0x100000C)
+            data[320:330]=bytes.fromhex("85 c9 74 03 89 c8 c3 31 c0 c3")
+            data[336:338]=bytes.fromhex("eb fe")
+            data[352:354]=bytes.fromhex("74 01") # jump into immediate
+            expected={ea+320:expected[ea+320]}
         c.python(f"ida_bytes.del_items({ea},0,1024)\nida_bytes.patch_bytes({ea},{bytes(data)!r})")
+        if branches:
+            c.python(f"assert ida_bytes.create_dword({ea+368},4)")
         args = dict(start=hex(ea), end=hex(ea + 1024))
         assert not any(x["eligible"] for x in c.call("embedded_images", **args)["rows"])
         r = c.call("embedded_images", **args, create_functions=True)
-        assert len(r["images"]) == 2 and sum(x["eligible"] for x in r["rows"]) == 8, r
+        assert len(r["images"]) == 2 and sum(x["eligible"] for x in r["rows"]) == len(expected), r
         r = c.call("embedded_images", **args, create_functions=True, preview=False)
         assert r["applied"], r
         c.python(f"""import ida_funcs
 for ea,name in {expected!r}.items():
     f=ida_funcs.get_func(ea)
-    assert f.start_ea==ea and f.end_ea==ea+6 and ida_name.get_name(ea)==name""")
+    assert f.start_ea==ea and f.end_ea==ea+{10 if branches else 6} and ida_name.get_name(ea)==name""")
 
 
 def test_resume_ctree(build):

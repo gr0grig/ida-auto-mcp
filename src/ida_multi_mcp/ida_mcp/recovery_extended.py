@@ -291,9 +291,11 @@ def _verified_writes(ea, cache, path=()):
         if not ida_ua.decode_insn(ins, site):
             raise IDAError("Incomplete instruction")
         if ida_idp.is_call_insn(ins):
-            if ins.ops[0].type != ida_ua.o_near:
-                raise IDAError("Unknown indirect call effects")
-            regs.update(_verified_writes(ins.ops[0].addr, cache, path + (ea,)))
+            from .control_evidence import static_callee
+            target=static_callee(ins)
+            if target is None:
+                raise IDAError(f"Unknown indirect call effects at {site:#x}")
+            regs.update(_verified_writes(target, cache, path + (ea,)))
             continue
         if ins.get_canon_mnem() in ("ret", "retn", "retf"):
             returns = True
@@ -443,6 +445,44 @@ def emitted_value(cf, node, args, depth=0):
     return value
 
 
+def known_bits(cf, node, args, depth=0):
+    """Return value and proven bits without filling unknown bytes with zero."""
+    size = node.type.get_size()
+    if depth>16 or size not in (1,2,4,8):
+        return 0,0
+    full=(1<<(size*8))-1
+    value=emitted_value(cf,node,args)
+    if value is not None:
+        return value & full,full
+    if node.op not in (hx.cot_cast,hx.cot_bnot,hx.cot_band,hx.cot_bor,hx.cot_xor,hx.cot_shl,hx.cot_ushr):
+        return 0,0
+    x,m=known_bits(cf,node.x,args,depth+1)
+    if node.op==hx.cot_cast:
+        src=node.x.type.get_size()
+        if 0<src<size and node.x.type.is_unsigned():
+            m |= full ^ ((1<<(8*src))-1)
+        return x&full,m&full
+    if node.x.type.is_unsigned() and 0<node.x.type.get_size()<size:
+        m |= full ^ ((1<<(8*node.x.type.get_size()))-1)
+    if node.op==hx.cot_bnot:
+        return ~x&m&full,m&full
+    if node.op in (hx.cot_shl,hx.cot_ushr):
+        count=emitted_value(cf,node.y,args)
+        if count is None or not 0<=count<size*8:
+            return 0,0
+        if node.op==hx.cot_shl:
+            return (x<<count)&full, ((m<<count)|((1<<count)-1))&full
+        return x>>count,(m>>count)|(full^(full>>count))
+    y,n=known_bits(cf,node.y,args,depth+1)
+    if node.y.type.is_unsigned() and 0<node.y.type.get_size()<size:
+        n |= full ^ ((1<<(8*node.y.type.get_size()))-1)
+    if node.op==hx.cot_band:
+        return x&y&full, ((m&n)|(m&~x)|(n&~y))&full
+    if node.op==hx.cot_bor:
+        return (x|y)&full, ((m&n)|x|y)&full
+    return (x^y)&m&n&full,m&n&full
+
+
 def _linear_gap(previous, current):
     import ida_idp
 
@@ -474,6 +514,7 @@ def store_runs(rows, decoder):
         prev = groups[-1][-1] if groups and groups[-1] else None
         if not (
             prev
+            and prev["function"] == row["function"]
             and prev["base"] == row["base"]
             and prev["offset"] + len(prev["data"]) // 2 == row["offset"]
             and _linear_gap(int(prev["addr"], 0), int(row["addr"], 0))
@@ -485,7 +526,12 @@ def store_runs(rows, decoder):
     for run in groups:
         if len(run) < 2:
             continue
-        data = bytes.fromhex("".join(r["data"] for r in run))
+        pattern="".join(r["data"] for r in run)
+        if "?" in pattern:
+            result.append(dict(base=run[0]["base"],offset=run[0]["offset"],sites=[r["addr"] for r in run],
+                               data=pattern,unresolved=True))
+            continue
+        data = bytes.fromhex(pattern)
         combined = dict(
             base=run[0]["base"], offset=run[0]["offset"], sites=[r["addr"] for r in run], data=data.hex()
         )

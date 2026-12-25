@@ -29,8 +29,16 @@ SCHEMAS = {
                                  pid=dict(type="integer", minimum=1), port=dict(type="integer", minimum=1, maximum=65535)),
     "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. A timeout leaves the GUI open. Existing sessions are reused by exact path.",
                         ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
-    "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Does not verify every annotation.",
+    "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Compare an optional expected sample exactly. Includes address comments and Hex-Rays local bindings by local_id.",
                           ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT,
+                          expected=dict(type="array", maxItems=100, description="Exact saved values. prototype uses str(tinfo_t). comment is non-repeatable. locals use list_locals IDs.",
+                              items=dict(type="object",required=["addr"], additionalProperties=False,properties=dict(
+                                  addr=dict(type="string"),name=dict(type="string"),prototype=dict(type="string"),
+                                  comment=dict(type="string"),repeatable_comment=dict(type="string"),
+                                  function_comment=dict(type="string"),
+                                  locals=dict(type="array",minItems=1,maxItems=100,items=dict(
+                                      type="object",required=["local_id"],additionalProperties=False,
+                                      properties={k:dict(type="string") for k in ("local_id","name","type")}))))),
                           instance_id=dict(type="string", description="Optional comparison instance")),
 }
 _open_lock = threading.Lock()
@@ -123,13 +131,23 @@ ida_auto.auto_wait()
 out = dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
            functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
            version=idaapi.get_kernel_version())
+try:
+    with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
+        sample=json.load(f)
+    if sample:
+        from ida_multi_mcp.snapshot_sample import compare
+        out.update(compare(sample))
+except Exception as exc:
+    out["sample_error"]=str(exc)
 with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
     json.dump(out, f)
 ida_pro.qexit(0)
 """
 
 
-def _verify(router, path, exe, timeout, instance_id):
+def _verify(router, path, exe, timeout, instance_id, sample=None):
+    if sample is not None and (not isinstance(sample,list) or len(sample)>100):
+        raise ValueError("Expected up to 100 sample rows")
     expected = None
     if instance_id:
         info = router.registry.get_instance(instance_id)
@@ -151,7 +169,9 @@ def _verify(router, path, exe, timeout, instance_id):
             raise ValueError("IDB changed while copying. Retry after saving.")
         script, result = tmp / "check.py", tmp / "report.json"
         script.write_text(_VERIFY_SCRIPT, encoding="utf-8")
-        env = _child_environment(exe, IDA_VERIFY_RESULT=str(result), IDA_MULTI_MCP_REGISTRY_PATH=str(tmp / "private.json"))
+        sample_path=tmp/"expected.json"
+        sample_path.write_text(json.dumps(sample or []),encoding="utf-8")
+        env = _child_environment(exe, IDA_VERIFY_RESULT=str(result), IDA_VERIFY_SAMPLE=str(sample_path), IDA_MULTI_MCP_REGISTRY_PATH=str(tmp / "private.json"))
         with subprocess.Popen([str(exe), "-A", "-Scheck.py", str(copied)], cwd=tmp, env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
@@ -173,7 +193,9 @@ def _verify(router, path, exe, timeout, instance_id):
             return dict(data, ok=False, error="No segments or stored input digest")
         if expected and (data["input_fingerprint"], data["functions"]) != expected:
             return dict(data, ok=False, error="Input identity or function count differs from reference")
-        return dict(data, ok=True, compared=bool(expected), path=str(path))
+        if sample and (data.get("sample_error") or data.get("mismatches") or data.get("checked")!=len(sample)):
+            return dict(data,ok=False,compared=True,error="Snapshot sample differs or could not be checked")
+        return dict(data, ok=True, compared=bool(expected or sample), path=str(path))
 
 
 def _register(registry, args):
@@ -225,6 +247,6 @@ def dispatch(router, name, args):
         exe = _executable(args.get("version", ""), name == "gui_open")
         if name == "gui_open":
             return _open(router.registry, path, exe, timeout)
-        return _verify(router, path, exe, timeout, args.get("instance_id"))
+        return _verify(router, path, exe, timeout, args.get("instance_id"), args.get("expected"))
     except (OSError, ValueError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}

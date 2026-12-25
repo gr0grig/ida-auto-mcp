@@ -639,13 +639,19 @@ def flex_tokens(addr, switch_ea):
                 and assignment.x.v.idx == returned
             ):
                 expr = assignment.y
-        if expr is None or _number(expr) is None:
+        if expr is None:
+            continue
+        token = _number(expr)
+        if token is None:
+            from .recovery_extended import emitted_value
+            token = emitted_value(cf, expr, {})
+        if token is None:
             continue
         # A conditional earlier return or goto can change the token.
         if any(s.op not in (hx.cit_expr, hx.cit_empty) for s in stmts[:-1]):
             continue
         for value in arm.values:
-            tokens[int(value)] = dict(token=_number(expr), target=hex(arm.ea), expression=_text(expr, cf))
+            tokens[int(value)] = dict(token=token, target=hex(arm.ea), expression=_text(expr, cf))
     return tokens
 
 

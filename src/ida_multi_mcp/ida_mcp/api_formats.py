@@ -42,7 +42,9 @@ def _undoable(result, apply):
         api_types._invalidate_type_users()
         return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token))
     except BaseException as exc:
-        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
+        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(
+            ida_undo
+        ) and api_recovery._undo(token)
         if isinstance(exc, (ValueError, RuntimeError, IDAError)):
             return dict(result, applied=False, reason=str(exc), rolled_back=rolled_back)
         raise
@@ -191,11 +193,19 @@ def _pe_edit(ea, name, width, body, label, materialize):
     if label and not ida_bytes.has_user_name(flags):
         change["label"] = label
     if materialize and body:
-        heads = list(idautils.Heads(ea, ea + width))
+        heads = range(ea, ea + width)
         if ida_bytes.get_item_end(ea + width - 1) <= ea + width and all(
             not (
                 ida_bytes.is_code(ida_bytes.get_flags(h))
                 or ida_nalt.is_userti(h)
+                or ida_bytes.has_user_name(ida_bytes.get_flags(h))
+                or (
+                    h != ea
+                    and (
+                        ida_bytes.has_xref(ida_bytes.get_flags(h))
+                        or ida_bytes.has_cmt(ida_bytes.get_flags(h))
+                    )
+                )
                 or (h != ea and (ida_name.get_ea_name(h) or ida_bytes.has_cmt(ida_bytes.get_flags(h))))
                 or next(idautils.DataRefsFrom(h), None) is not None
             )
@@ -207,6 +217,44 @@ def _pe_edit(ea, name, width, body, label, materialize):
     return change
 
 
+def _pe_arrays(row, lo, hi, base, materialize):
+    arrays = []
+    if "functions" in row:
+        for key, count, size in (
+            ("eat", row["functions"], 4),
+            ("name_table", row["names"], 4),
+            ("ordinals", row["names"], 2),
+        ):
+            if count:
+                arrays.append((key, int(row[key], 0), count, size))
+    elif row.get("entries"):
+        arrays.append(("relocations", int(row["addr"], 0) + 8, row["entries"], 2))
+    bounds = []
+    plans = {}
+    for key, ea, count, size in arrays:
+        end = ea + count * size
+        lower = lo + 40 if "functions" in row else lo
+        if not (lower <= ea < end <= hi and count <= 65536) or any(ea < b and a < end for a, b in bounds):
+            raise ValueError(f"Invalid or overlapping {key} range")
+        bounds.append((ea, end))
+        data = _bytes(ea, end - ea)
+        if key == "ordinals" and any(n >= row["functions"] for (n,) in struct.iter_unpack("<H", data)):
+            raise ValueError("Invalid export ordinal index")
+        if key in ("eat", "name_table"):
+            for (rva,) in struct.iter_unpack("<I", data):
+                if not rva and key == "eat":
+                    continue
+                if not rva or not ida_bytes.is_mapped(base + rva):
+                    raise ValueError(f"Invalid {key} RVA")
+        label = f"McpPe_{key}_{ea - lo:X}"
+        plan = _pe_edit(ea, key, end - ea, True, label, materialize)
+        if plan.pop("record", None):
+            plan["array"] = "unsigned int" if size == 4 else "unsigned short"
+        plan.update(kind=key, count=count, element_size=size)
+        plans[ea] = plan
+    return plans
+
+
 @tool
 @idasync
 def pe_metadata(
@@ -216,7 +264,7 @@ def pe_metadata(
     preview: bool = True,
     materialize: bool = False,
 ) -> dict:
-    """Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines eligible fixed record headers, preserving existing references. Page with next_start."""
+    """Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines fixed records, linked export tables and relocation words within verified bounds, preserving existing references. Page with next_start."""
     from . import cpp_win_eh as eh
     from .cpp_rtti import InvalidLayout
 
@@ -303,6 +351,15 @@ def pe_metadata(
                 ea = hi
                 break
             row.update(page=hex(base + page), entries=(stride - 8) // 2)
+        if directory in ("exports", "reloc"):
+            try:
+                linked = _pe_arrays(row, lo, hi, base, materialize)
+            except ValueError as exc:
+                row["reason"] = str(exc)
+                ea += stride
+                continue
+            actions.update(linked)
+            row["plan"] = {hex(k): v for k, v in linked.items()}
         for target, proposed in [(ea, label), *extra]:
             if target not in actions:
                 plan = _pe_edit(target, directory, width, body if target == ea else "", proposed, materialize)
@@ -313,11 +370,27 @@ def pe_metadata(
         result["next_start"] = hex(ea)
     elif ea != hi:
         result["trailing_bytes"] = hi - ea
-    if preview or not any("label" in plan or "record" in plan for plan in actions.values()):
+    if preview or not any(
+        "label" in plan or "record" in plan or "array" in plan for plan in actions.values()
+    ):
         return result
 
     def apply():
         for addr, plan in actions.items():
+            if "array" in plan:
+                declaration = f"{plan['array']} entries[{plan['count']}];"
+                array = compat.parse_type(declaration)
+                actual = ti.tinfo_t()
+                length = plan["count"] * plan["element_size"]
+                if (
+                    array is None
+                    or array.get_size() != length
+                    or not ti.apply_tinfo(addr, array, ti.TINFO_DEFINITE)
+                    or ida_bytes.get_item_size(addr) != length
+                    or not ida_nalt.get_tinfo(actual, addr)
+                    or not actual.equals_to(array)
+                ):
+                    raise IDAError(f"PE array conflict at {addr:#x}")
             if "record" in plan:
                 name = plan["record"]
                 typ = ti.tinfo_t()
@@ -370,6 +443,10 @@ def parser_tables(
     enum_prefix: str = "",
     jam: int = 0,
     meta_threshold: int = -1,
+    columns: Annotated[
+        int,
+        "Flex full table row width. Zero selects compressed tables. With columns, ec is optional and negative transitions stop.",
+    ] = 0,
     tokens: dict | None = None,
     action_addr: str = "",
     switch_ea: str = "",
@@ -377,7 +454,7 @@ def parser_tables(
     offset: int = 0,
     count: int = 100,
 ) -> dict:
-    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
+    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Use columns for a dense Flex table. Missing or conflicting actions remain unresolved. Bison mode reads translate and optional r1/r2, prhs/rhs and rline production tables. Does not execute semantic actions."""
     from collections import deque
 
     if not 1 <= count <= 500 or offset < 0 or not 1 <= max_states <= 8192:
@@ -393,14 +470,45 @@ def parser_tables(
             left, right = _integers(tables, "r1"), _integers(tables, "r2", 1)
             if len(left) != len(right):
                 raise IDAError("Mismatched production tables")
-            rows += [dict(rule=i, lhs=x, length=right[i]) for i, x in enumerate(left)]
+            starts = _integers(tables, "prhs") if "prhs" in tables else ()
+            symbols = _integers(tables, "rhs") if "rhs" in tables else ()
+            lines = _integers(tables, "rline") if "rline" in tables else ()
+            if bool(starts) != bool(symbols) or any(t and len(t) != len(left) for t in (starts, lines)):
+                raise IDAError("Expected paired prhs/rhs and one rline or prhs per production")
+            for i, lhs in enumerate(left):
+                row = dict(rule=i, lhs=lhs, length=right[i])
+                if lines:
+                    row["line"] = lines[i]
+                if starts:
+                    pos = starts[i]
+                    end = pos + right[i]
+                    if (
+                        0 <= pos <= end < len(symbols)
+                        and symbols[end] == -1
+                        and all(v >= 0 for v in symbols[pos:end])
+                    ):
+                        row["rhs"] = symbols[pos:end]
+                    else:
+                        row.update(
+                            unresolved=True, reason="Invalid production length or missing -1 terminator"
+                        )
+                rows.append(row)
     elif kind == "flex":
-        ec = _integers(tables, "ec", 1)
-        base, nxt, chk, fallback, accept = (
-            _integers(tables, k) for k in ("base", "nxt", "chk", "def", "accept")
-        )
+        ec = _integers(tables, "ec", 1) if "ec" in tables else tuple(range(256))
+        nxt, accept = (_integers(tables, k) for k in ("nxt", "accept"))
+        if columns:
+            if (
+                not 1 <= columns <= 4096
+                or len(nxt) % columns
+                or min(ec) < 0
+                or max(ec) >= columns
+                or "meta" in tables
+            ):
+                raise IDAError("Invalid dense row width or equivalence classes")
+        else:
+            base, chk, fallback = (_integers(tables, k) for k in ("base", "chk", "def"))
         meta = _integers(tables, "meta", 1) if "meta" in tables else ()
-        if len(ec) < 256 or len(nxt) != len(chk) or (meta and meta_threshold < 0):
+        if len(ec) < 256 or (not columns and len(nxt) != len(chk)) or (meta and meta_threshold < 0):
             raise IDAError("Expected 256 classes, paired nxt/chk and a meta threshold when using meta")
         representatives = {}
         for byte in sorted(range(1, 256), key=lambda x: not 32 <= x <= 126):
@@ -435,9 +543,11 @@ def parser_tables(
                     if steps > 3000000 or current in visited:
                         raise IDAError("Cyclic default chain or traversal limit")
                     visited.add(current)
-                    index = _at(base, current) + cls
-                    if _at(chk, index) == current:
+                    index = (columns * current if columns else _at(base, current)) + cls
+                    if columns or _at(chk, index) == current:
                         target = _at(nxt, index)
+                        if columns and target <= 0:
+                            break
                         if target != jam and target not in seen:
                             if len(seen) == max_states:
                                 truncated = True
@@ -470,6 +580,14 @@ def parser_tables(
                     record["token"] = action["token"]
                 elif record["token"] != action["token"]:
                     record["conflict"] = True
+        for record in rules.values():
+            if record["token"] is None or record.get("conflict"):
+                record.update(
+                    unresolved=True,
+                    reason="Conflicting token sources"
+                    if record.get("conflict")
+                    else "No unique constant action",
+                )
         rows = [rules[k] for k in sorted(rules)]
     else:
         raise IDAError("Expected flex or bison")
@@ -491,6 +609,7 @@ def parser_tables(
                 declarations.append("enum " + enum_prefix + "_" + key + " { " + ", ".join(fields) + " };")
     return dict(
         declarations=declarations,
+        unresolved=[row["rule"] for row in rows[offset : offset + count] if row.get("unresolved")],
         rows=rows[offset : offset + count],
         total=len(rows),
         truncated=truncated,
@@ -552,34 +671,53 @@ def _mach(data, start):
 
 
 def _new_entry(ea, limit):
-    """Bound a fresh straight-line body without asking autoanalysis to chase addresses."""
+    """Only contiguous, forward, internally bounded paths ending in returns."""
     import ida_ua
     import ida_idp
 
-    cursor = ea
-    while cursor < min(limit, ea + 4096):
+    limit = min(limit, ea + 4096)
+    work, decoded, occupied = [ea], set(), set()
+    while work:
+        cursor = work.pop()
+        if cursor in decoded:
+            continue
+        if not ea <= cursor < limit or cursor in occupied:
+            return None
         ins = ida_ua.insn_t()
         n = ida_ua.decode_insn(ins, cursor)
         if n <= 0 or cursor + n > limit:
             return None
+        decoded.add(cursor)
         for pos in range(cursor, cursor + n):
             flags = ida_bytes.get_flags(pos)
             if (
-                not ida_bytes.is_unknown(flags)
+                pos in occupied
+                or not ida_bytes.is_unknown(flags)
                 or ida_bytes.has_user_name(flags)
                 or ida_nalt.has_ti(pos)
                 or ida_bytes.has_cmt(flags)
                 or (pos != ea and ida_bytes.has_xref(flags))
             ):
                 return None
-        cursor += n
+            occupied.add(pos)
         if ida_idp.is_ret_insn(ins):
-            return cursor
-        if ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP) or ins.get_canon_mnem().startswith(
-            "j"
+            continue
+        op = ins.get_canon_mnem()
+        if op.startswith("j"):
+            target = ins.ops[0]
+            if target.type != ida_ua.o_near or not cursor + n <= target.addr < limit:
+                return None
+            work.append(target.addr)
+            if op == "jmp":
+                continue
+        elif (
+            ida_idp.is_call_insn(ins)
+            or op.startswith(("loop", "int"))
+            or ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP)
         ):
             return None
-    return None
+        work.append(cursor + n)
+    return ea + len(occupied) if occupied and max(occupied) == ea + len(occupied) - 1 else None
 
 
 @tool
@@ -593,7 +731,7 @@ def embedded_images(
     prefix: str = "embedded",
     create_functions: bool = False,
 ) -> dict:
-    """Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a bounded straight-line body ending in a return. Existing data and user labels are protected."""
+    """Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. Opt into create_functions for matching x86/x64 symbols with unclaimed bytes and a contiguous body with only forward local branches and verified returns. Existing data and user labels are protected."""
     import re
 
     lo = parse_address(start)
@@ -621,7 +759,9 @@ def embedded_images(
         for pos, name, bound in symbols:
             ea = lo + pos
             f = ida_funcs.get_func(ea)
-            eligible = bool(f and f.start_ea == ea and not ida_bytes.has_user_name(ida_bytes.get_flags(ea)))
+            eligible = bool(
+                compatible and f and f.start_ea == ea and not ida_bytes.has_user_name(ida_bytes.get_flags(ea))
+            )
             end_ea = None
             if create_functions and compatible and not f:
                 end_ea = _new_entry(ea, lo + min(bound, limits[pos]))
@@ -652,11 +792,15 @@ def embedded_images(
                     import ida_ua
 
                     stop = int(row["create_end"], 0)
-                    if (
-                        _new_entry(ea, stop) != stop
-                        or not ida_ua.create_insn(ea)
-                        or not ida_funcs.add_func(ea, stop)
-                    ):
+                    if _new_entry(ea, stop) != stop:
+                        raise IDAError("Embedded extent changed")
+                    cursor = ea
+                    while cursor < stop:
+                        size = ida_ua.create_insn(cursor)
+                        if size <= 0:
+                            raise IDAError("Cannot create embedded instruction")
+                        cursor += size
+                    if cursor != stop or not ida_funcs.add_func(ea, stop):
                         raise IDAError(f"Cannot create function at {ea:#x}")
                     fn = ida_funcs.get_func(ea)
                     if not fn or fn.start_ea != ea or fn.end_ea != stop:
