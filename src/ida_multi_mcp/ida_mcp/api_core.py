@@ -924,7 +924,7 @@ def _discard_target(expected_path, expected_pid):
         return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
 
 
-def _exit_process(discard):
+def _exit_process(discard, exit_code=0):
     import ida_pro
     if not discard:
         return ida_pro.qexit(0)
@@ -933,7 +933,7 @@ def _exit_process(discard):
     try:
         if not ida_loader.is_database_flag(ida_loader.DBFL_KILL):
             raise IDAError("Cannot discard changes")
-        ida_pro.qexit(0)
+        ida_pro.qexit(exit_code)
     finally:
         ida_loader.set_database_flag(ida_loader.DBFL_KILL, original)
 

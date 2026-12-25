@@ -11,7 +11,8 @@ import threading
 import time
 
 from ..health import query_binary_identity
-from ..identity import normalize_fingerprint
+from ..gui_startup import OPEN_ENV, launch_request
+from ..identity import EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, normalize_fingerprint, snapshot_stamp
 from ..idalib_manager import _resolve_ida_dir
 from ..vendor.zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
@@ -27,7 +28,7 @@ _TIMEOUT = dict(type="integer", minimum=1, maximum=240, default=60)
 SCHEMAS = {
     "instance_register": _schema("instance_register", "Re-register one running local IDA GUI by PID and/or port. Reread metadata and fill a missing registration digest only for the same process, listener and IDB path. Requires a unique IDA listener and consistent loaded input identity.", [],
                                  pid=dict(type="integer", minimum=1), port=dict(type="integer", minimum=1, maximum=65535)),
-    "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. A timeout leaves the GUI open. Existing sessions are reused by exact path.",
+    "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. Reuses existing sessions by exact path. Only a new child with a confirmed missing root may exit without saving and retry the unchanged file up to twice. Reports startup_retries on recovery. Timeout does not terminate a live GUI.",
                         ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
     "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Compare an optional expected sample exactly. Includes address comments and Hex-Rays local bindings by local_id.",
                           ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT,
@@ -43,6 +44,7 @@ SCHEMAS = {
 }
 _open_lock = threading.Lock()
 _pending = {}
+_opening = set()
 
 
 def _executable(version, gui):
@@ -105,32 +107,83 @@ def _child_environment(exe, **overrides):
     return dict(os.environ, IDADIR=str(exe.parent), **overrides)
 
 
-def _open(registry, path, exe, timeout):
-    with _open_lock:
-        for key in list(_pending):
-            if _pending[key].poll() is not None:
-                del _pending[key]
-        existing = _ready(registry, path)
-        if existing:
-            return existing
-        proc = _pending.get(path)
-        if proc is None:
-            if any(path.with_suffix(suffix).exists() for suffix in (".id0", ".id1", ".id2", ".nam", ".til")):
-                raise ValueError("IDB sidecars still exist. Check the owning PID before reopening.")
-            env = _child_environment(exe, IDA_MULTI_MCP_REGISTRY_PATH=str(Path(registry.registry_path).resolve()))
-            proc = subprocess.Popen([str(exe), str(path)], cwd=exe.parent, env=env,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            _pending[path] = proc
+def _open(registry, path, exe, timeout, *, switches=(), startupinfo=None):
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    # Keep one owner per path across both polling and retry backoff. A
+    # different path may launch concurrently, but cannot reap this child.
+    while True:
         _check_cancel()
-        if proc.poll() is not None:
-            return {"error": "IDA exited before registration", "exit_code": proc.returncode, "pid": proc.pid}
-        ready = _ready(registry, path, proc.pid)
-        if ready:
-            return ready
-        time.sleep(.2)
-    return {"error": "GUI registration timed out. Check the existing PID.", "pid": proc.pid, "idb_path": str(path)}
+        with _open_lock:
+            if path not in _opening:
+                _opening.add(path)
+                break
+        if time.monotonic() >= deadline:
+            return {"error": "Another GUI open is in progress", "idb_path": str(path)}
+        time.sleep(.1)
+    try:
+        return _open_owned(registry, path, exe, deadline, switches, startupinfo)
+    finally:
+        with _open_lock:
+            _opening.remove(path)
+
+
+def _open_owned(registry, path, exe, deadline, switches, startupinfo):
+    retries = 0
+    stamp = None
+    proc = None
+    while True:
+        _check_cancel()
+        with _open_lock:
+            previous = proc
+            if previous is not None:
+                if _pending.get(path) is not previous or snapshot_stamp(path) != stamp:
+                    return {"error": "GUI startup owner or packed file changed. No retry.", "pid": previous.pid}
+            for key in list(_pending):
+                if (key == path or key not in _opening) and _pending[key].poll() is not None:
+                    del _pending[key]
+            existing = _ready(registry, path)
+            if existing:
+                return existing
+            proc = _pending.get(path)
+            if time.monotonic() >= deadline:
+                return {"error": "GUI startup deadline expired", "idb_path": str(path)}
+            if proc is None:
+                if any(path.with_suffix(suffix).exists() for suffix in (".id0", ".id1", ".id2", ".nam", ".til")):
+                    raise ValueError("IDB sidecars still exist. Check the owning PID before reopening.")
+                if stamp is None:
+                    stamp = snapshot_stamp(path)
+                env = _child_environment(exe, IDA_MULTI_MCP_REGISTRY_PATH=str(Path(registry.registry_path).resolve()))
+                env[OPEN_ENV] = launch_request(path, stamp, deadline)
+                proc = subprocess.Popen([str(exe), *switches, str(path)], cwd=exe.parent, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        **({"startupinfo": startupinfo} if startupinfo is not None else {}))
+                _pending[path] = proc
+        while time.monotonic() < deadline:
+            _check_cancel()
+            status = proc.poll()
+            if status is not None:
+                # Only this call's newly launched child can request a fresh
+                # attempt. Never discard an existing or timed-out session.
+                if status == EMPTY_SNAPSHOT_EXIT and stamp is not None and retries < 2:
+                    # Empty loads cluster within a second on 9.4 and 9.5.
+                    # Do not retry in the same burst or extend the timeout.
+                    if deadline - time.monotonic() <= EMPTY_SNAPSHOT_BACKOFF:
+                        return {"error": "Insufficient time to reopen the empty snapshot", "pid": proc.pid}
+                    time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+                    retries += 1
+                    break
+                return {"error": "IDA exited before registration", "exit_code": status, "pid": proc.pid,
+                        "startup_retries": retries}
+            ready = _ready(registry, path, proc.pid)
+            if ready:
+                if retries:
+                    ready["startup_retries"] = retries
+                return ready
+            time.sleep(.2)
+        else:
+            return {"error": "GUI registration timed out. Check the existing PID.", "pid": proc.pid, "idb_path": str(path)}
+        if time.monotonic() >= deadline:
+            return {"error": "GUI startup retry timed out", "pid": proc.pid}
 
 
 _VERIFY_SCRIPT = """

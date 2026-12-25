@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @contextmanager
-def database(target, *, create=False, loader_batch=False):
+def database(target, *, create=False, loader_batch=False, managed=True):
     if HEADLESS:
         with live_session(target,load_exports=False) as c:
             path=Path(c.call("server_health")["idb_path"])
@@ -41,8 +41,24 @@ def database(target, *, create=False, loader_batch=False):
     args = [os.environ["IDA_GUI"], "-L" + str(log)]
     if create or loader_batch:
         args.append("-A")
-    proc = subprocess.Popen([*args, str(target)], cwd=target.parent, startupinfo=si)
     registry = InstanceRegistry()
+    if not create and managed:
+        # Use the production startup handshake for packed databases. Raw
+        # binary loads and the explicit external-launch test use Popen.
+        from ida_multi_mcp.tools import database as db
+        try:
+            opened = db._open(registry, target, Path(args[0]), 60, switches=args[1:], startupinfo=si)
+            assert opened.get("ok") and not opened["reused"], (opened, log)
+            proc = db._pending.pop(target)
+            assert opened["pid"] == proc.pid
+        except BaseException:
+            child = db._pending.pop(target, None)
+            if child is not None and child.poll() is None:
+                child.terminate()
+                child.wait(timeout=10)
+            raise
+    else:
+        proc = subprocess.Popen([*args, str(target)], cwd=target.parent, startupinfo=si)
     try:
         until = time.monotonic() + 60
         while time.monotonic() < until:
@@ -166,3 +182,66 @@ finally:
     )
     assert result.returncode == 0, (result.stdout + result.stderr)[-1500:]
     assert snapshot.read_bytes() == before
+
+
+@pytest.mark.skipif(HEADLESS, reason="requires actual IDA GUI startup and exit")
+def test_gui_open_empty_root_retry(build, tmp_path, request):
+    """Simulate the missing root twice, including the deferred read on the UI thread."""
+    import hashlib
+    import json
+    from ida_multi_mcp.tools import database as db
+    from ida_multi_mcp.gui_startup import OPEN_ENV
+
+    target = tmp_path / "повтор.i64"
+    with database(build("decomp_callsite"), create=True) as (c, _):
+        version = c.python("print(idaapi.get_kernel_version())")
+        marker = c.python("print(hex(next(idautils.Functions())))")
+        c.python(f"assert idc.set_cmt({marker}, 'kept on retry', 0)")
+        assert c.call("idb_save", path=str(target))["ok"]
+        expected = InstanceRegistry().get_instance(c.instance)["input_fingerprint"]
+        before = hashlib.sha256(target.read_bytes()).digest()
+        profile = Path(os.environ["MCP_TEST_DIALOG_DIR"])
+        loader = profile / "plugins" / "ida_multi_mcp.py"
+        failed = profile / "failed-load"
+        # This temporary plugin exists only for this test. Let the third
+        # process read the actual, unchanged database.
+        with loader.open("a", encoding="utf-8") as f:
+            f.write(f"""
+import os
+from pathlib import Path
+from ida_multi_mcp import gui_startup
+_seen = Path({str(failed)!r})
+if {OPEN_ENV!r} in os.environ and (not _seen.exists() or len(_seen.read_text().splitlines()) < 2):
+    def _no_root(path):
+        with _seen.open('a') as log:
+            if str(os.getpid()) not in _seen.read_text().splitlines():
+                print(os.getpid(), file=log)
+        return True
+    gui_startup._empty_root = _no_root
+""")
+        def cleanup():
+            proc = db._pending.pop(target.resolve(), None)
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+        request.addfinalizer(cleanup)
+        result = c.server.server.registry.methods["tools/call"](
+            "gui_open", {"path": str(target), "version": version, "timeout": 45}
+        )
+        assert not result["isError"], result
+        data = result["structuredContent"]
+        assert data["startup_retries"] == 2, data
+        failed_pids = set(map(int, failed.read_text().splitlines()))
+        assert len(failed_pids) == 2 and data["pid"] not in failed_pids
+        assert data["input_fingerprint"] == expected
+        assert not any(row["pid"] in failed_pids for row in InstanceRegistry().list_instances().values())
+        for pid in failed_pids | {data["pid"]}:
+            events = (profile / f"{pid}.jsonl").read_text().splitlines()
+            assert any(json.loads(line)["event"] == "attached" for line in events)
+        live = Client(data["instance_id"])
+        assert live.python(f"print(idc.get_cmt({marker}, 0))") == "kept on retry"
+        assert hashlib.sha256(target.read_bytes()).digest() == before
+        assert live.call("ida_close", expected_path=str(target), expected_pid=data["pid"],
+                         save=False)["close_scheduled"]
+        assert db._pending[target.resolve()].wait(timeout=20) == 0
+        assert hashlib.sha256(target.read_bytes()).digest() == before

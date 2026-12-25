@@ -1266,7 +1266,7 @@ def test_open_and_reuse(build, tmp_path, monkeypatch):
         def launch(argv, **opts):
             assert Path(argv[0]).name == "ida.exe" and argv[1] == str(target)
             assert Path(opts["env"]["IDADIR"]) == Path(argv[0]).parent
-            worker, path = stack.enter_context(database(target))
+            worker, path = stack.enter_context(database(target, managed=False))
             info = InstanceRegistry().get_instance(worker.instance)
             assert worker.python("print(idaapi.get_kernel_version())") == version
             iid = registry.register(

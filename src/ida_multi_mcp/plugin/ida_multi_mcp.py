@@ -20,7 +20,7 @@ _pkg_dir = str(Path(__file__).parent.parent.parent)
 if _pkg_dir not in sys.path:
     sys.path.append(_pkg_dir)
 
-from ida_multi_mcp.plugin.registration import (
+from ida_multi_mcp.plugin.registration import (  # noqa: E402 - requires the IDA package path above
     register_instance,
     unregister_instance,
     update_heartbeat,
@@ -78,6 +78,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         self.instance_id = None
         self.server_port = None
         self.hooks_installed = False
+        self.startup_ticket = None
+        from ida_multi_mcp.gui_startup import OPEN_ENV
+        self.launch_request = os.environ.pop(OPEN_ENV, None)
 
     def init(self):
         """Plugin initialization — install hooks, start if DB already open."""
@@ -110,7 +113,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         self.hooks_installed = True
 
         # If database is already open, start immediately
-        if _is_gui_runtime() and idaapi.get_input_file_path():
+        if _is_gui_runtime() and not self.launch_request and idaapi.get_input_file_path():
             self.start_server()
 
         return idaapi.PLUGIN_KEEP
@@ -206,7 +209,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
 
         except OSError as e:
             if e.errno in (48, 98, 10048):  # Address already in use
-                print(f"[ida-auto-mcp] Error: Port binding failed")
+                print("[ida-auto-mcp] Error: Port binding failed")
             else:
                 print(f"[ida-auto-mcp] Failed to start server: {e}")
                 import traceback
@@ -224,6 +227,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
 
     def stop_server(self):
         """Stop the MCP server and unregister from the central registry."""
+        self.startup_ticket = self.launch_request = None
         if not self.mcp_server:
             return
 
@@ -303,7 +307,12 @@ class UiHooks(idaapi.UI_Hooks):
     def database_inited(self, is_new_database, idc_script):
         """Called when a new database is initialized — start server."""
         print("[ida-auto-mcp] Database initialized")
+        request, self.plugin.launch_request = self.plugin.launch_request, None
         if _is_gui_runtime():
+            if request and not is_new_database and not idc_script:
+                from ida_multi_mcp.gui_startup import defer_empty_open
+                if defer_empty_open(request, self.plugin):
+                    return 0
             self.plugin.start_server()
         return 0
 
