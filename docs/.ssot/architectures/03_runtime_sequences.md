@@ -19,7 +19,7 @@ Last updated: 2026-12-25
 ## C. Tool Call Sequence
 1. The client issues a `tools/call(name, args)` request.
 2. The central server dispatches based on whether the call is management/local or IDA/proxy.
-3. For a routed call the [router](../../../src/ida_auto_mcp/router.py) checks the selected registration and loaded identity under [Routing v2.2](../contracts/routing_contract.md#loaded-input-identity).
+3. For a routed call the [router](../../../src/ida_auto_mcp/router.py) checks the selected registration and loaded identity under [Routing v2.3](../contracts/routing_contract.md#loaded-input-identity).
 4. Forward to IDA via JSON-RPC POST `/mcp`.
 5. Normalize the result to `content + structuredContent`.
 6. If output is large, cache it and return a preview.

@@ -11,7 +11,7 @@ Replace the retired command `ida-multi-mcp` with `ida-auto-mcp` in clients, scri
 ## Prerequisites
 
 - Python 3.11 or newer with pip. Check [package metadata](../pyproject.toml) for dependencies.
-- For GUI work, IDA Pro with IDAPython. The Windows [regression matrix](remaining-recovery-work.md#full-gui-and-headless-regression) covers IDA 9.0 through 9.5. Other releases use a generic adapter with capability checks. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#worker-sdk-selection).
+- For GUI work, IDA Pro with IDAPython. The Windows [regression matrix](remaining-recovery-work.md#full-gui-and-headless-regression) covers IDA 9.0 through 9.5. Other releases use a generic adapter with capability checks. See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#worker-sdk-selection).
 - For pseudocode and local-variable tools, a working Hex-Rays decompiler for the target processor.
 - For managed headless sessions, [IDA Library and its Python bindings](#headless-setup).
 

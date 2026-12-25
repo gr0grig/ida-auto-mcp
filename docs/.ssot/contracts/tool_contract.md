@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-25
-Version: v1.5
+Version: v1.6
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -22,7 +22,12 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Conditional file inputs
 [Server-side input resolution](../../../src/ida_auto_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
 
+## Per-call execution budgets
+- For tools exposing `timeout_sec`, the [synchronization layer](../../../src/ida_auto_mcp/ida_mcp/sync.py) uses the bound argument, including its declared default, for each request. Long-running worker operations accept whole seconds from 1 through 900. Management tools can have separate limits. The client must allow transport and queuing overhead.
+- Worker timeouts can interrupt Python or request native cancellation. They do not prove that earlier writes were undone. Check current state before retrying.
+
 ## Output Rules
+- When a write response from `set_type`, `rename`, `review_batch` or `apply_annotations` exceeds the character budget, the [server](../../../src/ida_auto_mcp/server.py) returns a JSON summary with `truncated` and `cache_id`. On array responses these are on the first row. Both text and structured output describe that summary. Fetch full details from cache offset zero. Very small limits may only fit totals or require a larger minimum envelope.
 - Large outputs may be served as preview + cache pagination.
 - The text serialization preserves Unicode characters directly. Cache offsets measure characters in that serialization.
 - Cache retrieval is performed via `get_cached_output` using offset/size.

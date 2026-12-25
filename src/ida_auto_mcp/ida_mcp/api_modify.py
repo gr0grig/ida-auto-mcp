@@ -395,6 +395,119 @@ def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None, 
             ida_hexrays.mark_cfunc_dirty(ea)
 
 
+def _saved_name_index(ea, settings):
+    result = {}
+    for item in settings.lvvec:
+        ll = item.ll
+        if not (ll.is_stk_var() or ll.is_reg1() or ll.is_reg2()):
+            if item.name:
+                raise IDAError("Unsupported scattered name. Use rename with fresh verification.")
+            continue
+        key = local_id(ea, ll)
+        if key in result:
+            raise IDAError(f"Duplicate saved location {key}. Inspect list_locals before transfer.")
+        result[key] = item
+    return result
+
+
+def _saved_locator(ea, key):
+    import re
+    match = re.fullmatch(r"([0-9a-f]{1,16}):([0-9a-f]{1,16}):(?:s([0-9a-f]{1,8})|r(\d{1,5})(?:,(\d{1,5}))?)", key)
+    if not match or int(match[1], 16) != ea:
+        raise IDAError(f"Invalid saved location {key!r}")
+    location = ida_hexrays.vdloc_t()
+    if match[3]:
+        location.set_stkoff(int(match[3], 16))
+    else:
+        regs = [int(x) for x in match.group(4, 5) if x]
+        if max(regs) >= 0xFFFF:
+            raise IDAError("Invalid microregister")
+        if len(regs) == 1:
+            location.set_reg1(regs[0])
+        else:
+            location.set_reg2(*regs)
+    ll = ida_hexrays.lvar_locator_t(location, int(match[2], 16))
+    if local_id(ea, ll) != key:
+        raise IDAError(f"Location did not round-trip: {key}")
+    return ll
+
+
+@tool
+@idasync
+def saved_local_names(
+    addr: Annotated[str, "Exact function entry"],
+    snapshot: Annotated[dict | None, "Complete result from saved_local_names on an identical database copy"] = None,
+    preview: Annotated[bool, "Preview imports by default. Pass false to write and verify saved settings."] = True,
+    overwrite: Annotated[bool, "Allow replacing a different name at the same location"] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+) -> dict:
+    """Export saved register and stack names without decompiling. Use max_output_chars=0 for large exports.
+    Import only across copies with the same input, SDK, address and function bytes. Preserves types and
+    comments. Storage readback does not verify rendered pseudocode. For that use list_locals or rename."""
+    from ..identity import read_input_fingerprint
+    from .ctree_repairs import _digest
+    ea = parse_address(addr)
+    f = ida_funcs.get_func(ea)
+    fingerprint = read_input_fingerprint()
+    if not fingerprint or not f or ea != f.start_ea:
+        raise IDAError("Expected a known input digest and a function entry")
+    identity = dict(input_fingerprint=fingerprint, addr=hex(ea), sdk=compat.SDK.kernel,
+                    function_digest=_digest(ea), frame=[f.frsize, f.frregs, f.argsize])
+    h = ida_hexrays
+    original = h.lvar_uservec_t()
+    h.restore_user_lvar_settings(original, ea)
+    existing = _saved_name_index(ea, original)
+    current = {key: item.name for key, item in existing.items() if item.name}
+    if snapshot is None:
+        return dict(**identity, names=current, count=len(current))
+    if any(snapshot.get(k) != v for k, v in identity.items()):
+        raise IDAError("Source and destination identities, frames or function bytes differ")
+    names = snapshot.get("names")
+    if not isinstance(names, dict) or snapshot.get("count") != len(names) or len(names) > 20000:
+        raise IDAError("Expected a complete snapshot of up to 20000 names")
+    if any(not isinstance(n, str) or not n.isprintable() or not n.strip() or len(n) > 511
+           or has_subscript_in_name(n) for n in names.values()):
+        raise IDAError("Invalid saved local name")
+    merged = {**current, **names}
+    if len(set(merged.values())) != len(merged):
+        raise IDAError("A different saved location already uses a requested name")
+    pending = {key: name for key, name in names.items() if current.get(key) != name}
+    if not overwrite and pending.keys() & current.keys():
+        raise IDAError("Existing saved names differ. Inspect the target before using overwrite=true.")
+    updated = h.lvar_uservec_t()
+    h.restore_user_lvar_settings(updated, ea)
+    index = _saved_name_index(ea, updated)
+    additions = []
+    for key, name in pending.items():
+        if key in index:
+            index[key].name = name
+        else:
+            record = h.lvar_saved_info_t()
+            record.ll = _saved_locator(ea, key)
+            record.name = name
+            additions.append(record)
+    for record in additions:
+        updated.lvvec.push_back(record)
+    if preview:
+        return dict(status="preview", would_apply=len(pending), applied=0)
+    if pending:
+        verified = False
+        try:
+            h.save_user_lvar_settings(ea, updated)
+            h.mark_cfunc_dirty(ea)
+            check = h.lvar_uservec_t()
+            h.restore_user_lvar_settings(check, ea)
+            actual = _saved_name_index(ea, check)
+            if {k: item.name for k, item in actual.items() if item.name} != merged:
+                raise IDAError("Storage verification failed. Restoring previous local settings.")
+            verified = True
+        finally:
+            if not verified:
+                h.save_user_lvar_settings(ea, original)
+                h.mark_cfunc_dirty(ea)
+    return dict(status="verified_storage", applied=len(pending), count=len(names), pseudocode_verified=False)
+
+
 def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     """Bind all names before the first change. Commit and verify one vector per function."""
     h = ida_hexrays

@@ -17,7 +17,7 @@ Provided by the IDA side (zeromcp):
 - `initialize`, `ping`, `tools/*`, `resources/*`, `prompts/*`, `notifications/cancelled`
 
 ## Routing
-See [Routing v2.2](../contracts/routing_contract.md) and the [router](../../../src/ida_auto_mcp/router.py) for loaded input checks and cancellation.
+See [Routing v2.3](../contracts/routing_contract.md) and the [router](../../../src/ida_auto_mcp/router.py) for loaded input checks and cancellation.
 - Immediate error if `instance_id` is missing
 - Strip `arguments.instance_id` before forwarding
 - Respect the IDA response envelope as-is; apply structured normalization only when necessary

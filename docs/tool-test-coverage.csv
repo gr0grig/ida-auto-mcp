@@ -99,6 +99,7 @@ resolve_virtual_call,success,success,tests/test_new_tools_headless.py::test_virt
 review_batch,success,success,tests/test_recovery_extended_gui.py::test_raw_pointer,tests/test_recovery_extended_gui.py::test_raw_pointer
 review_drafts,success,success,tests/test_coverage_gui.py::test_lexer_and_drafts,tests/test_coverage_gui.py::test_lexer_and_drafts
 review_finding,success,success,tests/test_decomp_scan_gui.py::test_unowned_code_pages_and_review,tests/test_decomp_scan_gui.py::test_unowned_code_pages_and_review
+saved_local_names,success,success,tests/test_099_workflows.py::test_18_saved_local_names_between_copies,tests/test_099_workflows.py::test_18_saved_local_names_between_copies
 search_structs,success,success,tests/test_cpp_artifacts_gui.py::test_cpp_artifacts[android-arm64-elf-stripped],tests/test_cpp_artifacts_gui.py::test_cpp_artifacts[android-arm64-elf-stripped]
 segments,success,success,tests/test_coverage_gui.py::test_boundaries_and_alignment,tests/test_coverage_gui.py::test_boundaries_and_alignment
 select_functions,success,success,tests/test_original_cases.py::test_select_string_and_depth,tests/test_original_cases.py::test_select_string_and_depth

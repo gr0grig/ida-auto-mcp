@@ -40,13 +40,15 @@ These checks handle a transient startup failure. They cannot repair a damaged da
 
 If `gui_open` reports `registration_missing_identity`, check the returned PID and path. Try `instance_register` on that same listener. A missing registration digest can be refreshed when the loaded database reports a valid identity. A conflicting identity requires selecting the correct database. For an older plugin, [update the worker](installation.md#upgrade-and-reconnect).
 
-The [router](../src/ida_auto_mcp/router.py) checks the original input recorded in the IDB. A filename or a digest computed from today's disk file cannot supply missing IDB metadata. See [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity).
+If a second client returns `instance_busy`, check the reported operation ID and elapsed time with `operation_status`. Wait for the active job before retrying. For `lock_timeout`, check the lock path, retry reads after a short delay and verify writes before resubmitting. For a failed `idb_verify`, inspect `reason`, `exit_code`, `log_tail` and `console_tail`. See [incident regressions](recovery-099.md).
+
+The [router](../src/ida_auto_mcp/router.py) checks the original input recorded in the IDB. A filename or a digest computed from today's disk file cannot supply missing IDB metadata. See [Routing v2.3](.ssot/contracts/routing_contract.md#loaded-input-identity).
 
 ## An operation appears stuck
 
 1. Call `operation_status(instance_id="ID")`. Check the operation ID, elapsed time, latest progress and `main_thread`. A native call can delay the main-thread response while still making progress.
 2. In a GUI, use `instance_dialogs` to check for a modal window. Only a listed dismissible warning can be acknowledged by token. Leave questions and save prompts to the user.
-3. To stop a particular request, use `cancel_operation` with its operation ID. Wait for the result and check for partial writes before retrying. [Routing v2.2](.ssot/contracts/routing_contract.md#request-cancellation) explains cooperative cancellation.
+3. To stop a particular request, use `cancel_operation` with its operation ID. Wait for the result and check for partial writes before retrying. [Routing v2.3](.ssot/contracts/routing_contract.md#request-cancellation) explains cooperative cancellation.
 4. Follow the [recovery guide](../src/ida_auto_mcp/recovery-guide.md#select-the-database) for a sustained hang. Recheck responsiveness for more than five consecutive minutes from the first failure. Ongoing progress means the operation is healthy. For a confirmed hang, restart only the affected process, in the original mode, with the exact database copy. Verify the replacement ID. Discarding unsaved edits requires explicit approval.
 
 ## Windows client configuration

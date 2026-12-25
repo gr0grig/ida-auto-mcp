@@ -400,3 +400,86 @@ def store_plan(cf, func, sites):
             already_visible=bool(existing) and text in str(cf),
         )
     return rows
+
+
+def bounded_default(ea, text):
+    """Match the warning register, unsigned bound and default edge to the same switch."""
+    match = re.search(r"default case was optimized away because (\w+)\.\d+<(\d+)u", text, re.I)
+    if not match or ida_ida.inf_get_procname() != "metapc":
+        return False
+    info = ida_nalt.get_switch_info(ea)
+    if (not info or info.lowcase != 0 or info.ncases != int(match[2])
+            or not 0 < ea - info.startea <= 96):
+        return False
+    cmp = info.startea
+    branch = ida_bytes.next_head(cmp, ea)
+    return (idc.print_insn_mnem(cmp) == "cmp"
+            and idc.get_operand_type(cmp, 0) == ida_ua.o_reg
+            and ida_idp.str2reg(idc.print_operand(cmp, 0)) == ida_idp.str2reg(match[1])
+            and ida_idp.str2reg(match[1]) >= 0
+            and idc.get_operand_type(cmp, 1) == ida_ua.o_imm
+            and idc.get_operand_value(cmp, 1) + 1 == info.ncases
+            and branch < ea and idc.print_insn_mnem(branch) in ("ja", "jnbe")
+            and idc.get_operand_value(branch, 0) == info.defjump)
+
+
+def unwritten_extra_registers(ea, declared, args):
+    """A missing Win64 argument setup is a clue only. Live-ins can be legitimate."""
+    if not (declared < min(4, len(args)) and ida_ida.inf_is_64bit()
+            and ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_get_filetype() == ida_ida.f_PE):
+        return []
+    func = ida_funcs.get_func(ea)
+    if not func:
+        return []
+    for block in ida_gdl.FlowChart(func):
+        if not block.start_ea <= ea < block.end_ea:
+            continue
+        written = set()
+        for addr in idautils.Heads(block.start_ea, ea):
+            ins = ida_ua.insn_t()
+            if not ida_ua.decode_insn(ins, addr) or ida_idp.is_call_insn(ins):
+                return []
+            access = _accesses(ins)
+            if access is None:
+                return []
+            written.update(access[1])
+        result = []
+        for i in range(declared, min(len(args), 4)):
+            typ = args[i].type
+            if typ.is_ptr() or typ.is_integral() or typ.is_enum():
+                reg = ("rcx", "rdx", "r8", "r9")[i]
+                if ida_idp.str2reg(reg) not in written:
+                    result.append(reg)
+        return result
+    return []
+
+
+def block_copy_offsets(site, reg):
+    """Prove a 128-byte cursor advance with contiguous paired vector transfers."""
+    if ida_ida.inf_get_procname() != "metapc" or idc.print_insn_mnem(site) != "lea":
+        return None
+    if idc.print_operand(site, 0) != reg or idc.print_operand(site, 1) != f"[{reg}+80h]":
+        return None
+    offsets, loads, stores = set(), 0, 0
+    ea = site
+    for _ in range(20):
+        ea = ida_bytes.next_head(ea, site + 192)
+        if ea >= site + 192:
+            break
+        op = idc.print_insn_mnem(ea)
+        if op == "lea" and idc.print_operand(ea, 0) != reg:
+            continue
+        if op not in ("movups", "movdqu", "movaps", "movdqa"):
+            break
+        mem = 1 if idc.get_operand_type(ea, 0) == ida_ua.o_reg else 0
+        operand = idc.print_operand(ea, mem)
+        if "[" not in operand:
+            break
+        loads += mem
+        stores += 1 - mem
+        match = re.search(r"\[" + re.escape(reg) + r"-([1-8]0)h\]$", operand)
+        if match:
+            offsets.add(-int(match[1], 16))
+    if loads >= 7 and stores >= 7 and offsets.issuperset(range(-112, 0, 16)):
+        return sorted(offsets)
+    return None

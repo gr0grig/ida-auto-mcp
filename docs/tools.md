@@ -10,7 +10,7 @@ Use [plugin_update](updates.md#from-mcp) to check GitHub, install a published re
 
 ## IDA 9.0 through 9.5
 
-Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_auto_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
+Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_auto_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
 
 The plugin detects SDK capabilities at runtime. It removes Hex-Rays 9.5 inline argument hints from MCP pseudocode while preserving literal text and user comments. IDA's display preferences stay local to the GUI. When transferring an exported function prototype, the parser preserves parameter names by checking the rendered declaration.
 
@@ -63,6 +63,8 @@ The [extended recovery guide](recovery-workflows.md#extended-recovery) covers se
 
 ### Scan coverage
 
+For scanner changes and large batches, see [0.99 recovery regressions](recovery-099.md). Check `legacy_reopened` separately from `unreviewed_by_rule` in function scans.
+
 By default, `recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Use `whole=true` for bounded aggregation across pages, with `resume` for incomplete summaries. With the default selection and no address filter this runs seven passes. Set `extended=false` for just functions, global names and unowned code. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 900 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
 
 | Selection | Coverage |
@@ -113,7 +115,9 @@ Rebuilds the running server’s tool list from the installed UTF-8 catalogue and
 Find a previous large response by tool name, age and size. Use its `cache_id` with `get_cached_output` in the same server process. The [output cache](../src/ida_auto_mcp/cache.py) holds up to 200 entries. The default lifetime is 30 minutes. Set `IDA_MCP_CACHE_TTL` in seconds before starting the server to change it.
 
 ### get_cached_output(cache_id, offset, size)
-For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.5](.ssot/contracts/tool_contract.md#output-rules)
+For large write batches, `set_type`, `rename`, `apply_annotations` and `review_batch` return [compact outcomes](.ssot/contracts/tool_contract.md#output-rules) with a cache ID. Read the cached JSON from offset zero. For `set_type`, look on the first result row.
+
+For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.6](.ssot/contracts/tool_contract.md#output-rules)
 
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`. Pass addresses or function names. Per-function exports keep the full name in the header and shorten long filenames while retaining an address or selector digest.
@@ -132,7 +136,7 @@ Call `idb_save(instance_id="ID")` to save the selected database without a dialog
 
 Use `list_instances()` to select the GUI process and `server_health(instance_id="ID")` to read its absolute `idb_path`. Pass that path unchanged as `expected_path`. The [router](../src/ida_auto_mcp/router.py) requires an explicit ID even when only one GUI instance is registered. The [plugin](../src/ida_auto_mcp/ida_mcp/api_core.py) saves in place and queues a normal exit without a confirmation dialog. A path mismatch, active debugger, temporary database flag or failed save leaves IDA open.
 
-Keep the default `save=true` for normal use. To intentionally abandon unsaved changes in a damaged session, supply `save=false`, the exact `expected_pid` from `list_instances` and the absolute `expected_path` of an existing packed database. Only do this with explicit approval to lose all unsaved work. See [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity).
+Keep the default `save=true` for normal use. To intentionally abandon unsaved changes in a damaged session, supply `save=false`, the exact `expected_pid` from `list_instances` and the absolute `expected_path` of an existing packed database. Only do this with explicit approval to lose all unsaved work. See [Routing v2.3](.ssot/contracts/routing_contract.md#loaded-input-identity).
 
 The [HTTP handler](../src/ida_auto_mcp/ida_mcp/http.py) releases the queued exit after sending the reply. A result with `ok=true` and `close_scheduled=true` confirms scheduling. A result with `mode="discard"` skips the save. Wait for the returned `pid` to exit before reopening the database. A database switch or failed response write cancels the queued exit. The tool never forcibly terminates the GUI.
 
@@ -258,7 +262,7 @@ For trusted local scripts, set `IDA_AUTO_MCP_SCRIPT_DIR` to an absolute director
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
 
-For a long script, supply a context and `checkpoint` and omit `data`. Repeat the same script until `complete=true`. Simple `for` and `while` loops pause at iteration boundaries by time or batch size. A single native call can still exceed the budget. Avoid holding ctree objects across edits. Check side effects before starting over after a script exception. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#python-execution-contexts).
+For a long script, supply a context and `checkpoint` and omit `data`. Repeat the same script until `complete=true`. Simple `for` and `while` loops pause at iteration boundaries by time or batch size. A single native call can still exceed the budget. Avoid holding ctree objects across edits. Check side effects before starting over after a script exception. See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#python-execution-contexts).
 
 For resumable evaluation over items, pass a list as `data`, a persistent context and a `checkpoint` identifier. Use `mcp_item` and zero-based `mcp_index` in the code. Each successful item advances `next_index`. Repeat the same code and data with the same checkpoint until `complete` is true. Choose a `batch_size` from 1 to 1,000. Do not combine with `save_as`. A context can hold 32 checkpoints. Inspect the cursor after interruption and verify partial side effects before retrying an item. Reset discards all checkpoints.
 
@@ -270,7 +274,7 @@ Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a
 
 `create` returns a new opaque ID, optionally labelled with `name`. `list` returns metadata; `inspect` returns variable names and types without calling their representations. `reset` clears one namespace and its counters; `delete` releases it. The ID is required for inspect/reset/delete. Up to 32 contexts may exist per open database.
 
-Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.5](.ssot/contracts/tool_contract.md#python-execution-contexts).
+Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.6](.ssot/contracts/tool_contract.md#python-execution-contexts).
 
 Implementation: `src/ida_auto_mcp/ida_mcp/api_python.py`; tests: `tests/test_python_contexts.py` and `tests/test_py_eval_semantics.py`. English tool descriptions are also served through MCP `tools/list` from `src/ida_auto_mcp/ida_tool_schemas.json`.
 
@@ -278,7 +282,7 @@ Implementation: `src/ida_auto_mcp/ida_mcp/api_python.py`; tests: `tests/test_pyt
 
 Router transport errors include a `phase`. A `connect` failure happens before the request is sent. A `send` or `response` failure includes the downstream `request_id`. Check the database or snapshot before retrying an edit or save because the worker may already have completed it.
 
-Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. For headless Python, the [watchdog](../src/ida_auto_mcp/ida_mcp/sync.py) allows 100 ms for cooperative checkpoints before attempting a native interrupt. If `operation_status` still reports `native_cancel_pending`, wait for it to clear before sending a new edit. See [Routing Contract v2.2](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_auto_mcp/router.py`, and `tests/test_routed_cancellation.py`.
+Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. For headless Python, the [watchdog](../src/ida_auto_mcp/ida_mcp/sync.py) allows 100 ms for cooperative checkpoints before attempting a native interrupt. If `operation_status` still reports `native_cancel_pending`, wait for it to clear before sending a new edit. See [Routing Contract v2.3](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_auto_mcp/router.py`, and `tests/test_routed_cancellation.py`.
 
 
 ## Compact results

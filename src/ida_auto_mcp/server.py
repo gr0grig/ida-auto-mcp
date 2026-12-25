@@ -66,7 +66,7 @@ def _script_arguments(arguments, header=False, *, c_source=False):
     return args
 
 
-_INPUT_FIELDS = {"rename": "batch", "apply_annotations": "items", "set_type": "edits",
+_INPUT_FIELDS = {"saved_local_names": "snapshot", "rename": "batch", "apply_annotations": "items", "set_type": "edits",
                  "review_batch": "items", "declare_type": "decls", "apply_header": "header"}
 
 

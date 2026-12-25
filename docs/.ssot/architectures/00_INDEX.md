@@ -3,7 +3,7 @@
 Last updated: 2026-12-25
 Status: Active
 
-Start with the [architecture overview](../../architecture.md). For precedence, see [project references](../../README.md#project-references) and the [product requirements](../PRD.md). The current contracts are [Registry v1.8](../contracts/registry_contract.md), [Routing v2.2](../contracts/routing_contract.md) and [Tool Federation v1.5](../contracts/tool_contract.md).
+Start with the [architecture overview](../../architecture.md). For precedence, see [project references](../../README.md#project-references) and the [product requirements](../PRD.md). The current contracts are [Registry v1.8](../contracts/registry_contract.md), [Routing v2.3](../contracts/routing_contract.md) and [Tool Federation v1.6](../contracts/tool_contract.md).
 
 ## Architecture Set
 1. [System context](01_system_context.md)

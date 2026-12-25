@@ -1,7 +1,7 @@
 # Routing Contract
 
 Last updated: 2026-12-25
-Version: v2.2
+Version: v2.3
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
@@ -22,6 +22,10 @@ This contract defines the required inputs and error shape for IDA tool routing r
 - Successful identity reads may be cached for five seconds, bound to the endpoint and registration identity. Changes within that interval and changes after verification but before execution remain outside this guard's guarantee.
 - Identity describes the input recorded by IDA, not subsequent IDB edits or replacement of the original file on disk. Do not hash the current disk file as a substitute for the loaded input.
 - Similarity indexes require an IDB-provided input digest; path plus function count is not an acceptable fallback key.
+
+## Busy sessions and reopening
+- If an ordinary identity read times out, the [router](../../../src/ida_auto_mcp/router.py) may use matching control metadata to diagnose an active operation. It reports `instance_busy`, `operation_id`, `elapsed_sec` and `transient=true`. No ordinary request is forwarded on the strength of the control response. A timed-out file lock returns `lock_timeout` and a retry hint.
+- [GUI reopen](../../../src/ida_auto_mcp/tools/database.py) requires a GUI instance ID and the exact registered packed path. It checks the kernel version before a normal save and close, waits for the selected PID, then verifies the reopened input. It never escalates to process termination.
 
 ## Traceability
 - Implementation: `src/ida_auto_mcp/router.py`

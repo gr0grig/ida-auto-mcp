@@ -6,7 +6,7 @@ Last updated: 2026-12-25
 
 ## Runtime Versions
 - [Python 3.11 or newer](../../../pyproject.toml)
-- The [Windows test matrix](../../remaining-recovery-work.md#full-gui-and-headless-regression) covers IDA 9.0 through 9.5. Other releases select the generic [SDK adapter](../../../src/ida_auto_mcp/ida_sdk.py). See [Tool Federation v1.5](../contracts/tool_contract.md#worker-sdk-selection).
+- The [Windows test matrix](../../remaining-recovery-work.md#full-gui-and-headless-regression) covers IDA 9.0 through 9.5. Other releases select the generic [SDK adapter](../../../src/ida_auto_mcp/ida_sdk.py). See [Tool Federation v1.6](../contracts/tool_contract.md#worker-sdk-selection).
 
 ## OS Compatibility
 - Path-handling branches implemented for macOS / Windows / Linux

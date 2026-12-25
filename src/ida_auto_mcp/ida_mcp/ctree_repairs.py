@@ -412,12 +412,19 @@ def _branch_uses(cf, idx, site):
                 return 0
             owner = self.parent_expr()
             if owner is not None and owner.op == h.cot_idx and owner.y.op == h.cot_num:
-                off = owner.y.numval() * owner.type.get_size()
+                stride = owner.type.get_size()
+                width = e.type.get_size()
+                if width not in (2, 4, 8) or not 0 < stride < ida_idaapi.BADADDR:
+                    invalid.append(True)
+                    return 0
+                off = owner.y.numval() * stride
                 parents = list(self.parents)
                 if len(parents) >= 2 and parents[-2] and parents[-2].op == h.cot_memref:
                     owner = parents[-2].cexpr
                     off += owner.m
-                uses.append((owner, off))
+                # Ctree indices can be unsigned even for backwards accesses.
+                sign = 1 << (width * 8 - 1)
+                uses.append((owner, (off + sign) % (2 * sign) - sign))
             elif owner is not None and owner.op == h.cot_memptr:
                 uses.append((owner, owner.m))
             elif owner is not None and owner.op == h.cot_ptr:
@@ -451,11 +458,14 @@ def repeated_pointers(cf):
         for site in sorted(set(sites))[1:]:
             found = _branch_uses(cf, idx, site)
             if found:
+                from .recovery_evidence import block_copy_offsets
+                reg = h.get_mreg_name(var.get_reg1(), var.width)
+                copy_offsets = block_copy_offsets(site, reg)
                 yield dict(
                     local=local_id(cf.entry_ea, var),
                     site=hex(site),
-                    register=h.get_mreg_name(var.get_reg1(), var.width),
-                    offsets=sorted({n for _, n in found[2]}),
+                    register=reg, block_copy=bool(copy_offsets),
+                    offsets=copy_offsets or sorted({n for _, n in found[2]}),
                 )
 
 

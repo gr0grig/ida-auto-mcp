@@ -330,9 +330,20 @@ def test_07_compact_function_edits(server):
 
 
 def test_22_lock_timeout_is_actionable(server):
-    from ida_auto_mcp.filelock import FileLockTimeout
-    iid = server.registry.register(pid=1, port=9999, idb_path="/t.i64", binary_name="t.exe", host="127.0.0.1")
-    with patch.object(server.router, "route_request", side_effect=FileLockTimeout("registry.lock")):
-        result = _call(server, "tools/call", {"name":"decompile", "arguments":{"instance_id":iid}})["result"]
-    assert result["isError"] and result["structuredContent"]["transient"]
-    assert json.loads(result["content"][0]["text"])["reason"] == "lock_timeout"
+    from ida_auto_mcp.filelock import FileLock
+    from ida_auto_mcp.registry import InstanceRegistry
+
+    reg = server.registry
+    iid = reg.register(pid=1, port=9999, idb_path="/t.i64", binary_name="t.exe", host="127.0.0.1")
+    params = {"name": "decompile", "arguments": {"instance_id": iid, "addr": "0x1000"}}
+    # A second registry owner invalidates the first process's read cache.
+    InstanceRegistry(reg.registry_path).register(
+        pid=2, port=9998, idb_path="/u.i64", binary_name="u.exe", host="127.0.0.1")
+    with patch.object(server.router, "route_request", return_value={"structuredContent": {"code": "ok"}}) as route:
+        with FileLock(reg.lock_path), patch("ida_auto_mcp.registry.FileLock", lambda p: FileLock(p, timeout=.05)):
+            result = _call(server, "tools/call", params)["result"]
+        route.assert_not_called()
+        assert result["isError"] and result["structuredContent"]["transient"]
+        assert reg.lock_path in result["structuredContent"]["error"]
+        assert json.loads(result["content"][0]["text"])["reason"] == "lock_timeout"
+        assert _call(server, "tools/call", params)["result"]["structuredContent"]["code"] == "ok"

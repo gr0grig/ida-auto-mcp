@@ -31,4 +31,4 @@ See the [registry](../../../src/ida_auto_mcp/registry.py), [ID generation](../..
 ## Routing Safeguards
 - Unknown instance: surface `available_instances`
 - Expired instance: suggest replacement candidates
-- The [router](../../../src/ida_auto_mcp/router.py) rejects a loaded input mismatch. See [Routing v2.2](../contracts/routing_contract.md#loaded-input-identity).
+- The [router](../../../src/ida_auto_mcp/router.py) rejects a loaded input mismatch. See [Routing v2.3](../contracts/routing_contract.md#loaded-input-identity).

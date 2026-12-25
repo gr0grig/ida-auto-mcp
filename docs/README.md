@@ -28,6 +28,7 @@ See [saving, backups and reconnection](recovery-workflows.md#session-checklist) 
 ## Check test coverage
 
 - [Windows GUI and headless results on IDA 9.0 through 9.5](remaining-recovery-work.md#full-gui-and-headless-regression) and [per-tool test cases](tool-test-coverage.csv)
+- [0.99 recovery changes, per-call timeouts and incident tests](recovery-099.md)
 - [Packed database startup on 9.4 and 9.5](remaining-recovery-work.md#packed-database-startup-on-94-and-95)
 - [Original recovery scenarios](original-scenarios.md), [follow-up audit](remaining-recovery-work.md) and [compiler and target matrix](compiler-test-matrix.md)
 

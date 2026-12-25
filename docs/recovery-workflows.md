@@ -46,6 +46,7 @@ To enable file inputs, set `IDA_AUTO_MCP_SCRIPT_DIR` on the central server. Plac
 
 | Tools | File contents |
 | --- | --- |
+| `saved_local_names` | A JSON snapshot exported from an identical copy |
 | `rename`, `apply_annotations`, `set_type`, `review_batch` | A JSON file containing the value of `batch`, `items`, `edits` or `items`, respectively |
 | `declare_type`, `apply_header` | Use `.h` for either tool. `apply_header` also accepts `.c` files containing preprocessed C definitions |
 | `py_eval` | Separate `script_file` (.py) and `data_file` (.json) parameters. Code can use a direct Hex-Rays ctree visitor subclass. Python output is captured per request. |

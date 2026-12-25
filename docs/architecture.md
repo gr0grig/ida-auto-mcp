@@ -32,15 +32,15 @@ Startup [health checks](../src/ida_auto_mcp/health.py) expire dead processes and
 
 ## Identity and execution
 
-The [identity reader](../src/ida_auto_mcp/identity.py) uses the original input digest recorded in the database. Two copies of the same IDB can share that digest while containing different edits. Check the database path as well as the input identity. [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity) defines verification, caching and the limited recovery exceptions.
+The [identity reader](../src/ida_auto_mcp/identity.py) uses the original input digest recorded in the database. Two copies of the same IDB can share that digest while containing different edits. Check the database path as well as the input identity. [Routing v2.3](.ssot/contracts/routing_contract.md#loaded-input-identity) defines verification, caching and the limited recovery exceptions.
 
 The server can dispatch independent requests concurrently. [Worker synchronization](../src/ida_auto_mcp/ida_mcp/sync.py) schedules IDA operations on the main thread. A long SDK call can delay other requests to that worker. Use one agent per database and separate workers for independent test copies.
 
-The server tracks each forwarded request so cancellation reaches the correct operation. Native cancellation is cooperative. Check for completed writes before retrying. See [Routing v2.2](.ssot/contracts/routing_contract.md#request-cancellation) and [operation diagnostics](troubleshooting.md#an-operation-appears-stuck).
+The server tracks each forwarded request so cancellation reaches the correct operation. Native cancellation is cooperative. Check for completed writes before retrying. See [Routing v2.3](.ssot/contracts/routing_contract.md#request-cancellation) and [operation diagnostics](troubleshooting.md#an-operation-appears-stuck).
 
 ## Discovery and state
 
-- The [installed catalogue](../src/ida_auto_mcp/ida_tool_schemas.json) supplies bundled worker schemas even with no open database. Connected workers can add extensions. Each worker selects its own [SDK adapter](../src/ida_auto_mcp/ida_sdk.py). See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#worker-sdk-selection).
+- The [installed catalogue](../src/ida_auto_mcp/ida_tool_schemas.json) supplies bundled worker schemas even with no open database. Connected workers can add extensions. Each worker selects its own [SDK adapter](../src/ida_auto_mcp/ida_sdk.py). See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#worker-sdk-selection).
 - The server reads the [recovery guide](../src/ida_auto_mcp/recovery-guide.md) at startup. Clients can request [the same text in pages](tools.md#get_instructionsoffset0-size3500).
-- The [output cache](../src/ida_auto_mcp/cache.py) belongs to the central process. [Python contexts](../src/ida_auto_mcp/ida_mcp/api_python.py) belong to an open database in its worker. Reconnecting a client can preserve those contexts. Closing the database invalidates them. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#python-execution-contexts).
+- The [output cache](../src/ida_auto_mcp/cache.py) belongs to the central process. [Python contexts](../src/ida_auto_mcp/ida_mcp/api_python.py) belong to an open database in its worker. Reconnecting a client can preserve those contexts. Closing the database invalidates them. See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#python-execution-contexts).
 - Changes persist through [database saves](tools.md#idb_saveinstance_id-path). For a separate backup or verification of saved annotations, follow the [session checklist](recovery-workflows.md#session-checklist).

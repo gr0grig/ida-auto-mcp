@@ -579,7 +579,7 @@ def py_eval(
             "KeyError": KeyError, "IndexError": IndexError, "AttributeError": AttributeError,
             "RuntimeError": RuntimeError, "StopIteration": StopIteration,
             "NotImplementedError": NotImplementedError, "ZeroDivisionError": ZeroDivisionError,
-            # Restricted import - only IDA modules allowed
+            # IDA modules and restricted in-memory helpers
             "__import__": _lazy_ida_import,
         }
 

@@ -139,6 +139,7 @@ class ReviewFilter:
         self.cache = {}
         self.omitted = 0
         self.legacy_reopened = 0
+        self.unreviewed_by_rule = {}
         self._by_scope = None
 
     def _prior_key(self, row):
@@ -155,13 +156,14 @@ class ReviewFilter:
         return matches[0] if len(matches) == 1 else None
 
     def visible(self, row):
-        if not self.records:
-            return True
-        key = _key(row)
+        key = _key(row) if self.records else None
         expanded = key not in self.records
-        if expanded:
+        if expanded and self.records:
             key = self._prior_key(row)
         if key is None:
+            if row["status"] != "remnant" and row["rule"] in {"warning", "call_signature", "type_conflict"}:
+                rule = row["rule"]
+                self.unreviewed_by_rule[rule] = self.unreviewed_by_rule.get(rule, 0) + 1
             return True
         record = self.records[key]
         previous = record.get("components")
@@ -228,6 +230,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
     grouped, prepared, cache = {}, [], {}
+    missing = set()
     for i, item in enumerate(items):
         rule = item.get("rule")
         note = item.get("note")
@@ -239,9 +242,12 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if rule in RULES and (function or rule != "global_name"):
             func = ida_funcs.get_func(parse_address(function) if function else ea)
             if not func:
-                raise IDAError(f"No containing function for item {i}")
-            entry = func.start_ea
-            grouped.setdefault(entry, set()).add(rule)
+                if not partial:
+                    raise IDAError(f"No containing function for item {i} at {ea:#x}. Nothing saved.")
+                missing.add(i)
+            else:
+                entry = func.start_ea
+                grouped.setdefault(entry, set()).add(rule)
         elif function or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code", "raw_code_pointer"}:
             raise IDAError(f"Unknown or incompatible rule for item {i}")
         related = sorted({parse_address(a) for a in item.get("related_addrs") or ()})
@@ -269,7 +275,9 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
 
     result, seen = [], set()
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
-        if entry is not None:
+        if i in missing:
+            rows = []
+        elif entry is not None:
             rows = scanned[entry]
         elif rule == "unowned_code":
             span = next(_code_spans(ea), None)
