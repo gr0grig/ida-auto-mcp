@@ -771,3 +771,65 @@ ctor endp
             assert "keys.len" in code and "copyObj(&" in code and "Text " in code, code
         else:
             assert " = ctx;" in code and "tell()" in code and "SPLIT" in code, code
+
+
+@pytest.mark.parametrize("first,second", [("Buffer", "Encoder"), ("RuntimeEntry", "UnwindInfo")])
+def test_merged_rdx(build, tmp_path, first, second):
+    dll = assemble(
+        tmp_path,
+        """.code
+consume proc
+  mov eax,dword ptr [rdx]
+  ret
+consume endp
+dual proc
+  sub rsp,28h
+  mov rdx,qword ptr [rcx]
+  mov eax,[rdx]
+  add [rdx+4],eax
+  cmp byte ptr [rcx+10h],0
+  jz done
+  mov rdx,[rcx+8]
+  mov eax,[rdx+8]
+  add [rdx+12],eax
+done:
+  call consume
+  add rsp,28h
+  ret
+dual endp
+""",
+        "consume dual",
+    )
+    with database(dll, create=True) as (c, path):
+        a = c.exports = exports(c)
+        c.declare(f"struct {first} {{ int a; int b; }};", f"struct {second} {{ __int64 c; int d; int e; }};")
+        c.types(
+            consume="void __fastcall consume(void *owner,void *arg)",
+            dual=f"void __fastcall dual({first} **objects)",
+        )
+        ea = a["dual"]
+
+        def bindings(c):
+            return [x for x in c.call("list_locals", addr=ea)["locals"] if x.get("register") == "rdx"]
+
+        (old,) = bindings(c)
+        (issue,) = [
+            x
+            for x in c.scan(addrs=ea, kinds="type_conflict")["findings"]
+            if "split_register_local" in x["evidence"]
+        ]
+        assert issue["subject"] == old["local_id"] and "[8, 12]" in issue["evidence"]
+        kw = dict(addr=ea, at=issue["ea"], local=old["local_id"], name="second", new_type=second + " *")
+        assert c.call("split_register_local", **kw)["ok"]
+        assert bindings(c) == [old]
+        r = c.call("split_register_local", preview=False, **kw)
+        assert r["ok"] and r["applied"], r
+        assert c.call("idb_save")["ok"]
+    with database(path) as (c, _):
+        assert {x["type"] for x in bindings(c)} == {first + " *", second + " *"}
+        code = c.call("decompile", addr=ea)["code"]
+        assert "second->e += second->d" in code and f"({first} *)second" in code, code
+        assert not any(
+            "split_register_local" in x["evidence"]
+            for x in c.scan(addrs=ea, kinds="type_conflict")["findings"]
+        )

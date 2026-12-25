@@ -6063,7 +6063,7 @@
   },
   {
     "name": "split_register_local",
-    "description": "Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register.",
+    "description": "Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register. For an automatically merged pointer reported by type_conflict, pass new_type and name to recover a distinct typed branch lifetime, retaining a copy at the join.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6078,6 +6078,12 @@
         },
         "preview": {
           "type": "boolean"
+        },
+        "new_type": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
         }
       },
       "required": [

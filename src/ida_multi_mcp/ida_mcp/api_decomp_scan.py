@@ -1249,6 +1249,12 @@ class Inspection:
         }:
             return None
 
+        if "type_conflict" in self.selected:
+            from .ctree_repairs import repeated_pointers
+            for row in repeated_pointers(self.cf):
+                self.add("type_conflict",int(row["site"],0),
+                         f"Repeated {row['register']} pointer definition with field offsets {row['offsets']}. Check split_register_local at {row['site']}",
+                         subject=row["local"])
         exprs = []
         for item in self.cf.treeitems:
             if item.is_expr():

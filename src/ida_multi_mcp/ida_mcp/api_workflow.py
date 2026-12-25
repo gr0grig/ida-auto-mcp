@@ -1259,8 +1259,40 @@ def merge_stack_locals(
 
 @tool
 @idasync
-def split_register_local(addr: str, local: str, at: str, preview: bool = True) -> dict:
-    """Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register."""
+def split_register_local(
+    addr: str, local: str, at: str, preview: bool = True, new_type: str = "", name: str = ""
+) -> dict:
+    """Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register. For an automatically merged pointer reported by type_conflict, pass new_type and name to recover a distinct typed branch lifetime, retaining a copy at the join."""
+    if new_type or name:
+        from .ctree_repairs import repeated_pointers, save
+        from .api_formats import _undoable
+
+        ea = parse_address(addr)
+        cf = _tree(ea)
+        site = hex(parse_address(at))
+        options = [r for r in repeated_pointers(cf) if r["local"] == local and r["site"] == site]
+        if len(options) != 1 or not new_type or not name:
+            raise IDAError("Select an overwrite from type_conflict and supply both name and new_type")
+        row = options[0]
+        record = dict(site=site, local=local, type=new_type, name=_identifier(name))
+        result = dict(ok=False, preview=preview, original=local, **row)
+
+        def apply():
+            save(cf.entry_ea, "registers", [record])
+            fresh = _tree(ea)
+            selected = [v for v in fresh.get_lvars() if v.name == name and v.defea == int(site, 0)]
+            if len(selected) != 1 or not selected[0].type().equals_to(get_type_by_name(new_type)):
+                raise IDAError("Could not verify branch-local register type")
+            result.update(ok=True, new=api_types._local_row(ea, selected[0]))
+
+        if preview:
+            from .ctree_repairs import _split_branch
+
+            _split_branch(cf, record)
+            result.update(ok=any(v.name == name and v.defea == int(site, 0) for v in cf.get_lvars()))
+            hx.mark_cfunc_dirty(ea)
+            return result
+        return _undoable(result, apply)
     return _split_storage(addr, local, at, preview, "register")
 
 
