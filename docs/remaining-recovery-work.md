@@ -25,9 +25,22 @@ The [GUI harness](recovery-workflows.md#gui-dialog-checks) used disposable datab
 
 - A preliminary run reproduced prompts for an invalid data reference, a malformed byte pattern and two invalid declaration calls. [Invalid-input tests](../tests/test_dialog_regressions.py) now check rejection, valid calls and persistent Python aliases. They also cover invalid names, warnings and questions.
 - IDA 9.4 displayed eight startup warnings on synthetic x64 PE samples missing unwind information. The assembly fixtures now generate unwind records. The observer still treats these warnings as failures.
-- Some packed databases on 9.4 and 9.5 initially registered without an input name or fingerprint under parallel load. Affected cases passed on fresh launches. The cause of the intermittent startup issue is unresolved. [GUI registration](recovery-workflows.md) reports the incomplete identity and PID so the caller can verify the database before saving.
+- Some packed databases on 9.4 and 9.5 initially registered without an input name or fingerprint under parallel load. Affected cases passed on fresh launches. The [packed database follow-up](#packed-database-startup-on-94-and-95) below describes the reproduction and fix.
 - On 9.5, native bitfield accesses can encode bit offsets directly. [Packed record tests](../tests/test_decomp_scan_gui.py) verify the offset and width of unnamed bitfields on x86 and x64 at two optimization levels. The SDK adapter retains the byte-offset fallback for older versions.
 - The [cancellation case](../tests/test_original_cases.py) checks for an unresponsive main thread during a busy loop, cancels the exact operation, runs another Python call and checks responsiveness again. A completed main-thread call now refreshes the status even if the GUI timer has yet to fire.
+
+## Packed database startup on 9.4 and 9.5
+
+On both installations, independent processes sometimes returned a successful open with 13 functions and three segments but no `Root Node`, input name or stored digest. IDA logged the missing or invalid name before the MCP registration callback. A separate IDA Library probe reproduced this without starting MCP. Affected GUI sessions still lacked the root after eight seconds. Reopening immediately could fail repeatedly. Failures occurred in short bursts, 64 seconds apart in consecutive 9.5 observations. These observations establish the SDK failure mode. Its internal cause remains unknown.
+
+[Registry v1.6](.ssot/contracts/registry_contract.md#registration-identity) describes the retry policy. There is no clock-based prediction. Only a confirmed empty open triggers recovery. The [GUI test](../tests/test_gui_exit.py) also forces two consecutive misses in a disposable profile and checks the final PID, input digest, saved comment and unchanged packed file. [Guard tests](../tests/test_gui_startup.py) cover mismatched paths, changed files, unrelated launches and expired requests.
+
+| Release | Isolated GUI opens | GUI recovered on retry | Headless opens | Headless recovered on retry |
+| --- | ---: | ---: | ---: | ---: |
+| 9.4 | 44/44 | 3 | 42/42 | 3 |
+| 9.5 | 44/44 | 3 | 42/42 | 3 |
+
+Each row counts logical opens of independent copies. The retry columns are subsets with observed missing roots, without fault injection. The checks compared the loaded digest with the original DLL and verified that the packed files stayed byte-identical after closing without saving. The GUI observer reported no unexpected dialogs.
 
 ## Earlier focused verification
 
