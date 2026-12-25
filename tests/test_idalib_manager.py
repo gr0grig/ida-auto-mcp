@@ -5,8 +5,7 @@ All tests mock subprocesses; no idapro required.
 
 import sys
 import subprocess
-import time
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -121,12 +120,10 @@ class TestIdalibManagerSpawn:
 
         assert mock_popen.call_args.kwargs["stdin"] == subprocess.DEVNULL
 
-    @patch("ida_multi_mcp.idalib_manager.query_binary_metadata",
-           return_value={"module": "test.exe", "path": "/tmp/test.exe.i64"})
     @patch("ida_multi_mcp.idalib_manager.subprocess.Popen")
     @patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True)
     def test_spawn_on_idb_uses_canonical_module_name(
-        self, mock_ping, mock_popen, mock_meta, tmp_path, tmp_registry,
+        self, mock_ping, mock_popen, tmp_path, tmp_registry,
     ):
         """Opening an IDB (.i64) must register the original binary name so the
         router's metadata-resource check doesn't flag the instance as stale."""
@@ -318,8 +315,6 @@ def test_failed_registration_reaps_worker(tmp_registry, tmp_path):
     mgr = IdalibManager(tmp_registry)
     with patch("ida_multi_mcp.idalib_manager.subprocess.Popen") as popen, \
          patch.object(mgr, "_wait_for_ready", return_value=True), \
-         patch("ida_multi_mcp.idalib_manager.query_binary_metadata", return_value={}), \
-         patch("ida_multi_mcp.idalib_manager.query_binary_identity", return_value=None), \
          patch.object(tmp_registry, "register", side_effect=ValueError("Registry full")):
         proc = popen.return_value
         proc.poll.return_value = None
@@ -334,3 +329,39 @@ def test_manager_preserves_another_managers_session(tmp_registry):
     other = tmp_registry.register(pid=1234, port=4321, idb_path="other.i64", type="idalib")
     assert "error" in IdalibManager(tmp_registry).close_session(other)
     assert tmp_registry.get_instance(other)["pid"] == 1234
+
+
+@pytest.mark.parametrize("eventual_success", [True, False])
+def test_registration_waits_for_a_routable_identity(tmp_registry, tmp_path, eventual_success):
+    worker = "ida_multi_mcp.idalib_manager"
+    idb = tmp_path / "renamed-copy.i64"
+    idb.write_bytes(bytes(16))
+    fingerprint = {"algorithm": "sha256", "digest": "cd" * 32}
+    valid = {"module": "original.dll", "input_fingerprint": fingerprint}
+    responses = [
+        None,
+        {"module": "original.dll"},
+        {"input_fingerprint": fingerprint},
+        dict(valid, input_fingerprint={"algorithm": "sha256", "digest": "short"}),
+    ]
+    responses += [valid, valid] if eventual_success else [None, None]
+    manager = IdalibManager(tmp_registry)
+    with (
+        patch(worker + ".subprocess.Popen") as popen,
+        patch.object(manager, "_wait_for_ready", return_value=True),
+        patch(worker + ".query_binary_identity", side_effect=responses),
+        patch(worker + ".time.sleep"),
+    ):
+        proc = popen.return_value
+        proc.pid = 54321
+        proc.poll.return_value = None
+        proc.stderr.read.return_value = b""
+        result = manager.spawn_session(str(idb))
+        if eventual_success:
+            info = tmp_registry.get_instance(result["instance_id"])
+            assert info["binary_name"] == "original.dll" and info["input_fingerprint"] == fingerprint
+            assert manager.close_session(result["instance_id"])["ok"]
+        else:
+            assert "valid stored input fingerprint" in result["error"]
+            assert not tmp_registry.list_instances() and not manager._processes
+            proc.wait.assert_called()

@@ -18,7 +18,8 @@ from collections import deque
 from uuid import uuid4
 from typing import TYPE_CHECKING
 
-from .health import is_process_alive, ping_instance, query_binary_metadata, query_binary_identity
+from .health import is_process_alive, ping_instance, query_binary_identity
+from .identity import normalize_fingerprint
 
 if TYPE_CHECKING:
     from .registry import InstanceRegistry
@@ -34,6 +35,23 @@ _IDALIB_NAMES = {
     "darwin": "libidalib.dylib",
     "linux": "libidalib.so",
 }
+
+
+def _startup_identity(host, port, proc, timeout):
+    deadline = time.monotonic() + min(5.0, max(0.1, timeout))
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 0):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or proc.poll() is not None:
+            break
+        identity = query_binary_identity(host, port, timeout=min(remaining, 1.5))
+        if isinstance(identity, dict):
+            module = identity.get("module")
+            fingerprint = normalize_fingerprint(identity.get("input_fingerprint"))
+            if isinstance(module, str) and module.strip() and fingerprint:
+                return module, fingerprint
+        if delay:
+            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+    raise ValueError("Worker did not provide a module name and valid stored input fingerprint")
 
 
 def is_idalib_available() -> bool:
@@ -204,16 +222,9 @@ class IdalibManager:
             if not self._wait_for_ready(host, port, proc, timeout):
                 raise TimeoutError(f"idalib worker did not become ready within {timeout}s")
 
-            # Ask the worker for its canonical module name so the registry matches
-            # the loaded input, even if an IDB copy has a different file name.
-            metadata = query_binary_metadata(host, port, timeout=5.0)
-            module_name = (metadata or {}).get("module") if metadata else None
-            binary_name = module_name or os.path.basename(resolved_path)
-            identity = query_binary_identity(host, port)
-            if identity and identity.get("module"):
-                binary_name = identity["module"]
-            if persistent and not (identity and identity.get("input_fingerprint")):
-                raise ValueError("A persistent worker requires a stored input identity")
+            # A listening HTTP endpoint can precede a readable IDB. Wait
+            # for the same identity the router requires before publishing it.
+            binary_name, fingerprint = _startup_identity(host, port, proc, timeout)
             instance_id = self.registry.register(
                 pid=proc.pid,
                 port=port,
@@ -221,7 +232,7 @@ class IdalibManager:
                 host=host,
                 binary_name=binary_name,
                 binary_path=resolved_path,
-                input_fingerprint=(identity or {}).get("input_fingerprint"),
+                input_fingerprint=fingerprint,
                 type="idalib",
                 **({"persistent": True, "close_namespace": self._close_namespace,
                     "py_eval_enabled": unsafe} if persistent else {}),
@@ -259,7 +270,6 @@ class IdalibManager:
             session = self._persistent(instance_id)
             if session:
                 from .idalib_win_close import request_close
-                from .identity import normalize_fingerprint
                 pid = session["pid"]
                 expected = normalize_fingerprint(session.get("input_fingerprint"))
                 actual = query_binary_identity(session["host"], session["port"], timeout=2, control=True)

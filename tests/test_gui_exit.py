@@ -1,4 +1,5 @@
 """Opt-in save/exit regression for IDA_GUI and MSVC_X86_BIN on Windows."""
+# ruff: noqa: F401, F811  (shared pytest fixtures)
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -100,3 +101,48 @@ def test_gui_save_and_exit_without_dialogs(build, tmp_path):
         with gui(snapshot) as (copy, _):
             assert copy.python(read) == "копия"
         assert main.python(read) == "сохранено при выходе"
+
+
+@pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires idalib")
+def test_retry_incomplete_snapshot(build, tmp_path):
+    """Force an empty first identity while using real IDA opens and closes."""
+    import sys
+
+    snapshot = tmp_path / "копия.i64"
+    with gui(build("decomp_callsite"), create=True) as (c, _):
+        addr = c.python("print(hex(next(idautils.Functions())))")
+        c.python(f"assert ida_name.set_name({addr}, 'marker_after_retry', ida_name.SN_NOWARN)")
+        assert c.call("idb_save", path=str(snapshot))["ok"]
+    before = snapshot.read_bytes()
+    script = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import idapro
+import ida_name, ida_nalt
+from ida_multi_mcp.idalib_worker import _open_verified
+from ida_multi_mcp.identity import read_input_fingerprint
+
+idapro.enable_console_messages(False)
+root = ida_nalt.get_root_filename
+with patch.object(idapro, 'open_database', wraps=idapro.open_database) as opener:
+    def second_only(fn):
+        return lambda: fn() if opener.call_count == 2 else None
+    with patch.object(ida_nalt, 'get_root_filename', second_only(root)), patch(
+        'ida_multi_mcp.identity.read_input_fingerprint', second_only(read_input_fingerprint)
+    ):
+        _open_verified(idapro, Path(sys.argv[1]))
+    assert opener.call_count == 2
+try:
+    assert root() == 'decomp_callsite.dll' and read_input_fingerprint()
+    assert ida_name.get_name(int(sys.argv[2], 16)) == 'marker_after_retry'
+finally:
+    idapro.close_database(save=False)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(snapshot), addr], timeout=45,
+        env=dict(os.environ, IDADIR=str(Path(os.environ["IDA_GUI"]).parent)),
+        capture_output=True, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-1500:]
+    assert snapshot.read_bytes() == before

@@ -24,6 +24,41 @@ from pathlib import Path
 logger = logging.getLogger("idalib-worker")
 
 
+def _snapshot_stamp(path: Path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _open_verified(idapro, path: Path) -> None:
+    """Open on IDA's main thread before arming any save-on-exit handler."""
+    import ida_auto
+    import ida_nalt
+    from .identity import read_input_fingerprint
+
+    stamp = _snapshot_stamp(path) if path.suffix.lower() in {".i64", ".idb"} else None
+    for attempt in range(2):
+        status = idapro.open_database(str(path), run_auto_analysis=True)
+        if status:
+            raise RuntimeError(f"idapro.open_database returned {status} for {path}")
+        try:
+            ida_auto.auto_wait()
+            module = ida_nalt.get_root_filename()
+            fingerprint = read_input_fingerprint()
+            if isinstance(module, str) and module.strip() and fingerprint:
+                return
+        except BaseException:
+            idapro.close_database(save=False)
+            raise
+
+        # On 9.5 a fresh GUI snapshot can load with segments but no root
+        # metadata. Saving this incomplete view can damage the packed IDB.
+        idapro.close_database(save=False)
+        if attempt or stamp is None or module or fingerprint or _snapshot_stamp(path) != stamp:
+            break
+        logger.warning("Missing root metadata, reopening unchanged snapshot once: %s", path)
+    raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Headless idalib MCP worker (one binary per process)"
@@ -64,23 +99,13 @@ def main() -> None:
     idapro.enable_console_messages(args.verbose)
 
     # --- Open the database ---------------------------------------------------
-    import ida_auto
-
-    resolved = str(args.input_path.resolve())
+    resolved = args.input_path.resolve()
     logger.info("Opening database: %s", resolved)
-
-    # idapro.open_database opens (or creates) an IDB for the given binary.
     try:
-        status = idapro.open_database(resolved, run_auto_analysis=True)
-        if status:
-            raise RuntimeError(f"idapro.open_database returned {status} for {resolved}")
+        _open_verified(idapro, resolved)
     except Exception as exc:
         logger.error("Failed to open database: %s", exc)
         sys.exit(1)
-
-    logger.info("Waiting for auto-analysis to complete...")
-    ida_auto.auto_wait()
-    logger.info("Auto-analysis done.")
 
     # --- Import tool package (triggers @tool registration) -------------------
     from ida_multi_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE  # noqa: E402

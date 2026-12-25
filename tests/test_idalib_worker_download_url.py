@@ -8,7 +8,7 @@ pointed at port 13337 with nothing listening.
 
 import sys
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -18,6 +18,10 @@ def stubbed_worker_env(monkeypatch):
     """Stub idalib/IDA imports so worker.main() runs without IDA."""
     idapro = MagicMock()
     idapro.open_database.return_value = 0
+    nalt = MagicMock()
+    nalt.get_root_filename.return_value = "sample.bin"
+    nalt.retrieve_input_file_sha256.return_value = bytes(range(32))
+    monkeypatch.setitem(sys.modules, "ida_nalt", nalt)
     monkeypatch.setitem(sys.modules, "idapro", idapro)
     monkeypatch.setitem(sys.modules, "ida_auto", MagicMock())
     monkeypatch.setattr("ida_multi_mcp.masked_xor", types.SimpleNamespace(enabled=lambda: False), raising=False)
@@ -78,3 +82,40 @@ def test_download_base_url_is_set_before_serving(
     _run_worker(monkeypatch, tmp_path, 54321)
 
     assert call_order == ["set_url", "serve"]
+
+
+@pytest.mark.parametrize("suffix", [".i64", ".IDB"])
+def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suffix):
+    from ida_multi_mcp.idalib_worker import _open_verified
+
+    path = tmp_path / ("copy" + suffix)
+    path.write_bytes(b"fixture")
+    loader, nalt = sys.modules["idapro"], sys.modules["ida_nalt"]
+    nalt.get_root_filename.side_effect = [None, "original.dll"]
+    nalt.retrieve_input_file_sha256.side_effect = [None, bytes(range(32))]
+    _open_verified(loader, path)
+    opened = call.open_database(str(path), run_auto_analysis=True)
+    assert loader.mock_calls == [opened, call.close_database(save=False), opened]
+
+
+@pytest.mark.parametrize("case", ["changed", "partial", "binary", "twice", "exception"])
+def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, monkeypatch, case):
+    from ida_multi_mcp import idalib_worker
+
+    path = tmp_path / ("sample.bin" if case == "binary" else "copy.i64")
+    path.write_bytes(b"fixture")
+    loader, nalt = sys.modules["idapro"], sys.modules["ida_nalt"]
+    nalt.get_root_filename.return_value = "sample.bin" if case == "partial" else None
+    nalt.retrieve_input_file_sha256.return_value = None
+    if case == "changed":
+        loader.close_database.side_effect = lambda **kw: path.write_bytes(b"replacement")
+    if case == "exception":
+        nalt.get_root_filename.side_effect = RuntimeError("unreadable")
+    monkeypatch.setattr(sys, "argv", ["worker", "--port", "54321", str(path)])
+    with pytest.raises(SystemExit) as exc:
+        idalib_worker.main()
+    assert exc.value.code == 1
+    count = 2 if case == "twice" else 1
+    assert loader.open_database.call_count == count
+    assert loader.close_database.call_args_list == [call(save=False)] * count
+    stubbed_worker_env[0].MCP_SERVER.serve.assert_not_called()
