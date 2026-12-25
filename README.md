@@ -1,3 +1,5 @@
+![ida-auto-mcp](./ida-auto-mcp-banner.jpg)
+
 # ida-auto-mcp
 
 **ida-auto-mcp can significantly reduce token usage** by running ready-made scripts for common analysis tasks inside IDA. For example, `recovery_stats` with `whole=true` summarizes issues across a database, and `decomp_scan` returns only the findings you choose to inspect. The model can focus on those results without generating a new script or reading every function's pseudocode.
@@ -40,10 +42,10 @@ Choose a Python environment whose packages are visible to IDAPython. For example
 
 Choose **one** installation method.
 
-**From GitHub** — With Git installed, install the published build from the [updates branch](https://github.com/gr0grig/ida-auto-mcp/tree/updates).
+**From GitHub** — With Git installed, install the published build from the [main branch](https://github.com/gr0grig/ida-auto-mcp/tree/main).
 
 ```sh
-python -m pip install --upgrade git+https://github.com/gr0grig/ida-auto-mcp.git@updates
+python -m pip install --upgrade git+https://github.com/gr0grig/ida-auto-mcp.git@main
 ```
 
 **From a local copy** — Open a terminal in the folder containing `pyproject.toml` and run the following command. For development, use `python -m pip install -e .` to keep the installation linked to your checkout.
@@ -110,7 +112,7 @@ Set `IDADIR` in the MCP server's environment to the IDA installation directory, 
 
 ### Updating the plugin
 
-For later updates, choose **Edit → Plugins → ida-auto-mcp: Check for updates...** in IDA or use [`plugin_update` through MCP](docs/updates.md#from-mcp).
+If you installed the earlier `0.99` test build, follow the [one-time migration instructions](docs/updates.md#switching-from-the-previous-test-build). For later updates, choose **Edit → Plugins → ida-auto-mcp: Check for updates...** in IDA or use [`plugin_update` through MCP](docs/updates.md#from-mcp).
 
 ## Tested IDA versions
 

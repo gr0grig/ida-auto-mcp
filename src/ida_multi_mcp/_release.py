@@ -1,4 +1,4 @@
-"""Small, SDK-independent bootstrap shared by the launcher and publisher."""
+"""Small, SDK-independent bootstrap shared by the launcher and updater."""
 import hashlib
 import json
 import os

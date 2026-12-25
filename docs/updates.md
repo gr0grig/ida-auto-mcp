@@ -26,9 +26,22 @@ The [swap](../src/ida_multi_mcp/hot_reload.py) loads candidate tools and resourc
 
 Other open instances retain their current code until reloaded or reopened. Restart the central MCP server to load new server code, instructions and schemas. The `restart_server` field compares the worker's startup version with the installed version. A separate server interpreter or checkout may require its own upgrade. Changes to the loader, GUI hooks, transport, synchronization and native callbacks require reopening the affected worker.
 
+## Switching from the previous test build
+
+An older `0.99` installation may still look for the retired distribution branch. Its built-in updater cannot migrate itself. If you installed that package from GitHub, run these commands once in the same Python environment. The forced reinstall is necessary because both test builds use the same version.
+
+```sh
+python -m pip install --force-reinstall --no-deps git+https://github.com/gr0grig/ida-auto-mcp.git@main
+python -m ida_multi_mcp --verify
+```
+
+For an editable checkout, update the checkout on `main` instead. If verification reports a stale or missing loader, repeat [loader installation](../README.md#3-install-and-verify-the-ida-loader) with the original destination. Restart the central MCP server and reopen the affected IDA instance after saving. Installations already using the new updater need no migration.
+
 ## Distribution and recovery
 
-The [updater](../src/ida_multi_mcp/updater.py) trusts the [GitHub updates branch](https://github.com/gr0grig/ida-auto-mcp/tree/updates). Only publish reviewed code there. The manifest and archive come from that same repository over HTTPS. SHA-256 checks consistency between them. The digest does not independently authenticate the publisher. The manifest pins the archive to a specific Git commit. GitHub may briefly cache the previous version, which still points to its original files. A checksum mismatch stops installation.
+The [updater](../src/ida_multi_mcp/updater.py) reads [pyproject.toml](../pyproject.toml) from [main](https://github.com/gr0grig/ida-auto-mcp/tree/main) over HTTPS. This single response supplies the project version and the SHA-256 of every runtime file. A check downloads only that metadata. Installation reuses matching local files and retrieves changed or missing files only from `src/ida_multi_mcp/`. Documentation, tests, banners and Git history stay out of the update.
+
+The hashes bind the contents to the version the worker checked. If a concurrent push or a stale cache returns different bytes, the worker stops before activation. Retry after GitHub has refreshed the files. Both code and checksums come from the same trusted repository. The checksums do not independently authenticate the publisher.
 
 The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runtime under `~/.ida-mcp/updates/<installation-key>/`. The original checkout or installed package stays in place. To revert to the base installation, close affected workers and the server, move that installation's `current.json` aside, then restart. Keep older directories until processes using them have exited.
 
@@ -36,12 +49,14 @@ The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runti
 
 Keep `0.99` during update testing. The first accepted release is `1.0`. Then increment the minor integer with every change commit under the [project rules](../AGENTS.md). Compare versions as integer pairs, so `1.124` comes after `1.99`.
 
-Run `python scripts/publish_update.py` to validate the committed runtime. With authorization, add `--publish` to fast-forward only the distribution branch. The [publisher](../scripts/publish_update.py) includes the package tree and a manifest. It refuses to overwrite a published version with different content. During development only, `--replace-test-build` also permits another `0.99` build. Existing installations with the same version skip downloads. Run the [offline checks](../tests/test_plugin_update.py) and [live tests](../tests/test_plugin_update_live.py) on disposable installations. Set `IDA_UPDATE_NETWORK=1` for the published build checks, including the two expected GUI messages on an [isolated desktop](recovery-workflows.md#gui-dialog-checks).
-
+1. Update the version in `pyproject.toml` and `src/ida_multi_mcp/__init__.py` together. Stage new or removed package files so Git lists the intended runtime.
+2. Run [`python scripts/prepare_update.py`](../scripts/prepare_update.py) from a working tree containing the intended source. The helper records SHA-256 values in `[tool.ida-auto-mcp.files]` with LF line endings. Commit the source and `pyproject.toml` together.
+3. Run `python scripts/prepare_update.py --check` and the [offline checks](../tests/test_plugin_update.py). Once authorized, push the reviewed commit to `main`. This is the only publication step.
+4. Set `IDA_UPDATE_NETWORK=1` for the [live update tests](../tests/test_plugin_update_live.py). Test on disposable installations and use an [isolated desktop](recovery-workflows.md#gui-dialog-checks) for the expected GUI windows.
 
 ## Verification on Windows
 
-On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) exercised the published [0.99 distribution](https://github.com/gr0grig/ida-auto-mcp/tree/48a3dd96589e797b4544cb952c295b39ed47874b) on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop.
+On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) exercised the earlier 0.99 test build on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop.
 
 - Both modes verified an actual change to a tool's output after reload, preserved Python context state, rejection of a broken import and a successful database save. The GitHub test checked a read-only version query, installation, a second install check and reopening with the installed runtime.
 - The GUI observer recorded exactly the two expected nonmodal result windows from explicit menu actions. Both allowed a subsequent MCP call while visible. MCP updates displayed no dialogs.

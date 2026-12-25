@@ -1,24 +1,23 @@
-"""Download the fixed GitHub distribution. Never write into a checkout or site-packages."""
-from io import BytesIO
+"""Load the verified package files from the project's single GitHub branch."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import shutil
 import tempfile
+import tomllib
 from urllib.request import build_opener, HTTPRedirectHandler, Request
-from zipfile import ZipFile
 
 import ida_multi_mcp as package
-from ._release import digest_files, installed, manifest, update_dir, version_key
+from ._release import digest_files, installed, update_dir, version_key
 from .filelock import FileLock
 
 REPO = "gr0grig/ida-auto-mcp"
-MANIFEST = f"https://raw.githubusercontent.com/{REPO}/updates/release.json"
-ARCHIVE = f"https://codeload.github.com/{REPO}/zip/"
-PREFIX = "src/ida_multi_mcp/"
-MAX_ARCHIVE = 16 * 1024 * 1024
+MAIN = f"https://raw.githubusercontent.com/{REPO}/main"
+PROJECT = f"{MAIN}/pyproject.toml"
+SOURCE = f"{MAIN}/src/ida_multi_mcp/"
+MAX_FILE = 8 * 1024 * 1024
 MAX_CONTENT = 48 * 1024 * 1024
 
 
@@ -36,35 +35,53 @@ def _download(url: str, limit: int) -> bytes:
     return data
 
 
-def package_files(data: bytes, prefix: str = PREFIX) -> dict[str, bytes]:
-    files = {}
+def _project(raw: bytes) -> tuple[str, dict[str, str]]:
+    metadata = tomllib.loads(raw.decode("utf-8"))
+    project = metadata.get("project")
+    if not isinstance(project, dict) or project.get("name") != "ida-auto-mcp":
+        raise ValueError("Unexpected GitHub project")
+    version = project.get("version")
+    version_key(version)
+    files = metadata.get("tool", {}).get("ida-auto-mcp", {}).get("files")
+    if not isinstance(files, dict) or not 1 <= len(files) <= 2000:
+        raise ValueError("Missing or invalid package file list")
     seen = set()
+    for name, digest in files.items():
+        if (not re.fullmatch(r"(?:[a-zA-Z0-9_]+/)*[\w-]+\.(?:py|txt|json|md)", name, re.ASCII)
+                or name.lower() in seen or len(name) > 240
+                or any(re.fullmatch(r"CON|PRN|AUX|NUL|COM\d|LPT\d", part.split(".")[0], re.I)
+                       for part in name.split("/"))):
+            raise ValueError(f"Invalid update entry {name!r}")
+        seen.add(name.lower())
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid checksum for {name}")
+    return version, files
+
+
+def _read_files(folder: Path, expected: dict[str, str]) -> dict[str, bytes]:
+    """Reuse exact matches, including Windows checkouts with converted line endings."""
+    files = {}
     remaining = MAX_CONTENT
-    with ZipFile(BytesIO(data)) as archive:
-        if len(archive.infolist()) > 2000:
-            raise ValueError("Too many archive entries")
-        for entry in archive.infolist():
-            if entry.is_dir() or not entry.filename.startswith(prefix):
-                continue
-            if entry.orig_filename != entry.filename:
-                raise ValueError("Noncanonical archive name")
-            name = entry.filename[len(prefix):]
-            if (not re.fullmatch(r"(?:[a-zA-Z0-9_]+/)*[\w-]+\.(?:py|txt|json|md)", name, re.ASCII)
-                    or name.lower() in seen or stat.S_ISLNK(entry.external_attr >> 16)
-                    or any(re.fullmatch(r"CON|PRN|AUX|NUL|COM\d|LPT\d", part.split(".")[0], re.I)
-                           for part in name.split("/"))):
-                raise ValueError(f"Invalid update entry {name!r}")
-            seen.add(name.lower())
-            remaining -= entry.file_size
-            if remaining < 0:
-                raise ValueError("Unpacked update is too large")
-            files[name] = archive.read(entry)
+    for name, digest in expected.items():
+        limit = min(MAX_FILE, remaining)
+        path = folder / name
+        data = None
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 2 * limit:
+            local = path.read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(local).hexdigest() == digest:
+                data = local
+        if data is None:
+            data = _download(f"{SOURCE}{name}?sha256={digest}", limit)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f"GitHub checksum mismatch for {name}. Check again after main refreshes.")
+        if len(data) > limit:
+            raise ValueError("Update is too large")
+        files[name] = data
+        remaining -= len(data)
     return files
 
 
 def validate(files: dict[str, bytes], info: dict) -> None:
-    if digest_files(files) != info["sha256"]:
-        raise ValueError("GitHub update checksum mismatch. Retry after publication completes.")
     required = {"__init__.py", "ida_mcp/__init__.py", "ida_mcp/api_core.py", "plugin/ida_multi_mcp.py",
                 "server.py", "ida_tool_schemas.json", "recovery-guide.md", "_release.py", "updater.py",
                 "hot_reload.py", "__main__.py", "idalib_worker.py"}
@@ -106,18 +123,15 @@ def prepare(action: str):
         return None, None
     if action not in ("check", "install"):
         raise ValueError("Use check, install or reload")
-    # GitHub can cache a branch manifest for several minutes. Its source
-    # archive must be immutable even if a newer publication just landed.
-    raw = _download(MANIFEST, 4096)
-    info = manifest(raw)
-    revision = json.loads(raw).get("revision")
-    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
-        raise ValueError("Invalid GitHub update revision")
-    current, _ = installed(package.BASE_PACKAGE, package.BASE_VERSION)
+    # One response fixes the version and the SHA-256 of every runtime file.
+    # A branch change during installation cannot mix mismatching source files.
+    version, expected = _project(_download(PROJECT, 512 * 1024))
+    current, folder = installed(package.BASE_PACKAGE, package.BASE_VERSION)
+    info = dict(format=1, version=version)
     files = None
-    if action == "install" and version_key(info["version"]) > version_key(current):
-        files = package_files(_download(ARCHIVE + revision, MAX_ARCHIVE),
-                              f"ida-auto-mcp-{revision}/{PREFIX}")
+    if action == "install" and version_key(version) > version_key(current):
+        files = _read_files(folder, expected)
+        info["sha256"] = digest_files(files)
         validate(files, info)
     return info, files
 

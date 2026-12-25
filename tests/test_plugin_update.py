@@ -1,11 +1,9 @@
 """Offline release checks. No IDA, GitHub or changes to the installed runtime."""
-from io import BytesIO
+import hashlib
 import json
 from pathlib import Path
-import stat
 from types import SimpleNamespace
 import tomllib
-from zipfile import ZipFile, ZipInfo
 
 import pytest
 
@@ -13,17 +11,15 @@ import ida_multi_mcp as package
 from ida_multi_mcp import _release, hot_reload, updater
 from ida_multi_mcp.plugin import update_menu
 
-REVISION = "ab" * 20
-ARCHIVE = updater.ARCHIVE + REVISION
-PREFIX = f"ida-auto-mcp-{REVISION}/src/ida_multi_mcp/"
+def metadata(files, version="1.124"):
+    lines = ['[project]', 'name = "ida-auto-mcp"', f'version = "{version}"', '[tool.ida-auto-mcp.files]']
+    for name, value in files.items():
+        lines.append(f'{json.dumps(name)} = "{hashlib.sha256(value).hexdigest()}"')
+    return ("\n".join(lines) + "\n").encode()
 
 
-def zip_bytes(entries):
-    data = BytesIO()
-    with ZipFile(data, "w") as archive:
-        for name, value in entries:
-            archive.writestr(name, value)
-    return data.getvalue()
+def source_url(name, data):
+    return updater.SOURCE + name + "?sha256=" + hashlib.sha256(data).hexdigest()
 
 
 @pytest.fixture
@@ -38,10 +34,9 @@ def distribution(tmp_path, monkeypatch):
     files["__init__.py"] = b'__version__ = "1.124"\n'
     files["ida_tool_schemas.json"] = json.dumps([
         dict(name=name) for name in ("plugin_update", "server_health", "idb_save")]).encode()
-    responses = {
-        updater.MANIFEST: json.dumps(dict(format=1, version="1.124", revision=REVISION, sha256=_release.digest_files(files))).encode(),
-        ARCHIVE: zip_bytes([(PREFIX + k, v) for k, v in files.items()]),
-    }
+    responses = {updater.PROJECT: metadata(files)}
+    responses.update({source_url(k, v): v for k, v in files.items()})
+    monkeypatch.setattr(package, "BASE_PACKAGE", tmp_path / "base")
     monkeypatch.setattr(updater, "_download", lambda url, limit: responses[url])
     return SimpleNamespace(version="0.98"), folder, responses
 
@@ -61,30 +56,57 @@ def test_malformed_version(value):
 
 
 @pytest.mark.parametrize("name", ["../x.py", "drive:x.py", "a\\b.py", "/root.py", "CON.py", "worker.dll"])
-def test_unsafe_archive(name):
-    # The Windows ZIP writer normalizes backslashes, so inject the raw filename.
-    raw = zip_bytes([(updater.PREFIX + name, b"")])
-    if "\\" in name:
-        raw = raw.replace(b"a/b.py", name.encode())
+def test_unsafe_path(name):
     with pytest.raises(ValueError):
-        updater.package_files(raw)
+        updater._project(metadata({name: b""}))
 
 
-def test_links_duplicates_and_limits(monkeypatch):
-    link = ZipInfo(updater.PREFIX + "link.py")
-    link.external_attr = stat.S_IFLNK << 16
+def test_duplicates_and_limits(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
-        updater.package_files(zip_bytes([(link, b"other.py")]))
-    with pytest.raises(ValueError):
-        updater.package_files(zip_bytes([(updater.PREFIX + key, b"") for key in ["a.py", "A.py"]]))
+        updater._project(metadata({"A.py": b"", "a.py": b""}))
     monkeypatch.setattr(updater, "MAX_CONTENT", 2)
-    with pytest.raises(ValueError):
-        updater.package_files(zip_bytes([(updater.PREFIX + "x.py", b"123")]))
+    monkeypatch.setattr(updater, "_download", lambda *args: b"123")
+    with pytest.raises(ValueError, match="too large"):
+        updater._read_files(tmp_path, {"x.py": hashlib.sha256(b"123").hexdigest()})
+
+
+def test_main_only_fetches_changed_package_files(distribution, monkeypatch):
+    _, _, responses = distribution
+    base = package.BASE_PACKAGE
+    base.mkdir()
+    source = b'__version__ = "1.124"\n'
+    (base / "__init__.py").write_bytes(source.replace(b"\n", b"\r\n"))
+    requests = []
+
+    def download(url, limit):
+        requests.append(url)
+        return responses[url]
+
+    monkeypatch.setattr(updater, "_download", download)
+    info, files = updater.prepare("check")
+    assert info["version"] == "1.124" and files is None
+    assert requests == ["https://raw.githubusercontent.com/gr0grig/ida-auto-mcp/main/pyproject.toml"]
+    requests.clear()
+    info, files = updater.prepare("install")
+    assert files["__init__.py"] == source and source_url("__init__.py", source) not in requests
+    assert requests[0] == updater.PROJECT and len(requests) == len(files)
+    assert all(url.startswith(updater.MAIN + "/src/ida_multi_mcp/") for url in requests[1:])
+
+
+def test_checked_in_file_hashes_match_the_runtime():
+    import runpy
+    script = Path(__file__).resolve().parents[1] / "scripts" / "prepare_update.py"
+    # The source archive should also be testable on a machine without Git.
+    version, files = updater._project((script.parents[1] / "pyproject.toml").read_bytes())
+    path, expected = runpy.run_path(str(script))["render"]("src/ida_multi_mcp/" + name for name in files)
+    assert path.read_text("utf-8") == expected
+    assert version == package.BASE_VERSION and "updater.py" in files
+    assert len(files) > 100
 
 
 def test_bad_digest_and_unknown_action_do_not_install(distribution):
     _, folder, responses = distribution
-    responses[ARCHIVE] = zip_bytes([(PREFIX + "wrong.py", b"")])
+    responses[source_url("server.py", b"")] = b"unexpected content"
     with pytest.raises(ValueError, match="checksum"):
         updater.prepare("install")
     with pytest.raises(ValueError, match="check, install or reload"):
@@ -108,7 +130,9 @@ def test_check_install_and_shared_runtime(distribution, monkeypatch):
     result = updater.apply("install", updater.prepare("install"), server)
     assert result["status"] == "updated" and server.version == "1.124"
     assert other.version == "0.98" and (folder / "current.json").is_file()
-    responses.pop(ARCHIVE)
+    for url in list(responses):
+        if url != updater.PROJECT:
+            del responses[url]
     assert updater.apply("install", updater.prepare("install"), server)["status"] == "current"
     assert updater.apply("check", updater.prepare("check"), other)["status"] == "reload_required"
     responses.clear()
@@ -133,13 +157,13 @@ def test_menu_status_text():
     assert "updated to 1.124" in result and "Restart" in result
 
 
-def test_only_immutable_github_commits(distribution):
+def test_unknown_project_and_invalid_digests_are_rejected(distribution):
     _, _, responses = distribution
-    for value in ("main", "../updates", "https://example.com", "ab" * 19, None):
-        info = json.loads(responses[updater.MANIFEST])
-        info["revision"] = value
-        responses[updater.MANIFEST] = json.dumps(info).encode()
-        with pytest.raises(ValueError, match="revision"):
+    project = responses[updater.PROJECT]
+    for before, after in [(b"ida-auto-mcp", b"other-app"), (b"[tool.ida-auto-mcp.files]", b"[unrelated]"),
+                          (hashlib.sha256(b"").hexdigest().encode(), b"invalid")]:
+        responses[updater.PROJECT] = project.replace(before, after)
+        with pytest.raises(ValueError):
             updater.prepare("install")
 
 
