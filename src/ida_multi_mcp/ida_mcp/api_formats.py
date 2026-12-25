@@ -35,14 +35,14 @@ def _undoable(result, apply):
     import ida_undo
 
     token = "ida-auto-mcp-" + uuid.uuid4().hex
-    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+    if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
     try:
         apply()
         api_types._invalidate_type_users()
-        return dict(result, applied=True, undo_token=token)
+        return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token))
     except BaseException as exc:
-        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         if isinstance(exc, (ValueError, RuntimeError, IDAError)):
             return dict(result, applied=False, reason=str(exc), rolled_back=rolled_back)
         raise

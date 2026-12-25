@@ -68,6 +68,13 @@ def test_resume_at_first_unfinished_function(scanner, kind):
     if kind == "native":
         assert page["errors"] == [{"addr": "0x20", "error": "timeout"}]
     scanner["time"].monotonic = lambda: 0
+    if kind == "native":
+        repeated = scanner["decomp_scan"](**args, offset=1)
+        assert repeated["next_offset"] == 1
+        tail = scanner["decomp_scan"](**args, offset=1, skip_failed=repeated["errors"])
+        assert tail["errors"] == page["errors"] and tail["functions_skipped"] == 1
+        assert tail["functions_scanned"] == 1 and tail["next_offset"] is None
+        assert [x["ea"] for x in tail["findings"]] == ["0x30"]
     kind = "retry"
     retry = scanner["decomp_scan"](**args, offset=page["next_offset"])
     assert [r["ea"] for r in retry["findings"]] == ["0x20", "0x30"]

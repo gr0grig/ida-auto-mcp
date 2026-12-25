@@ -15,6 +15,7 @@ from typing import Annotated, Any, TypedDict
 
 import ida_hexrays
 import ida_typeinf
+from . import compat
 import ida_funcs
 import idaapi
 import idautils
@@ -461,7 +462,7 @@ def _parse_func_tinfo(signature_text: str) -> ida_typeinf.tinfo_t:
     text = signature_text.strip()
     if not text:
         raise ValueError("Function signature is required")
-    tif = ida_typeinf.tinfo_t(text, None, ida_typeinf.PT_SIL)
+    tif = compat.SDK.type_info(text)
     if not tif.is_func():
         raise ValueError(f"Not a function type: {signature_text!r}")
     return tif

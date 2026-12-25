@@ -554,12 +554,16 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
     if not 1 <= depth <= 8 or (argument >= 0) == (global_ea is not None):
         raise w.IDAError("Follow one argument or global at depth 1..8")
     root = ("global", global_ea) if global_ea is not None else ("arg", argument)
-    queue = deque((ea, root, []) for ea in entries)
+    queue = deque((ea, root, [], {}, set()) for ea in entries)
+    clipped = False
+    traversed = 0
     seen = set()
     rows, errors = [], []
-    while queue and len(seen) < 200 and len(rows) < 1000:
-        ea, wanted, path = queue.popleft()
-        if (ea, wanted) in seen:
+    while queue and traversed < 200 and len(rows) < 1000:
+        ea, wanted, path, values, ancestors = queue.popleft()
+        traversed += 1
+        if (ea, wanted) in ancestors:
+            clipped = True
             continue
         seen.add((ea, wanted))
         operation_progress(ea)
@@ -567,19 +571,27 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
             cf = w._tree(ea)
             resolve = alias_origins(cf)
             parents = w._parents(cf)
+
+            def constant(node):
+                if node.op == hx.cot_num:
+                    return _text(node, cf)
+                if node.op == hx.cot_var:
+                    source = resolve(node)
+                    if source and source[0] == "arg":
+                        return values.get(source[1])
+                return None
             for item in cf.treeitems:
                 if not item.is_expr():
                     continue
                 expr = item.cexpr
-                if expr.op == hx.cot_call and len(path) < depth:
+                if expr.op == hx.cot_call:
                     callee = _bare(expr.x)
-                    if callee.op != hx.cot_obj:
-                        continue
-                    target = ida_funcs.get_func(callee.obj_ea)
-                    if not target or target.start_ea != callee.obj_ea:
-                        continue
+                    target = ida_funcs.get_func(callee.obj_ea) if callee.op == hx.cot_obj else None
                     for i, arg in enumerate(expr.a):
-                        if resolve(arg) == wanted and len(queue) < 2048:
+                        if resolve(arg) == wanted:
+                            if not target or target.start_ea != callee.obj_ea or len(path) >= depth or len(queue)>=2048:
+                                clipped = True
+                                continue
                             queue.append(
                                 (
                                     target.start_ea,
@@ -593,6 +605,8 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
                                             expression=_text(arg, cf),
                                         )
                                     ],
+                                    {j:constant(x) for j,x in enumerate(expr.a)},
+                                    ancestors | {(ea,wanted)},
                                 )
                             )
                     continue
@@ -615,7 +629,11 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
                 if writes_only and role not in ("write", "read_write"):
                     continue
                 if role in ("write", "read_write") and hx.is_assignment(parent.op):
-                    row["value"] = _text(parent.y, cf)
+                    literal = constant(parent.y) if parent.op == hx.cot_asg else None
+                    row["value"] = literal or _text(parent.y, cf)
+                    row["value_known"] = literal is not None
+                elif role == "read_write":
+                    row["value_known"] = False
                 rows.append(
                     dict(
                         row,
@@ -633,7 +651,7 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
         except Exception as exc:
             errors.append(dict(addr=hex(ea), error=str(exc)))
     return dict(
-        rows=rows, functions_scanned=len(seen), errors=errors, truncated=bool(queue or len(rows) >= 1000)
+        rows=rows, functions_scanned=len(seen), errors=errors, truncated=bool(clipped or errors or queue or len(rows) >= 1000)
     )
 
 

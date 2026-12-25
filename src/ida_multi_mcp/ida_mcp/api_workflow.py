@@ -125,6 +125,12 @@ def name_library(
         raise IDAError("Missing library")
     result = dict(path=str(path), next_offset=following, examined=len(entries), arch=arch)
     candidates, conflicts, skipped, pending, state = [], [], [], [], []
+    # Resolve duplicate targets against the whole requested selection even
+    # when only a page of proposals is returned. Never change off-page rows.
+    universe = entries
+    if not exporting and (offset or following is not None):
+        universe = ([parse_address(a) for a in dict.fromkeys([addrs] if isinstance(addrs, str) else addrs)]
+                    if addrs is not None else list(idautils.Functions()))
     with closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")
         if exporting:
@@ -147,7 +153,7 @@ def name_library(
                 if not features:
                     raise IDAError("Re-export all sources before fuzzy matching")
                 indexed.append(dict(json.loads(features), addr=str(rid)))
-            queries = [_transfer_record(ea) for ea in entries]
+            queries = [_transfer_record(ea) for ea in universe]
             for pair in match_functions([r for r in queries if "digest" in r], indexed):
                 if pair["kind"] == "similar":
                     fuzzy_pairs[pair["source"]] = pair
@@ -261,7 +267,26 @@ def name_library(
                 pending.append(row)
         if exporting:
             return dict(result, exported=len(entries) - len(skipped), skipped=skipped)
-    duplicates = Counter(r["item"].get("name") for r in pending)
+        duplicates = Counter(r["item"].get("name") for r in pending)
+        if universe is not entries and any(duplicates):
+            page = set(entries)
+            for ea in universe:
+                if ea in page:
+                    continue
+                operation_progress(ea)
+                raw, shape = _library_key(ea)
+                targets = []
+                for column, key in (("raw", raw), ("shape", shape if normalized else "")):
+                    if not key:
+                        continue
+                    targets = db.execute(f"SELECT DISTINCT name FROM symbols_v1 WHERE arch=? AND {column}=?", (arch,key)).fetchall()
+                    if targets:
+                        break
+                if not targets and hex(ea) in fuzzy_pairs:
+                    targets = db.execute("SELECT name FROM symbols_v1 WHERE arch=? AND rowid=?", (arch,int(fuzzy_pairs[hex(ea)]["target"]))).fetchall()
+                for (target,) in targets:
+                    if target in duplicates:
+                        duplicates[target] += 1
     for row in pending:
         item = row["item"]
         if item.get("name") and duplicates[item["name"]] > 1:
@@ -564,15 +589,22 @@ def build_struct(
     )
 
 
-def _header_blocks(text):
+def _header_blocks(text, *, definitions=False):
     # Split C declarations only at top level. Keep offsets stable for diagnostics.
     start, line, level = 0, 1, 0
     pieces = re.finditer(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{};]', text, re.S)
     for m in pieces:
         if m[0] == "{":
+            if level == 0:
+                prefix = text[start:m.start()]
+                body = definitions and prefix.rstrip().endswith(")") and "=" not in prefix
             level += 1
         elif m[0] == "}":
             level -= 1
+            if level == 0 and body:
+                yield line + prefix[:len(prefix) - len(prefix.lstrip())].count("\n"), prefix.strip() + ";"
+                line += text[start:m.end()].count("\n")
+                start = m.end()
         elif m[0] == ";" and level == 0:
             block = text[start : m.end()]
             yield line + len(block[: len(block) - len(block.lstrip())].split("\n")) - 1, block.strip()
@@ -633,11 +665,11 @@ def apply_header(
     overwrite: bool = False,
     thunks: bool = True,
 ) -> dict:
-    """Apply standalone C function declarations by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default."""
+    """Apply preprocessed C declarations or ordinary function definitions by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default."""
     if not header.strip() or len(header) > 1048576 or re.search(r"(?m)^\s*#", header):
         raise IDAError("Expected up to 1 MiB of preprocessed declarations")
     rows = []
-    for line, declaration in _header_blocks(header):
+    for line, declaration in _header_blocks(header, definitions=True):
         result = dict(line=line)
         rows.append(result)
         try:
@@ -841,10 +873,46 @@ def _role_name(name):
     return re.sub(r"\W+", "_", name).strip("_")[:80] or None
 
 
+def _induction_variables(cf):
+    """Require the same integer in the loop test and a constant-step update."""
+    comparisons = {hx.cot_ne,hx.cot_eq,hx.cot_slt,hx.cot_sle,hx.cot_sgt,hx.cot_sge,
+                   hx.cot_ult,hx.cot_ule,hx.cot_ugt,hx.cot_uge}
+
+    class Updates(hx.ctree_visitor_t):
+        def __init__(self):
+            super().__init__(hx.CV_FAST)
+            self.steps = set()
+
+        def visit_expr(self, e):
+            if (e.op in (hx.cot_preinc,hx.cot_postinc,hx.cot_predec,hx.cot_postdec)
+                    or (e.op in (hx.cot_asgadd,hx.cot_asgsub) and _bare(e.y).op == hx.cot_num)):
+                if e.x.op == hx.cot_var and e.x.type.is_integral():
+                    self.steps.add(e.x.v.idx)
+            return 0
+
+    loops = {hx.cit_for:"cfor", hx.cit_while:"cwhile", hx.cit_do:"cdo"}
+    for item in cf.treeitems:
+        if item.op not in loops:
+            continue
+        loop = getattr(item.cinsn, loops[item.op])
+        condition = _bare(loop.expr)
+        if condition.op not in comparisons:
+            continue
+        tested = {x.v.idx for x in (_bare(condition.x),_bare(condition.y)) if x.op == hx.cot_var}
+        updates = Updates()
+        if item.op == hx.cit_for and loop.step.op != hx.cot_empty:
+            updates.apply_to(loop.step, None)
+        else:
+            updates.apply_to(loop.body, None)
+        yield from tested & updates.steps
+
+
 def _suggestions(cf):
     from .api_decomp_scan import _function_details
 
     votes = defaultdict(set)
+    for idx in _induction_variables(cf):
+        votes[idx].add(("index", "loop test and constant step"))
     for item in cf.treeitems:
         if not item.is_expr():
             continue
@@ -876,9 +944,6 @@ def _suggestions(cf):
                 name = _role_name(param.name)
                 if name and var.op == hx.cot_var:
                     votes[var.v.idx].add((name, "named parameter"))
-        elif e.op in (hx.cot_postinc, hx.cot_preinc, hx.cot_asgadd):
-            if e.x.op == hx.cot_var and e.x.type.is_integral():
-                votes[e.x.v.idx].add(("index", "incremented integer"))
     reserved = {v.name for v in cf.get_lvars()}
     for idx, choices in votes.items():
         var = cf.get_lvars()[idx]
@@ -1042,6 +1107,7 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
         entries.extend(page)
     entries = dict.fromkeys(entries)
     proposals = defaultdict(list)
+    name_votes = defaultdict(set)
     for ea in entries:
         operation_progress(ea)
         cf = _tree(ea)
@@ -1082,7 +1148,7 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                         inferred[index] = (ti.tinfo_t(var.type()), var.name if var.has_user_name else "")
                 if not inferred:
                     continue
-            if direction == "to_callee" and (declared or not ida_funcs.get_func(dest)):
+            if direction == "to_callee" and ((declared and not names) or not ida_funcs.get_func(dest)):
                 continue
             details = _function_details(declared or call.a.functype)
             for index, (arg, param) in enumerate(zip(call.a, details or ())):
@@ -1093,6 +1159,17 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                 if source.op != hx.cot_var:
                     continue
                 var = cf.get_lvars()[source.v.idx]
+                if names and not byref and source.v.idx in cf.argidx and var.type().equals_to(param.type):
+                    src_index = list(cf.argidx).index(source.v.idx)
+                    address, pos, label = ((ea, src_index, param.name) if direction == "to_caller"
+                                           else (dest, index, var.name))
+                    current = _type_at(address)
+                    args = _function_details(current) if current and current.is_func() else None
+                    if (args and pos < len(args) and not args[pos].name and _role_name(label)
+                            and not _library(address) and not (direction == "to_caller" and var.has_user_name)):
+                        name_votes[address, pos].add(_role_name(label))
+                if direction == "to_callee" and declared:
+                    continue
                 if direction == "to_caller":
                     if inferred and index not in inferred:
                         continue
@@ -1158,13 +1235,30 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                     args[slot].name = row["name"]
         except (ValueError, IDAError, RuntimeError) as exc:
             row["error"] = str(exc)
+    for (ea, slot), choices in name_votes.items():
+        if len(choices) != 1 or ea in prototypes:
+            continue
+        name = next(iter(choices))
+        cf = _tree(ea)
+        if slot >= len(cf.argidx) or cf.get_lvars()[cf.argidx[slot]].has_user_name or cf.get_lvars()[cf.argidx[slot]].name == name:
+            continue
+        args = _function_details(_type_at(ea))
+        if args[slot].name or any(arg.name == name for arg in args):
+            continue
+        var = cf.get_lvars()[cf.argidx[slot]]
+        row = dict(addr=hex(ea), name_only=True, name=name, slot=slot, status="preview")
+        if not preview:
+            api_modify._rename_local(ea, local_id(ea, var), name)
+            fresh = _tree(ea)
+            row["status"] = "applied" if fresh.get_lvars()[fresh.argidx[slot]].name == name else "readback_failed"
+        rows.append(row)
     for ea, details in prototypes.items():
         if not details or any(r["addr"] == hex(ea) and ("error" in r or "conflict" in r) for r in rows):
             continue
         signature = ti.tinfo_t()
         if signature.create_func(details):
             rows.append(_install_prototype(ea, signature, preview, False))
-    if prototypes and not preview:
+    if (prototypes or name_votes) and not preview:
         api_types._invalidate_type_users()
     return dict(preview=preview, proposals=rows)
 
@@ -1243,7 +1337,7 @@ def merge_stack_locals(
     if indices and not clear_saved:
         raise IDAError("Saved overrides present. Review the range and specify clear_saved to remove them.")
     token = "ida-auto-mcp-" + uuid.uuid4().hex
-    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+    if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
     try:
         if indices:
@@ -1269,9 +1363,9 @@ def merge_stack_locals(
         ]
         if len(observed) != 1 or observed[0]["width"] != size:
             raise ValueError(f"Hex-Rays did not confirm one {size}-byte local: {observed}")
-        return dict(result, applied=True, undo_token=token, local=observed[0])
+        return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
     except BaseException as exc:
-        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         if indices:
             hx.save_user_lvar_settings(ea, previous)
             hx.mark_cfunc_dirty(ea)
@@ -1768,7 +1862,7 @@ def set_switch(
     if previous and not replace:
         raise IDAError("Review existing metadata and pass replace=true")
     token = "ida-auto-mcp-" + uuid.uuid4().hex
-    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+    if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
     try:
         if previous and set(_case_map(ea, previous).values()) != set(expected.values()):
@@ -1784,9 +1878,9 @@ def set_switch(
         values = {int(value) & 0xFFFFFFFFFFFFFFFF for arm in switches[0].cases for value in arm.values}
         if not values or not values.issubset({n & 0xFFFFFFFFFFFFFFFF for n in expected}):
             raise IDAError("Unexpected pseudocode case labels")
-        return dict(result, applied=True, undo_token=token, rendered_cases=len(values))
+        return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), rendered_cases=len(values))
     except BaseException as exc:
-        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         hx.mark_cfunc_dirty(f.start_ea)
         if isinstance(exc, (ValueError, RuntimeError, IDAError)):
             return dict(result, reason=str(exc), rolled_back=rolled_back)

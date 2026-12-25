@@ -134,7 +134,7 @@ def machine(func, details=None, caller_limit=64):
             for op in ins.ops:
                 if op.type == ida_ua.o_void:
                     break
-                if op.type != ida_ua.o_displ:
+                if op.type != ida_ua.o_displ and not (mnemonic == "lea" and op.type == ida_ua.o_mem):
                     continue
                 text = idc.print_operand(ea, op.n)
                 regs = _registers(text)

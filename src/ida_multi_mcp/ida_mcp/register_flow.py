@@ -50,6 +50,8 @@ class RegisterFlow:
         self.events = defaultdict(list)
         self.arguments = {}
         self.candidates = []
+        self.split = {}
+        self.pending = None
         for i, arg in enumerate(details or []):
             if arg.argloc.is_reg1():
                 self.arguments[i] = (
@@ -62,11 +64,14 @@ class RegisterFlow:
 
     def block(self, b):
         self.node = b.id
+        self.split.clear()
         if b.start_ea == self.entry:
             self.start = b.id
         self.succ[b.id] = [s.id for s in b.succs()]
 
     def boundary(self, ea, kind):
+        self.split.clear()
+        self.pending = None
         self.events[self.node].append((ea, kind, None, None, None, None))
 
     def instruction(self, ins, reads, writes, loaded):
@@ -82,11 +87,36 @@ class RegisterFlow:
             copy = (dst.reg, src.reg)
         if op.startswith(("cmov", "cmpxchg")):
             reads = reads | writes.keys()
+        if (
+            op == "add"
+            and dst.type == src.type == ida_ua.o_reg
+            and dst.reg != src.reg
+            and all(ida_ua.get_dtype_size(x.dtype) == self.size for x in (dst, src))
+        ):
+            for scaled, base in ((dst.reg, src.reg), (src.reg, dst.reg)):
+                if scaled in self.split:
+                    row = self.split[scaled]
+                    self.candidates.append(
+                        (
+                            self.node,
+                            len(self.events[self.node]),
+                            {base},
+                            dict(row, combined_at=hex(ins.ea)),
+                            False,
+                        )
+                    )
+        for reg in writes:
+            self.split.pop(reg, None)
+        if op == "lea" and dst.type == ida_ua.o_reg and ida_ua.get_dtype_size(dst.dtype) == self.size:
+            if self.pending:
+                self.split[dst.reg] = self.pending
+        self.pending = None
         self.events[self.node].append((ins.ea, "step", reads, writes, loaded, copy))
 
     def displacement(self, ea, op, regs, text, flags, base):
         import re
 
+        original = regs
         regs = {
             r
             for r in regs
@@ -95,6 +125,22 @@ class RegisterFlow:
         ref = ida_nalt.refinfo_t()
         formatted = ida_bytes.is_off(flags, op.n)
         image = bool(formatted and ida_nalt.get_refinfo(ref, ea, op.n) and ref.base == base)
+        if (
+            not regs
+            and len(original) == 1
+            and base
+            and op.n == 1
+            and 0 < op.addr < 1 << 32
+            and ida_bytes.is_mapped(base + op.addr)
+        ):
+            self.pending = dict(
+                addr=hex(ea),
+                operand=op.n,
+                base=hex(base),
+                target=hex(base + op.addr),
+                expression=text,
+                formatted=formatted,
+            )
         if not regs or not base or not 0 < op.addr < 1 << 32 or not ida_bytes.is_mapped(base + op.addr):
             return
         self.candidates.append(

@@ -192,7 +192,7 @@ def apply_annotations(
         import ida_undo
         import uuid
         token = "ida-auto-mcp-" + uuid.uuid4().hex
-        if not ida_undo.create_undo_point("ida-auto-mcp", token):
+        if not compat.SDK.create_undo(ida_undo, token):
             raise IDAError("IDA undo is unavailable. No edits made.")
     for i, item in enumerate(items):
         try:
@@ -204,7 +204,7 @@ def apply_annotations(
         if token and not rows[-1]["ok"]:
             break
     result = dict(dry_run=dry_run, ok=all(row["ok"] for row in rows), results=rows)
-    if token and ida_undo.get_undo_action_label() == token:
+    if token and compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo):
         if result["ok"]:
             result["undo_token"] = token
         else:
@@ -216,8 +216,9 @@ def apply_annotations(
 
 def _undo(token):
     import ida_undo
-    if not token.startswith("ida-auto-mcp-") or ida_undo.get_undo_action_label() != token:
+    if not token.startswith("ida-auto-mcp-") or compat.SDK.current_undo(ida_undo) != token:
         raise IDAError("Undo point is stale or no longer at the top")
+    compat.SDK.finish_undo(ida_undo, None)
     ok = ida_undo.perform_undo()
     if ok:
         api_core.invalidate_funcs_cache()
@@ -455,11 +456,18 @@ def _call_row(cf, expr):
 
 @tool
 @idasync
-def call_arguments(addr: str, mode: str = "callers", offset: int = 0, count: int = 25, arg_index: int = -1) -> dict:
-    """Read direct callers or outgoing calls with effective types and arguments. Select arg_index >= 0 for one argument and grouped values on the page. Unresolved references are separate."""
+def call_arguments(addr: str, mode: str = "callers", offset: int = 0, count: int = 25, arg_index: int = -1, whole: bool = False) -> dict:
+    """Read direct callers or outgoing calls with effective types and arguments. Select arg_index >= 0 for one argument and grouped values. Set whole=true with offset=0 to combine all pages, including unresolved references."""
     if arg_index < -1:
         raise IDAError("Expected -1 or a zero-based argument index")
+    if whole and offset:
+        raise IDAError("Use offset=0 with whole=true")
     result = _call_arguments(addr, mode, offset, count)
+    while whole and result["next_offset"] is not None:
+        page = _call_arguments(addr, mode, result["next_offset"], count)
+        result["calls"].extend(page["calls"])
+        result["unresolved"].extend(page["unresolved"])
+        result["next_offset"] = page["next_offset"]
     if arg_index >= 0:
         groups = {}
         for call in result["calls"]:

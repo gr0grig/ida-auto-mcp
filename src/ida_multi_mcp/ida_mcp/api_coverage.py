@@ -96,6 +96,7 @@ def alignment_evidence(ea):
 
 
 def leaf_entries(start, end):
+    import ida_nalt
     if ida_ida.inf_get_procname() != "metapc":
         return
     seg = ida_segment.getseg(start)
@@ -105,11 +106,21 @@ def leaf_entries(start, end):
     raw = ida_bytes.get_bytes(lo, min(seg.end_ea, end + 1) - lo)
     if not raw:
         return
-    for m in re.finditer(rb"(?:(?<=[\x90\xcc][\x90\xcc])|(?<=\xc3)|(?<=\0\0))[^\x00\xff\xcc\x90]", raw):
-        ea = lo + m.start()
+    padded = {lo+m.start() for m in re.finditer(rb"(?:(?<=[\x90\xcc][\x90\xcc])|(?<=\xc3)|(?<=\0\0))[^\x00\xff\xcc\x90]", raw)}
+    for ea in sorted(padded | set(range((start+15)&~15,end,16))):
+        aligned_only = ea not in padded
+        if aligned_only:
+            # Require a stack argument load, a plausible complete body and
+            # anonymous byte storage. Never start within a typed data item.
+            head = ida_bytes.get_item_head(ea)
+            flags = ida_bytes.get_flags(head)
+            if (not ida_bytes.is_byte(flags) or ida_bytes.has_user_name(flags) or ida_nalt.has_ti(head)
+                    or ida_bytes.is_strlit(flags)
+                    or not re.match(rb"(?:[\x40-\x4f])?\x8b[\x44\x4c\x54\x5c\x64\x6c\x74\x7c]\x24[\x04-\x7f]", raw[ea-lo:])):
+                continue
         if not start <= ea < end:
             continue
-        if raw[m.start()-1] == 0 and ea % 4:
+        if raw[ea-lo-1] == 0 and ea % 4:
             continue
         pos = ea
         for i in range(32):
@@ -117,14 +128,14 @@ def leaf_entries(start, end):
             if (
                 pos >= seg.end_ea
                 or ida_funcs.get_fchunk(pos)
-                or ida_bytes.is_code(ida_bytes.get_flags(pos))
+                or ida_bytes.is_code(ida_bytes.get_flags(ida_bytes.get_item_head(pos)))
                 or not ida_ua.decode_insn(ins, pos)
                 or pos + ins.size > seg.end_ea
             ):
                 break
             pos += ins.size
             if ins.get_canon_mnem() in ("ret", "retn"):
-                if i:
+                if i and (not aligned_only or (i>=2 and pos<=ida_bytes.get_item_end(head))):
                     yield ea, pos
                 break
             if ins.get_canon_mnem() in ("int", "int3", "hlt", "ud2") or ins.get_canon_feature() & (

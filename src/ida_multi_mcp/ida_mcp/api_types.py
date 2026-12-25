@@ -683,7 +683,7 @@ def _set_local_type(ea, edit):
     name_before = var.name
     tif = ida_typeinf.tinfo_t()
     if not tif.get_named_type(None, edit["ty"]):
-        tif = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
+        tif = compat.SDK.type_info(edit["ty"])
     if not var.accepts_type(tif):
         raise ValueError("Hex-Rays cannot apply the requested type to this local")
     saved = ida_hexrays.lvar_saved_info_t()
@@ -1050,7 +1050,7 @@ def _set_field_type(edit):
         raise ValueError(f"Expected type is stale; current type is {member.type}")
     new_type = ida_typeinf.tinfo_t()
     if not new_type.get_named_type(None, edit["ty"]):
-        new_type = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
+        new_type = compat.SDK.type_info(edit["ty"])
     old_bits = member.size
     new_bits = new_type.get_size() * 8
     before = _member_layout(owner)

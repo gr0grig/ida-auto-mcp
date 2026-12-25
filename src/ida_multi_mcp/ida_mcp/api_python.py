@@ -75,7 +75,7 @@ def _python_context_info(context_id: str, record: dict, include_variables: bool 
               "executions": record["executions"], "last_status": record["last_status"],
               "variable_count": len(names)}
     if record.get("checkpoints"):
-        result["checkpoints"] = {k:dict(next_index=v["next_index"],total=v["total"]) for k,v in record["checkpoints"].items()}
+        result["checkpoints"] = {k:_job_state(v) for k,v in record["checkpoints"].items()}
     if include_variables:
         # Do not call repr() on stored IDA objects just to inspect a context.
         result["variables"] = [{"name": name, "type": type(namespace[name]).__name__}
@@ -167,7 +167,8 @@ def _optional_ida_import(module_name):
 
 
 @contextmanager
-def _silent_type_declarations():
+def _silent_type_declarations(namespace=None):
+    import sys
     """Keep IDAPython's native type class and silence C parsing on the request thread."""
     cls = ida_typeinf.tinfo_t
     original = cls.__init__
@@ -183,6 +184,8 @@ def _silent_type_declarations():
         original(instance, *args, **kwargs)
 
     patched = []
+    aliases = {}
+    wrappers = {}
 
     def suppress(name,fn):
         def blocked(*args,**kwargs):
@@ -211,22 +214,40 @@ def _silent_type_declarations():
                         _modal_dialogs(dialog["token"])
                 return 100
             timer=ida_kernwin.register_timer(100,dismiss_known)
-        for module in (ida_name, idc, idaapi,ida_kernwin):
+        modules = (ida_name, idc, idaapi, ida_kernwin, sys.modules.get("_ida_kernwin"))
+        for module in modules:
+            if module is None:
+                continue
             for name in dir(module):
-                if not (name.startswith("ask_") or name in ("warning","info","messagen")):
+                if not (name.lstrip("_").startswith("ask_") or name in ("warning","info","messagen")):
                     continue
                 fn=getattr(module,name)
                 if callable(fn):
                     patched.append((module,name,fn))
-                    setattr(module,name,suppress(name,fn))
+                    wrappers[id(fn)] = suppress(name,fn)
+                    setattr(module,name,wrappers[id(fn)])
             fn = getattr(module, "set_name", None)
             if callable(fn):
                 patched.append((module, "set_name",fn))
-                module.set_name = silent(fn)
+                wrappers[id(fn)] = module.set_name = silent(fn)
+        if namespace is not None:
+            for key, value in list(namespace.items()):
+                if id(value) in wrappers:
+                    replacement = wrappers[id(value)]
+                    aliases[key] = (value, replacement)
+                    namespace[key] = replacement
         cls.__init__ = initialize
         yield
     finally:
         cls.__init__ = original
+        for key,(original_fn,replacement) in aliases.items():
+            if namespace.get(key) is replacement:
+                namespace[key] = original_fn
+        if namespace is not None:
+            originals = {id(wrappers[id(fn)]):fn for _,_,fn in patched}
+            for key, value in list(namespace.items()):
+                if id(value) in originals:
+                    namespace[key] = originals[id(value)]
         for module, name,fn in reversed(patched):
             setattr(module,name,fn)
         if timer is not None:
@@ -255,7 +276,12 @@ def _checkpoint_script(code, namespace):
         def visit_For(self, node):
             self.loops += 1
             self.generic_visit(node)
-            node.body.append(ast.Expr(ast.Yield(ast.Constant(None))))
+            # Keep the actual iterator suspended at the failed iteration.
+            # Resuming requires an explicit skip, since writes may have run.
+            marker = "_mcp_error_" + uuid.uuid4().hex
+            handler = ast.ExceptHandler(ast.Name("Exception", ast.Load()), marker,
+                                        [ast.Expr(ast.Yield(ast.Name(marker, ast.Load())))])
+            node.body = [ast.Try(node.body, [handler], [ast.Expr(ast.Yield(ast.Constant(None)))], [])]
             return node
 
         visit_While = visit_For
@@ -277,6 +303,15 @@ def _checkpoint_script(code, namespace):
     return local["_run_script"]()
 
 
+def _job_state(job):
+    actions = (["restart"] if job.get("failed") else
+               (["skip", "restart"] if "iterator" in job else ["retry", "skip", "restart"])
+               if job.get("interrupted") else ["resume", "restart"])
+    return dict(next_index=job["next_index"], total=job["total"],
+                interrupted=bool(job.get("failed") or job.get("interrupted")),
+                skipped=job.get("skipped", []), actions=actions)
+
+
 def _resume_script(job, code, namespace, batch_size, deadline):
     if job.get("failed"):
         raise ValueError("Interrupted script cannot resume. Inspect side effects and start a new checkpoint")
@@ -288,7 +323,7 @@ def _resume_script(job, code, namespace, batch_size, deadline):
         if time.monotonic() >= deadline:
             break
         try:
-            next(job["iterator"])
+            failure = next(job["iterator"])
         except StopIteration as stop:
             del job["iterator"]
             job["total"] = job["next_index"]
@@ -297,6 +332,9 @@ def _resume_script(job, code, namespace, batch_size, deadline):
             job["failed"] = True
             job.pop("iterator", None)
             raise
+        if failure is not None:
+            job["interrupted"] = True
+            raise failure
         job["next_index"] += 1
     return ""
 
@@ -383,6 +421,7 @@ def py_eval(
     save_as: Annotated[str, "Store the result under this context variable and return a bounded summary"] = "",
     data: Annotated[dict | list | None, "Structured JSON input available as mcp_data for this evaluation"] = None,
     checkpoint: Annotated[str, "Context job name. With list data run code per mcp_item and mcp_index. Without data resume ordinary for/while loops in memory. Repeat identical input to continue."] = "",
+    checkpoint_action: Annotated[str, "resume continues completed batches. After an interrupted unit inspect side effects before retry (list only) or skip. restart explicitly repeats the entire script in the same context."] = "resume",
     batch_size: Annotated[int, "Checkpoint items per call (1..1000)"] = 100,
     timeout_sec: Annotated[int, "Optional per-call timeout in seconds (1..240), otherwise the server default"] = 15,
 ) -> dict:
@@ -547,10 +586,20 @@ def py_eval(
             stamp = hashlib.sha256(json.dumps([code,data],sort_keys=True,allow_nan=False).encode()).hexdigest()
             if checkpoint not in jobs and len(jobs)>=32:
                 raise ValueError("Reset this context before creating additional checkpoints")
+            if checkpoint_action == "restart":
+                jobs.pop(checkpoint, None)
             if checkpoint in jobs and jobs[checkpoint]["stamp"]!=stamp:
                 raise ValueError("Checkpoint code or data changed. Use a new checkpoint name")
             job = jobs.setdefault(checkpoint,dict(stamp=stamp,next_index=0,total=len(data) if data is not None else None))
-        with _silent_type_declarations():
+            if checkpoint_action not in _job_state(job)["actions"]:
+                raise ValueError("Check checkpoint actions before continuing. Interrupted writes may have partial effects.")
+            if checkpoint_action == "skip":
+                job.setdefault("skipped", []).append(job["next_index"])
+                job["next_index"] += 1
+            job.pop("interrupted", None)
+        elif checkpoint_action != "resume":
+            raise ValueError("checkpoint_action requires a checkpoint")
+        with _silent_type_declarations(exec_globals):
             if job and data is None:
                 start = job["next_index"]
                 result_value = _resume_script(job,code,exec_globals,batch_size,deadline)
@@ -563,8 +612,10 @@ def py_eval(
                         if time.monotonic()>=deadline:
                             break
                         exec_globals.update(mcp_index=idx,mcp_item=data[idx],mcp_data=data)
+                        job["interrupted"] = True
                         result_value = _execute_py_eval_code(code,exec_globals,persistent=True)
                         job["next_index"] = idx+1
+                        job.pop("interrupted", None)
                 finally:
                     for key in ("mcp_index","mcp_item","mcp_data"):
                         exec_globals.pop(key,None)
@@ -596,7 +647,7 @@ def py_eval(
             "stderr": stderr_text,
         }
         if job:
-            result.update(checkpoint=checkpoint, next_index=job["next_index"], total=job["total"],
+            result.update(checkpoint=checkpoint, **_job_state(job),
                           complete=job["next_index"]==job["total"], processed=job["next_index"]-start)
         if context is not None:
             result["context_id"] = context_id
@@ -610,7 +661,7 @@ def py_eval(
             raise
 
         result = {
-            **({"checkpoint":checkpoint,"next_index":job["next_index"],"complete":False} if job else {}),
+            **({"checkpoint":checkpoint,**_job_state(job),"complete":False} if job else {}),
             "result": "",
             "stdout": stdout_capture.getvalue(),
             "stderr": stderr_capture.getvalue() + traceback.format_exc(),

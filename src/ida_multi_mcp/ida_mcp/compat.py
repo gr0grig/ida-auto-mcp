@@ -35,6 +35,7 @@ from ..ida_sdk import parse_kernel_version as _parse_kernel_version  # noqa: F40
 
 _kernel_version = idaapi.get_kernel_version()
 SDK = select_sdk(_kernel_version, ida_typeinf)
+SDK.install_helpers(ida_funcs, ida_nalt)
 IDA_VERSION = SDK.version
 parse_type = SDK.parse_type
 function_signature = SDK.function_signature

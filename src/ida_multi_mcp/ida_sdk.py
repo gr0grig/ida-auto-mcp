@@ -21,6 +21,9 @@ class SdkAdapter:
         self.version = parse_kernel_version(kernel)
         self.types = types
 
+    def install_helpers(self, funcs, nalt):
+        """Newer SDKs provide their own convenience methods."""
+
     def coroutine_frame_names(self, raw):
         """Prefer the legacy spelling, including for previously saved IDBs."""
         return (re.sub(r"[^\w]", "_", raw) + "_coro_frame_ty", raw + ".coro_frame_ty")
@@ -28,6 +31,21 @@ class SdkAdapter:
     def declare_segmented_callback(self, declaration):
         """Return None to let the regular declaration parser handle this block."""
         return None
+
+    def create_undo(self, undo, token):
+        return undo.create_undo_point("ida-auto-mcp", token)
+
+    def finish_undo(self, undo, token):
+        return token
+
+    def current_undo(self, undo):
+        return undo.get_undo_action_label()
+
+    def type_info(self, text):
+        return self.types.tinfo_t(text, None, self.types.PT_SIL)
+
+    def enum_member(self, typ, name):
+        return typ.get_edm(name)
 
     def parse_type(self, declaration, *, library=None, type_only=False):
         """Return a populated tinfo_t or None. A successful parse may have no name."""
@@ -58,7 +76,7 @@ class SdkAdapter:
             candidate = self.parse_type(text[:pos] + " mcp_function" + text[pos:] + ";")
             if candidate is not None and candidate.is_func() and "".join(str(candidate).split()) == compact:
                 return candidate
-        return self.types.tinfo_t(original, None, self.types.PT_SIL)
+        return self.type_info(original)
 
     def pseudocode_text(self, lines, line):
         if ":" in line and all(
@@ -144,6 +162,7 @@ class Ida92(SdkAdapter):
 
 class Ida91(Ida92):
     """9.1 stores convention and memory model together in cm_t."""
+
     name = "ida-9.1"
 
     def calling_convention(self, details):
@@ -156,13 +175,146 @@ class Ida91(Ida92):
         return self.types.is_user_cc(details.cc)
 
 
+class Ida90(Ida91):
+    """Supply missing Python convenience methods on the original 9.0 SDK."""
+
+    name = "ida-9.0"
+    _guard = None
+    _token = None
+
+    def create_undo(self, undo, token):
+        if hasattr(undo, "get_undo_action_label"):
+            return super().create_undo(undo, token)
+        # 9.0 SP0 accepts the serialized action and label only. Its database
+        # counter does not even change for comments. Invalidate the single
+        # outstanding token on IDB notifications, including undo and close.
+        import ida_idp
+
+        if self._guard is None:
+
+            def invalidate(*args):
+                self._token = None
+                return 0
+
+            base = ida_idp.IDB_Hooks
+            ignore = {"hook", "unhook", "auto_empty", "auto_empty_finally", "flow_chart_created"}
+            hooks = {
+                key: invalidate
+                for key in vars(base)
+                if not key.startswith("_") and key not in ignore and callable(getattr(base, key))
+            }
+            guard = type("UndoGuard", (base,), hooks)()
+            if not guard.hook():
+                return False
+            self._guard = guard
+        self._token = None
+        return undo.create_undo_point(b"ida-auto-mcp\0" + token.encode("ascii") + b"\0")
+
+    def finish_undo(self, undo, token):
+        if not hasattr(undo, "get_undo_action_label"):
+            self._token = token
+        return token
+
+    def current_undo(self, undo):
+        if hasattr(undo, "get_undo_action_label"):
+            return super().current_undo(undo)
+        return self._token
+
+    def type_info(self, text):
+        return self.parse_type(text.rstrip().rstrip(";") + ";") or self.types.tinfo_t()
+
+    def enum_member(self, typ, name):
+        rows = self.types.enum_type_data_t()
+        if typ.get_enum_details(rows):
+            for i, member in enumerate(rows):
+                if member.name == name:
+                    result = self.types.edm_t()
+                    result.swap(member)
+                    return i, result
+        return -1, None
+
+    def install_helpers(self, funcs, nalt):
+        t = self.types
+        cls = getattr(t, "tinfo_t", None)
+        if not isinstance(cls, type):
+            return
+
+        def alignment(obj):
+            rows = t.udt_type_data_t()
+            return rows.effalign if obj.get_udt_details(rows) else 0
+
+        def named(library, name):
+            item = t.tinfo_t()
+            if item.get_named_type(library, name):
+                return item
+
+        def numbered(library):
+            for ordinal in range(1, t.get_ordinal_limit(library)):
+                item = t.tinfo_t()
+                if item.get_numbered_type(library, ordinal):
+                    yield item
+
+        def members(obj):
+            rows = t.udt_type_data_t()
+            if obj.get_udt_details(rows):
+                for member in rows:
+                    result = t.udm_t()
+                    result.swap(member)
+                    yield result
+
+        def field(obj, selector):
+            for i, member in enumerate(members(obj)):
+                if selector in (i, member.name):
+                    return i, member
+            return -1, None
+
+        def at_offset(obj, offset):
+            for i, member in enumerate(members(obj)):
+                if member.offset <= offset < member.offset + member.size:
+                    return i, member
+            return -1, None
+
+        def enum_value(obj, value, bmask=None, serial=0):
+            rows = t.enum_type_data_t()
+            if obj.get_enum_details(rows):
+                for i, member in enumerate(rows):
+                    if member.value == value and (bmask in (None, t.DEFMASK64) or member.bmask == bmask):
+                        if serial == 0:
+                            result = t.edm_t()
+                            result.swap(member)
+                            return i, result
+                        serial -= 1
+            return -1, None
+
+        def prototype(fn):
+            typ = t.tinfo_t()
+            if nalt.get_tinfo(typ, fn.start_ea) and typ.is_func():
+                return typ
+
+        for owner, name, method in (
+            (t.til_t, "get_named_type", named),
+            (t.til_t, "numbered_types", numbered),
+            (cls, "get_alignment", alignment),
+            (cls, "get_edm_by_value", enum_value),
+            (cls, "get_udm", field),
+            (cls, "get_udm_by_offset", at_offset),
+            (cls, "iter_udt", members),
+            (funcs.func_t, "get_name", lambda fn: funcs.get_func_name(fn.start_ea)),
+            (funcs.func_t, "get_prototype", prototype),
+        ):
+            if not hasattr(owner, name):
+                setattr(owner, name, method)
+
+
 class Ida93(Ida92):
     """The 9.3 SDK provides both explicit and resolved convention getters."""
+
     name = "ida-9.3"
 
 
 class Ida94(Ida93):
     """Use the 9.3 API family until the 9.5 PDB and text changes."""
+
     name = "ida-9.4"
 
     def pseudocode_text(self, lines, line):
@@ -170,7 +322,11 @@ class Ida94(Ida93):
         # the semantic spans used by 9.5. Keep real comments and literals.
         if ":" in line:
             marker = lines.SCOLOR_ON + lines.SCOLOR_ADDR
-            start = re.escape(marker) + r"000000008[0-9A-Fa-f]{7}" + re.escape(lines.SCOLOR_ON + lines.SCOLOR_AUTOCMT)
+            start = (
+                re.escape(marker)
+                + r"000000008[0-9A-Fa-f]{7}"
+                + re.escape(lines.SCOLOR_ON + lines.SCOLOR_AUTOCMT)
+            )
             end = lines.SCOLOR_OFF + lines.SCOLOR_AUTOCMT + marker + "0000000080000000 "
             line = re.sub(start + r"[\w$]+:" + re.escape(end), "", line)
         return lines.tag_remove(line)
@@ -208,8 +364,12 @@ class Ida95(SdkAdapter):
         if ptr.set_named_type(None, name) != t.TERR_OK:
             raise ValueError(f"Failed to install {name}")
         saved = t.tinfo_t()
-        if (not saved.get_named_type(name) or not saved.is_funcptr() or saved.get_size() != width
-                or not saved.get_pointed_object().equals_to(fn)):
+        if (
+            not saved.get_named_type(name)
+            or not saved.is_funcptr()
+            or saved.get_size() != width
+            or not saved.get_pointed_object().equals_to(fn)
+        ):
             raise ValueError(f"Callback readback failed for {name}")
         return 0
 
@@ -222,7 +382,7 @@ class Ida95(SdkAdapter):
         return super()._signature(text, original)
 
 
-_ADAPTERS = {(9, 1): Ida91, (9, 2): Ida92, (9, 3): Ida93, (9, 4): Ida94, (9, 5): Ida95}
+_ADAPTERS = {(9, 0): Ida90, (9, 1): Ida91, (9, 2): Ida92, (9, 3): Ida93, (9, 4): Ida94, (9, 5): Ida95}
 
 
 def select_sdk(kernel, types) -> SdkAdapter:

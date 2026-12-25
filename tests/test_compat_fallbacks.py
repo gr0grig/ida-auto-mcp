@@ -257,7 +257,7 @@ def test_type_guess_reports_legacy_source_only_on_success(load):
         ("9.1", "ida-9.1", (9, 1, 0)),
         ("9.3", "ida-9.3", (9, 3, 0)),
         ("9.4", "ida-9.4", (9, 4, 0)),
-        ("9.0", "generic", (9, 0, 0)),
+        ("9.0", "ida-9.0", (9, 0, 0)),
         ("10.0", "generic", (10, 0, 0)),
         ("unavailable", "generic", (0, 0, 0)),
     ],

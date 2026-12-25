@@ -259,7 +259,7 @@ def _switch_cases(switch, enum_type=None):
                 for part in label.split("|"):
                     name = part.strip().split("::")[-1]
                     if name.isidentifier():
-                        idx, member = enum_type.get_edm(name)
+                        idx, member = compat.SDK.enum_member(enum_type, name)
                         if idx >= 0:
                             residual &= ~member.value
                 row["residual_bits"] = hex(residual)
@@ -416,7 +416,7 @@ def set_pseudocode_constant(
             raise IDAError("Expected a bitmask enum")
         member_value = 0
         for label in labels:
-            idx, edm = tif.get_edm(label)
+            idx, edm = compat.SDK.enum_member(tif, label)
             if idx < 0 or not edm:
                 raise IDAError("Unknown enum member")
             member_value |= edm.value
