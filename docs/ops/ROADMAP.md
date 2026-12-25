@@ -12,6 +12,7 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 3. Automate the doc-code consistency verification routine (pre-release).
 
 ## Implemented
+- [Recovery workflows](../recovery-workflows.md) support sequential IDB handoff, scoped audit evidence, guarded type and frame edits, and session recovery. See [workflow tools](../../src/ida_multi_mcp/ida_mcp/api_workflow.py), [format readers](../../src/ida_multi_mcp/ida_mcp/api_formats.py) and [fixture tests](../../tests/test_workflow_gui.py).
 - [Recovery tools](../tools.md#recovery-tools) cover page statistics, guided edits, operation control, GUI opening and packed IDB verification. See [server](../../src/ida_multi_mcp/server.py), [IDA edits](../../src/ida_multi_mcp/ida_mcp/api_recovery.py) and [GUI tests](../../tests/test_recovery_tools_gui.py).
 - [GUI save and exit](../tools.md#ida_closeinstance_id-expected_path) verified on IDA Pro 9.2 and 9.5 with [disposable IDBs](../../tests/test_gui_exit.py).
 - The [central server](../../src/ida_multi_mcp/server.py) serves [recovery instructions](../tools.md#management-tools) without an IDA instance. [Integration tests](../../tests/test_server_integration.py) verify that paged and resource reads reproduce the startup text.

@@ -18,6 +18,8 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Recovery tools
 
+See [recovery workflows](recovery-workflows.md) for whole-database summaries, file-backed edits, type propagation, offline transfer, compiler metadata, switch tables and limits.
+
 All examples for a loaded database also require its exact `instance_id`. Inspect the result of each edit. A successful request can contain failed rows. Use a single agent per IDB, including for reads.
 
 ### Open and verify
@@ -29,7 +31,7 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 
 ### Plan and apply edits
 
-1. Preview `apply_annotations` with `{"items":[{"addr":"0x401000","expected_name":"sub_401000","name":"read_record","signature":"int __cdecl read_record(void)","comment":"Reads one record"},{"addr":"0x403000","ty":"unsigned int","name":"record_count"}]}`. Inspect `before`, `changes` and `conflicts`. The default skips a conflicting row. Set `dry_run=false` to apply and use `on_conflict="overwrite"` only after review. Each row lists completed fields. The batch has no automatic rollback.
+1. Preview `apply_annotations` with `{"items":[{"addr":"0x401000","expected_name":"sub_401000","name":"read_record","signature":"int __cdecl read_record(void)","comment":"Reads one record"},{"addr":"0x403000","ty":"unsigned int","name":"record_count"}]}`. Inspect `before`, `changes` and `conflicts`. The default skips a conflicting row. Set `dry_run=false` to apply and use `on_conflict="overwrite"` only after review. Each row lists completed fields. For a guarded batch, set `undo_on_error=true` and check `rolled_back` or retain the returned `undo_token` for `undo_annotations`.
 2. Use `set_func_flags(addrs, library=true, preview=false)` for verified library routines. Confirm with `func_query(queries={"library":true})`. Pass `noreturn` only with evidence from return paths and callers. Other bits are preserved.
 3. `edit_func` accepts an exact entry and `move_start` with `new_start`, `resize` with exclusive `end`, `append_tail` with `tail_start` and `end`, `remove_tail` with `tail_start`, or `delete`. Deletion removes function metadata. Check all chunk ranges. `segments` lists ranges or accepts `create` and `edit` for names, class and permissions. An edit cannot resize a segment. Both tools default to preview. A preview checks inputs but the SDK can still reject the write.
 4. `declare_type(expected_layouts={"name":"Record","size":8,"offsets":{"value":4}}, decls=...)` checks the resulting named type. Sizes and expected offsets use bytes. Actual member positions use bits. For a list, pass one check per block and use `{}` to skip a block. Parser errors and failed readback may leave installed declarations. `rename_field(struct, field, name, preview=false)` verifies the resulting layout.
@@ -38,7 +40,7 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 
 ### Scan coverage
 
-`recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Completing one page does not certify the database. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 240 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
+By default, `recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Use `whole=true` for bounded aggregation across pages, with `resume` for incomplete summaries. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 240 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
 
 | Selection | Coverage |
 | --- | --- |
@@ -87,8 +89,8 @@ For a routed IDA call, set `max_output_chars` to a nonnegative integer to size i
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`. Pass addresses or function names. Per-function exports keep the full name in the header and shorten long filenames while retaining an address or selector digest.
 
-### idalib_open(input_path, timeout, unsafe) *(IDA Pro only)*
-Open a binary in a new headless idalib session. After the database opens, the worker waits for auto-analysis and registers in the shared registry. A rejected input returns the IDA open error code and leaves the registry unchanged.
+### idalib_open(input_path, timeout, unsafe, persistent=false) *(IDA Pro only)*
+Open a binary in a new headless idalib session. On Windows, opt in to `persistent=true` to keep the worker available to a later client using the same registry. After the database opens, the worker waits for auto-analysis and registers in the shared registry. A rejected input returns the IDA open error code and leaves the registry unchanged.
 
 ### idb_save(instance_id, path="")
 
@@ -103,7 +105,7 @@ The [HTTP handler](../src/ida_multi_mcp/ida_mcp/http.py) releases the queued exi
 The [Windows GUI regression](../tests/test_gui_exit.py) runs on IDA Pro 9.2 and 9.5. It checks in-place saves, snapshot overwrite, edits saved on exit, path mismatch rejection and continued access to a second instance. Set `IDA_GUI` and `MSVC_X86_BIN` to run it. Only initial PE loading uses `-A`. Reopened databases use the ordinary GUI.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
-Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager returns an ownership error.
+Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager may only close an explicitly persistent worker after verifying its identity. This path waits for graceful exit and leaves a pending close registered on timeout.
 
 ### idalib_list() *(IDA Pro only)*
 List all managed headless idalib sessions.
@@ -134,7 +136,7 @@ If a worker rejects a transfer request, the error identifies the instance, the f
 1. Call `transfer_functions(action="match", source_instance="SRC", target_instance="DST")`. Check the input hashes and counts. This reads the two databases. Neither the function name nor its address contributes to its similarity score.
 2. Call `transfer_functions(action="page", plan_id=..., kind="similar", offset=0, limit=100)`. Follow `next_offset` with the same filter. Inspect callers and referenced data for pairs you intend to use. Byte equality can survive a change in the meaning of an external reference.
 3. Call `transfer_functions(action="preview", plan_id=..., pairs=[{"source_addr":"0x...", "target_addr":"0x..."}])`. Compare the current source and destination values. The default fields are the user-assigned function name, function comment and repeatable function comment. Add `metadata` to a pair or the whole request to select additional fields.
-4. Send the reviewed pairs with `action="apply"`, up to 50 at a time. Each destination field reports `applied`, `unchanged`, `conflict` or `failed`. Existing differing fields are preserved. Each pair is independent. A retry rereads the current values. Save the destination with `idb_save(instance_id="DST")`.
+4. Send the reviewed pairs with `action="apply"`, up to 500 at a time. Each destination field reports `applied`, `unchanged`, `conflict` or `failed`. Existing differing fields are preserved. Each pair is independent. A retry rereads the current values. Save the destination with `idb_save(instance_id="DST")`.
 
 For example, the following options request the prototype, a named record and its dependencies, the referenced globals, and local annotations for a reviewed function pair. Use the same options for preview and apply.
 

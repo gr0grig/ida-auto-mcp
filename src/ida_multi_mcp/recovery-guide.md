@@ -46,7 +46,7 @@ Preview `apply_annotations` and check conflicting rows before writing. Mark veri
 
 **Reuse verified scan results.** After a local edit, use `decomp_scan(addrs=[...])` for the changed functions, affected callers and other users of changed types or globals. Resume interrupted scans from the last verified page when the function list is stable. Repeat a full scan only when necessary, for example when a database-wide change has unknown effects or prior coverage cannot be verified. Reuse valid results for final verification.
 
-Use `recovery_stats` for page counts, then narrow `decomp_scan` to the affected entries. Resume incomplete pages at the returned cursor and investigate errors. Keep cached ctrees off for final verification. When checking coverage, use the separate `audit`, `data_audit` and `hidden_function` selections. Confirm each candidate against independent evidence. Use `review_batch` only for justified decisions with individual notes.
+Use `recovery_stats` for page counts or `whole=true` with `examples` and `resume` for a necessary broader pass, then narrow `decomp_scan` to the affected entries. Resume incomplete pages at the returned cursor and investigate errors. Keep cached ctrees off for final verification. When checking coverage, use the separate `audit`, `data_audit` and `hidden_function` selections. Confirm each candidate against independent evidence. Use `review_batch` only for justified decisions with individual notes.
 
 The function scan visits entries in IDA's function list. Run a separate `decomp_scan(kinds="unowned_code", include_reviewed=True)` pass. Exhaust `next_finding_offset` on each page, then pass `next_code_start` as `code_start` and reset the finding offset. Check executable gaps, reported instruction ranges and branches into apparent standalone routines against callers, symbols or matching sources. Manually inspect undecoded bytes where references or matching sources indicate code. When an entry is missing or an internal label was split off, restore the verified function boundaries. Reconcile coverage by function address because page offsets may have shifted. Check new, changed and previously missed functions and report coverage against the resulting function count.
 
@@ -67,6 +67,15 @@ Check local names and types in fresh pseudocode. For verified upstream library f
 Preview edits when the tool supports it. Re-decompile affected functions and callers, verify changed fields against representative objects, and use `idb_save` to persist edits. Before declaring full recovery, account for each applicable checklist item by module, including failed decompilations, IDA Problems, unresolved types, globals and indirect calls. Record verified coverage with addresses, source references or tests. Mark absent categories with the basis for that conclusion. Identify outstanding items and the evidence needed to resolve them.
 
 **Temporary files.** Permanently delete temporary files and directories you created for the task as soon as they are no longer needed, including after failed or cancelled operations. Bypass the Recycle Bin or Trash. Close any temporary IDA sessions before removing their disposable database copies and sidecar files. Preserve working databases, rolling backups, user files and requested deliverables.
+
+## Choose the smallest relevant tool
+
+- Use `select_functions` for bounded call depth or literal references. Use `decompile_to_file` with `compact=true` for triage. Check full declarations and casts before editing.
+- Inspect `data_items`, `field_accesses`, `find_tables` and `pe_metadata` before defining records. Review `build_struct`, `define_records` and `merge_stack_locals` proposals against layout and references. Check the resulting size and member offsets.
+- Apply reviewed C declarations via `apply_header` or `apply_import_prototypes`. Preview `propagate_types`, `apply_call_types`, `derive_vtable` and `narrow_parameter`. Compare warnings, arguments and register evidence. Use `set_type` with `preserve_locals` for signature changes. A rejected split or unverified call remains unresolved.
+- Inspect `register_evidence` before changing offsets or return types. Review `set_switch`, `preview_switch_enum` and `apply_constants` before applying labels. Never infer a table from a mapped displacement alone.
+- Use `name_library` to share names and prototypes between sequential sessions. For two live databases, use `transfer_functions` with reviewed pairs. Recheck provenance, names, storage and type dependencies in the destination.
+- Use `apply_annotations` with `func_comment` to replace function comments. Request `undo_on_error` for guarded batches and inspect every result. An undo token works only for the matching top undo point. Verify database state after rollback. Use `review_batch(reconfirm=[...])` only after rechecking reopened evidence.
 
 ## Keep requests small
 

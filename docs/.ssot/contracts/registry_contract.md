@@ -1,7 +1,7 @@
 # Registry Contract
 
-Last updated: 2026-12-03
-Version: v1.1
+Last updated: 2026-12-25
+Version: v1.2
 
 ## Authority
 This contract defines the instance registry file path, schema, and recovery behavior.
@@ -24,6 +24,11 @@ Ports must be integers from 1 through 65535. Registration requires a nonnegative
 ## Registration Identity
 - GUI registration, managed-worker registration, and rediscovery capture `input_fingerprint` from the loaded IDB.
 - The field is persisted as registration metadata. Forwarding and migration requirements are defined by [Routing Contract v2](routing_contract.md#loaded-input-identity).
+
+## Explicit reconnection
+- [GUI registration](../../../src/ida_multi_mcp/tools/database.py) accepts a PID or port only for a unique local IDA listener. Reuse requires consistent identity and path.
+- [Persistent workers](../../../src/ida_multi_mcp/idalib_manager.py) on Windows carry `persistent=true`, `close_namespace` and `py_eval_enabled`. They survive manager cleanup. Another manager may signal their close event only after verifying the registered module and input fingerprint. Ordinary workers retain ownership checks.
+- [Reconnection tests](../../../tests/test_workflow_gui.py) isolate both cases in disposable registries.
 
 ## Traceability
 - Implementation: `src/ida_multi_mcp/registry.py`

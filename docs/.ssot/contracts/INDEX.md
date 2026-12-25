@@ -1,6 +1,6 @@
 # Contracts Index (Authoritative SSOT)
 
-Last updated: 2026-12-02
+Last updated: 2026-12-25
 Status: Active
 
 ## Authority
@@ -9,8 +9,8 @@ Other documents do not redefine contracts; they only link to or reference them.
 
 ## Contract Set
 - [Routing v2.1](routing_contract.md)
-- [Registry v1.1](registry_contract.md)
-- [Tool federation v1.1](tool_contract.md)
+- [Registry v1.2](registry_contract.md)
+- [Tool federation v1.2](tool_contract.md)
 
 ## Traceability
 - Router impl: `src/ida_multi_mcp/router.py`

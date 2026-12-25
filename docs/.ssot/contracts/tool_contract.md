@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-25
-Version: v1.1
+Version: v1.2
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -10,6 +10,9 @@ This contract defines the central MCP server's tool schema federation and large-
 - IDA tools expose `instance_id` as a required input.
 - For client compatibility, the output schema must be object-compatible.
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
+
+## Conditional file inputs
+[Server-side input resolution](../../../src/ida_multi_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
 
 ## Output Rules
 - Large outputs may be served as preview + cache pagination.

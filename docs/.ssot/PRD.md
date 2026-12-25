@@ -8,6 +8,7 @@ Change class: B (scope/architecture)
 `ida-auto-mcp` provides an analysis environment that safely routes to multiple IDA instances through a single MCP endpoint.
 
 ## 2. Core Requirements
+- [Recovery workflows](../recovery-workflows.md) support sequential IDB handoff, scoped audit evidence, guarded type and frame edits, and session recovery. See [workflow tools](../../src/ida_multi_mcp/ida_mcp/api_workflow.py), [format readers](../../src/ida_multi_mcp/ida_mcp/api_formats.py) and [fixture tests](../../tests/test_workflow_gui.py).
 - [Recovery tools](../tools.md#recovery-tools) cover page statistics, guided edits, operation control, GUI opening and packed IDB verification. See [server](../../src/ida_multi_mcp/server.py), [IDA edits](../../src/ida_multi_mcp/ida_mcp/api_recovery.py) and [GUI tests](../../tests/test_recovery_tools_gui.py).
 - Explicit per-instance routing: every IDA tool call requires `instance_id`.
 - Reviewed annotation transfer matches functions across related same-architecture builds and supports manual inspection of matching fragments before editing. It can transfer prototypes, named type definitions and bound global or local metadata. See [usage and validation](../tools.md#cross-build-function-transfer) and [implementation](../../src/ida_multi_mcp/tools/build_match.py).

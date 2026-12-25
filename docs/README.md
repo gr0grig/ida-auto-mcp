@@ -10,6 +10,7 @@ This document is the entry point for the `ida-auto-mcp` documentation.
 - [Installation and MCP client setup](installation.md)
 - [Command-line reference](cli.md)
 - [Tools, Python contexts and cancellation](tools.md)
+- [Recovery workflows, coverage and limits](recovery-workflows.md)
 - [C++ compiler and target test matrix](compiler-test-matrix.md)
 - [Troubleshooting](troubleshooting.md)
 - [Architecture](architecture.md)
