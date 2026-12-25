@@ -77,3 +77,39 @@ def test_diff_before_after_roundtrip(build):
         assert any(line.startswith("-") and "readTableIndex(" in line for line in lines)
         assert any(line.startswith("+") and "read_index(" in line for line in lines)
         assert c.python(f"print(ida_name.get_name({addr}))") == "read_index"
+
+
+def test_candidate_requires_independent_code_entries(build):
+    with sample(build) as c:
+        table = int(c.exports["blob"], 0) + 128
+        c.python(f"""import ida_segment, ida_ua, ida_xref as xr, ida_bytes as b, ida_funcs as f
+assert ida_segment.add_segm(0,0x5000,0x5100,'leaf_targets','CODE')
+ida_segment.set_segm_addressing(ida_segment.getseg(0x5000),1)
+for ea in (0x5000,0x5010):
+    b.put_bytes(ea,b'\\x90\\xc3')
+    assert ida_ua.create_insn(ea)==1 and ida_ua.create_insn(ea+1)==1
+    assert not f.get_func(ea)
+for off,target in [(0,0x5000),(4,0x5011)]:
+    b.del_items({table}+off,0,4)
+    b.patch_dword({table}+off,target)
+    assert b.create_dword({table}+off,4)
+    assert xr.add_dref({table}+off,target,xr.dr_O|xr.XREF_USER)
+assert xr.add_dref({c.exports["read_index"]},{table},xr.dr_O|xr.XREF_USER)""")
+
+        def inspect(candidates=True):
+            return c.call("cpp_evidence", addr=hex(table), include_candidates=candidates)
+
+        assert not inspect()["recognized"]  # Fallthrough into a RET is not an entry.
+        c.python(f"""import ida_xref as xr, ida_bytes as b
+xr.del_dref({table + 4},0x5011)
+b.patch_dword({table + 4},0x5010)""")
+        assert not inspect()["recognized"]  # Missing reference from the slot.
+        c.python(f"import ida_xref as xr; assert xr.add_dref({table + 4},0x5010,xr.dr_O|xr.XREF_USER)")
+        assert not inspect(False)["recognized"]
+        table_info = inspect()
+        assert table_info["evidence"] == "function_table_candidate", table_info
+        assert [(r["target"], r["function_start"]) for r in table_info["slots"][:2]] == [
+            ("0x5000", False),
+            ("0x5010", False),
+        ]
+        c.python("assert all(not ida_funcs.get_func(ea) for ea in (0x5000,0x5010))")

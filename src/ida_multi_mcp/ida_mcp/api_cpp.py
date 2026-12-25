@@ -70,13 +70,25 @@ def _code_target(table, width, *, relative_to=None, opd=None):
     return None
 
 
-def _function(table, width, opd=None):
+def _candidate_slot(table, width, opd=None):
     ea = _code_target(table, width, opd=opd)
-    if ea:
-        func = ida_funcs.get_func(ea)
-        if func and func.start_ea == ea:
-            return func
-    return None
+    if not ea:
+        return False
+    func = ida_funcs.get_func(ea)
+    if func and func.start_ea == ea:
+        return True
+    # In a PE without RTTI, a leaf referenced by a table can be left outside
+    # all functions or shared as the tail of an adjusting thunk. Never create
+    # functions here. _slot_row still reports the actual function_start flag.
+    if ida_ida.inf_get_filetype() != ida_ida.f_PE or opd:
+        return False
+    flags = ida_bytes.get_flags(ea)
+    if not ida_bytes.is_code(flags) or ida_bytes.is_flow(flags):
+        return False
+    chunk = ida_funcs.get_fchunk(ea)
+    if chunk and (chunk.start_ea != ea or not ida_funcs.is_func_tail(chunk)):
+        return False
+    return ea in idautils.DataRefsFrom(table)
 
 
 def _table_symbol(ea):
@@ -203,8 +215,8 @@ def _identify(parser, ea, candidates):
         ), reason
     if (
         candidates
-        and _function(ea, parser.width, parser.opd)
-        and _function(ea + parser.width, parser.width, parser.opd)
+        and _candidate_slot(ea, parser.width, parser.opd)
+        and _candidate_slot(ea + parser.width, parser.width, parser.opd)
         and next(_code_refs(ea), None) is not None
     ):
         return (dict(evidence="function_table_candidate"), []), reason
