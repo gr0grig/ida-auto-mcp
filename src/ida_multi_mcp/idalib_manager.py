@@ -19,7 +19,7 @@ from uuid import uuid4
 from typing import TYPE_CHECKING
 
 from .health import is_process_alive, ping_instance, query_binary_identity
-from .identity import normalize_fingerprint
+from .identity import EMPTY_SNAPSHOT_EXIT, normalize_fingerprint, snapshot_stamp
 
 if TYPE_CHECKING:
     from .registry import InstanceRegistry
@@ -154,6 +154,28 @@ class IdalibManager:
         if not os.path.isfile(resolved_path):
             return {"error": f"File not found: {input_path}"}
 
+        try:
+            stamp = (snapshot_stamp(resolved_path)
+                     if resolved_path.lower().endswith((".idb", ".i64")) else None)
+        except OSError as exc:
+            return {"error": str(exc)}
+        deadline = time.monotonic() + timeout
+        result = self._spawn_worker(resolved_path, host, timeout, unsafe, persistent)
+        if result.pop("_empty_snapshot", False) and stamp is not None:
+            # One fresh address space, only for this exact file and within
+            # the original startup deadline. Never retry a partial identity.
+            try:
+                unchanged = snapshot_stamp(resolved_path) == stamp
+            except OSError:
+                unchanged = False
+            remaining = deadline - time.monotonic()
+            if unchanged and remaining > 0:
+                result = self._spawn_worker(resolved_path, host, remaining, unsafe, persistent)
+                result.pop("_empty_snapshot", None)
+                result["worker_restarted"] = True
+        return result
+
+    def _spawn_worker(self, resolved_path, host, timeout, unsafe, persistent):
         port = _find_free_port(host)
 
         cmd = [
@@ -244,7 +266,8 @@ class IdalibManager:
             if not isinstance(exc, Exception):
                 raise
             stderr_text = b"".join(list(stderr_chunks)).decode(errors="replace")[-500:]
-            return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}"}
+            return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}",
+                    "_empty_snapshot": proc.poll() == EMPTY_SNAPSHOT_EXIT}
 
         if not persistent:
             self._processes[instance_id] = proc

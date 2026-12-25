@@ -21,12 +21,13 @@ import signal
 import sys
 from pathlib import Path
 
+from .identity import EMPTY_SNAPSHOT_EXIT, snapshot_stamp as _snapshot_stamp
+
 logger = logging.getLogger("idalib-worker")
 
 
-def _snapshot_stamp(path: Path):
-    info = path.stat()
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+class EmptySnapshot(RuntimeError):
+    """Repeatedly empty root in an unchanged packed database."""
 
 
 def _open_verified(idapro, path: Path) -> None:
@@ -56,8 +57,10 @@ def _open_verified(idapro, path: Path) -> None:
         # On 9.5 a fresh packed snapshot can load with segments but no root
         # metadata. Saving this incomplete view can damage the packed IDB.
         idapro.close_database(save=False)
-        if attempt == attempts or module or fingerprint or _snapshot_stamp(path) != stamp:
+        if stamp is None or module or fingerprint or _snapshot_stamp(path) != stamp:
             break
+        if attempt == attempts:
+            raise EmptySnapshot(f"Empty root metadata in unchanged database {path}")
         logger.warning("Missing root metadata after attempt %d, reopening unchanged snapshot: %s", attempt, path)
     raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
 
@@ -106,6 +109,9 @@ def main() -> None:
     logger.info("Opening database: %s", resolved)
     try:
         _open_verified(idapro, resolved)
+    except EmptySnapshot as exc:
+        logger.error("%s", exc)
+        sys.exit(EMPTY_SNAPSHOT_EXIT)
     except Exception as exc:
         logger.error("Failed to open database: %s", exc)
         sys.exit(1)

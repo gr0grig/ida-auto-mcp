@@ -11,6 +11,15 @@ from pathlib import Path
 import stat
 
 
+# Private startup status. No HTTP listener or save handler was installed.
+EMPTY_SNAPSHOT_EXIT = 74
+
+
+def snapshot_stamp(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def compare_disk_input(path: str, algorithm: str, recorded: str, check_cancel) -> dict:
     """Compare a regular file at the loader path against the IDB's recorded digest."""
     result = {"path": path, "algorithm": algorithm}

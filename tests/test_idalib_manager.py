@@ -368,3 +368,41 @@ def test_registration_waits_for_a_routable_identity(tmp_registry, tmp_path, even
             assert "valid stored input fingerprint" in result["error"]
             assert not tmp_registry.list_instances() and not manager._processes
             proc.wait.assert_called()
+
+
+@pytest.mark.parametrize("case", ["recovered", "changed", "binary", "exhausted"])
+def test_restart_only_on_unchanged_empty_snapshot(tmp_registry, tmp_path, case):
+    from ida_multi_mcp.identity import EMPTY_SNAPSHOT_EXIT
+
+    path = tmp_path / ("sample.dll" if case == "binary" else "snapshot.i64")
+    path.write_bytes(b"fixture")
+    manager = IdalibManager(tmp_registry)
+
+    def worker(code, pid):
+        p = MagicMock(pid=pid)
+        p.poll.return_value = code
+        p.stderr.read.return_value = b""
+        return p
+
+    def launch(*args, **kw):
+        if case == "changed":
+            path.write_bytes(b"replacement")
+        return workers.pop(0)
+
+    workers = [
+        worker(EMPTY_SNAPSHOT_EXIT, 9901),
+        worker(None if case == "recovered" else EMPTY_SNAPSHOT_EXIT, 9902),
+    ]
+    with (
+        patch("ida_multi_mcp.idalib_manager.subprocess.Popen", side_effect=launch) as spawn,
+        patch("ida_multi_mcp.idalib_manager.ping_instance", return_value=True),
+    ):
+        result = manager.spawn_session(str(path), unsafe=True)
+    assert spawn.call_count == (2 if case in ("recovered", "exhausted") else 1)
+    assert "_empty_snapshot" not in result
+    if case == "recovered":
+        assert result["pid"] == 9902 and result["worker_restarted"]
+        assert "--unsafe" in spawn.call_args.args[0]
+        assert len(tmp_registry.list_instances()) == 1
+    else:
+        assert result["error"] and not tmp_registry.list_instances()

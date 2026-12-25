@@ -114,7 +114,7 @@ def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, m
     monkeypatch.setattr(sys, "argv", ["worker", "--port", "54321", str(path)])
     with pytest.raises(SystemExit) as exc:
         idalib_worker.main()
-    assert exc.value.code == 1
+    assert exc.value.code == (idalib_worker.EMPTY_SNAPSHOT_EXIT if case == "exhausted" else 1)
     count = 4 if case == "exhausted" else 1
     assert loader.open_database.call_count == count
     assert loader.close_database.call_args_list == [call(save=False)] * count
