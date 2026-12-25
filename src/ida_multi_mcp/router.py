@@ -92,7 +92,7 @@ class InstanceRouter:
                     "hint": "For a managed session use idb_save and idalib_close."}
 
         control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation", "instance_dialogs"}
-                   and instance_info.get("type", "gui") == "gui")
+                   and instance_info.get("type", "gui") in ("gui", "idalib"))
         problem = self._identity_error(instance_id, instance_info, control=control)
         if problem:
             hints = {

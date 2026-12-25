@@ -256,3 +256,26 @@ def test_extra_return_register_requires_callee_and_caller_evidence(build):
         assert "Direct call at" in findings[0]["evidence"]
         c.types(two_results="unsigned __int64 __usercall f@<ecx:eax>(int value)")
         assert not c.scan(kinds="additional_result", addrs=c.exports["two_results"])["findings"]
+
+
+def test_headless_control_during_busy_loop(build):
+    import concurrent.futures
+    import time
+    from test_decomp_scan_gui import HEADLESS
+    if not HEADLESS:
+        pytest.skip("requires IDA_HEADLESS")
+    with live_session(build("decomp_callsite")) as c:
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            future = pool.submit(c.server.router.route_request, "tools/call", {
+                "name": "py_eval", "arguments": {"instance_id": c.instance, "timeout_sec": 12,
+                "code": "for n in range(50000000):\n    value = n + 1"}})
+            for _ in range(50):
+                operations = c.call("operation_status")["operations"]
+                if any(op["tool"] == "py_eval" for op in operations):
+                    break
+                time.sleep(.04)
+            active, = [op for op in operations if op["tool"] == "py_eval"]
+            assert c.call("cancel_operation", operation_id=active["operation_id"])["cancel_requested"]
+            assert future.result(timeout=5)["isError"]
+        assert not c.call("operation_status")["operations"]
+        assert c.python("print(42)") == "42"

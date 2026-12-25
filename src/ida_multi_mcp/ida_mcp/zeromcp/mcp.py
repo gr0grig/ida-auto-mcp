@@ -13,6 +13,8 @@ import uuid
 import json
 import inspect
 import threading
+import queue
+from concurrent.futures import Future
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer, HTTPServer
 from typing import Any, Callable, Union, Annotated, BinaryIO, NotRequired, get_origin, get_args, get_type_hints, is_typeddict
@@ -255,7 +257,7 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
         # Dispatch to MCP registry
         setattr(self.mcp_server._protocol_version, "data", "2024-11-05")
         try:
-            response = self.mcp_server.registry.dispatch(body)
+            response = self.mcp_server.dispatch_http(body)
         finally:
             # Clean up thread-local state to prevent leaking between requests
             self.mcp_server._enabled_extensions.data = set()
@@ -289,7 +291,7 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
         # Dispatch to MCP registry
         setattr(self.mcp_server._protocol_version, "data", "2025-06-18")
         try:
-            response = self.mcp_server.registry.dispatch(body)
+            response = self.mcp_server.dispatch_http(body)
         finally:
             # Clean up thread-local state to prevent leaking between requests
             self.mcp_server._enabled_extensions.data = set()
@@ -315,6 +317,7 @@ class McpServer:
         self.version = version
         self.cors_allowed_origins: Callable[[str], bool] | list[str] | str | None = self.cors_localhost
         self.post_body_limit = 10 * 1024 * 1024  # 10MB
+        self._foreground = None
         self.tools = McpRpcRegistry()
         self.resources = McpRpcRegistry()
         self.prompts = McpRpcRegistry()
@@ -354,14 +357,53 @@ class McpServer:
     def prompt(self, func: Callable) -> Callable:
         return self.prompts.method(func)
 
-    def serve(self, host: str, port: int, *, background = True, request_handler = McpHttpRequestHandler):
+    def dispatch_http(self, body):
+        # IDALib requires main-thread SDK access. A small, SDK-free control
+        # path must remain responsive while the main thread is in a tool.
+        if self._foreground is None:
+            return self.registry.dispatch(body)
+        try:
+            request = json.loads(body)
+        except (ValueError, RecursionError):
+            return self.registry.dispatch(body)
+        if not isinstance(request, dict):
+            return self.registry.dispatch(body)
+        method, params = request.get("method"), request.get("params")
+        if method == "notifications/cancelled" or (isinstance(params, dict) and (
+            (method == "tools/call" and params.get("name") in ("operation_status", "cancel_operation"))
+            or (method == "resources/read" and params.get("uri") == "ida://idb/operation-identity")
+        )):
+            return self.registry.dispatch(request)
+        reply = Future()
+        self._foreground.put((request, self._enabled_extensions.data, self._protocol_version.data, reply))
+        return reply.result()
+
+    def _dispatch_foreground(self):
+        while self._running:
+            try:
+                request, extensions, version, reply = self._foreground.get(timeout=.05)
+            except queue.Empty:
+                continue
+            self._enabled_extensions.data = extensions
+            self._protocol_version.data = version
+            try:
+                reply.set_result(self.registry.dispatch(request))
+            except Exception as exc:
+                reply.set_exception(exc)
+            finally:
+                self._enabled_extensions.data = set()
+                self._protocol_version.data = None
+
+    def serve(self, host: str, port: int, *, background = True, request_handler = McpHttpRequestHandler,
+              foreground_controls=False):
         if self._running:
             print("[MCP] Server is already running")
             return
 
         # Create server with deferred binding
         assert issubclass(request_handler, McpHttpRequestHandler)
-        self._http_server = (ThreadingHTTPServer if background else HTTPServer)(
+        self._foreground = queue.Queue() if foreground_controls else None
+        self._http_server = (ThreadingHTTPServer if background or foreground_controls else HTTPServer)(
             (host, port),
             request_handler,
             bind_and_activate=False
@@ -383,6 +425,13 @@ class McpServer:
             self._http_server = None
             raise
 
+        if foreground_controls:
+            import ida_nalt
+            from ...identity import read_input_fingerprint
+            self._http_server.operation_identity = {
+                "module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint(),
+            }
+
         # Only start thread after successful bind
         self._running = True
 
@@ -399,9 +448,11 @@ class McpServer:
             finally:
                 self._running = False
 
-        if background:
+        if background or foreground_controls:
             self._server_thread = threading.Thread(target=serve_forever, daemon=True)
             self._server_thread.start()
+            if foreground_controls:
+                self._dispatch_foreground()
         else:
             serve_forever()
 

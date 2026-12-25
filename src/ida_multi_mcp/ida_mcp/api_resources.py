@@ -35,7 +35,7 @@ from .utils import (
 
 @resource("ida://idb/operation-identity")
 def operation_identity_resource() -> dict:
-   """IDB identity bound to this GUI listener for status and cancellation only."""
+   """IDB identity bound to this GUI or idalib listener for status and cancellation only."""
    from .rpc import MCP_SERVER
    return getattr(MCP_SERVER._http_server, "operation_identity", {})
 

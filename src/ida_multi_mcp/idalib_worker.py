@@ -138,7 +138,7 @@ def main() -> None:
         from .idalib_win_close import watch_for_close
         watch_for_close(MCP_SERVER)
     try:
-        MCP_SERVER.serve(host=args.host, port=args.port, background=False)
+        MCP_SERVER.serve(host=args.host, port=args.port, background=False, foreground_controls=True)
     finally:
         _close_db_once()
 
