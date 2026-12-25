@@ -255,7 +255,8 @@ def test_busy_and_cancel(build):
         assert c.call("operation_status")["main_thread"]["state"] == "responding"
 
 
-def test_discard(build):
+@pytest.mark.parametrize("save", [False, True])
+def test_discard(build, save):
     import subprocess
     import sys
 
@@ -265,21 +266,33 @@ def test_discard(build):
     before = path.read_bytes()
     script = f"""
 import idapro,os
-assert not idapro.open_database({str(path)!r},run_auto_analysis=True)
+from pathlib import Path
+from ida_multi_mcp.idalib_worker import _open_verified
+_open_verified(idapro,Path({str(path)!r}))
 from ida_multi_mcp.ida_mcp import api_core
 import ida_bytes,ida_kernwin
 assert not ida_kernwin.is_idaq()
-api_core._discard_target({str(path)!r},os.getpid())
-assert ida_bytes.set_cmt({ea},"discard me",0)
-print("before discard",flush=True)
-api_core._exit_process(True)
+from concurrent.futures import Future
+from ida_multi_mcp.ida_mcp.rpc import MCP_SERVER
+from unittest.mock import patch
+assert ida_bytes.set_cmt({ea},"session edit",0)
+reply, server, queue = Future(), object(), []
+with patch.object(MCP_SERVER,"_http_server",server), patch.object(ida_kernwin,"is_idaq",return_value=True), patch.object(ida_kernwin,"execute_ui_requests",side_effect=lambda requests: queue.extend(requests) or True):
+    result=api_core._save_and_schedule_exit.__wrapped__({str(path)!r},server,reply,{save},os.getpid())
+    assert result["ok"] and result["close_scheduled"]
+    assert result["mode"] == ("gui-in-place" if {save} else "discard")
+    callback, = queue
+    assert callback() is True
+    reply.set_result(None)
+    print("before exit",flush=True)
+    callback()
 raise AssertionError("qexit returned")
 """
     proc = subprocess.run([sys.executable, "-B", "-c", script], timeout=30, capture_output=True)
-    assert proc.returncode == 0 and b"before discard" in proc.stdout, (proc.stdout, proc.stderr)
-    assert path.read_bytes() == before
+    assert proc.returncode == 0 and b"before exit" in proc.stdout, (proc.stdout, proc.stderr)
+    assert (path.read_bytes() != before) == save
     with database(path) as (c, _):
-        assert c.python(f"print(ida_bytes.get_cmt({ea},0))") != "discard me"
+        assert (c.python(f"print(ida_bytes.get_cmt({ea},0))") == "session edit") == save
 
 
 def test_alias_writes(build):
@@ -905,7 +918,9 @@ useSlot endp
             "set_type", edits=dict(kind="callsite", addr=site, ty="int (__fastcall *)(Plugin *obj, int arg)")
         )
         assert "**(_QWORD **)self->current" in c.code("useSlot")
-        assert not c.call("resolve_virtual_call", site=site, table="BaseTable")["applied"]
+        rejected = c.call("resolve_virtual_call", site=site, table="BaseTable", preview=False)
+        assert not rejected["applied"] and "No unambiguous" in rejected["reason"], rejected
+        assert "**(_QWORD **)self->current" in c.code("useSlot")
         kw = dict(site=site, table="DerivedTable")
         assert c.call("resolve_virtual_call", **kw)["slot"] == "init"
         r = c.call("resolve_virtual_call", **kw, preview=False)
@@ -1173,3 +1188,51 @@ def test_local_copy(build):
         )
         r = c.call("auto_rename_locals", addrs=c.exports["argument_copy"], preview=False)
         assert "baseCopy" in c.code("argument_copy"), r
+
+
+def test_open_and_reuse(build, tmp_path, monkeypatch):
+    """Replace only the UI launcher with a private headless process and registration."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from pathlib import Path
+    from ida_multi_mcp.registry import InstanceRegistry
+    from ida_multi_mcp.router import InstanceRouter
+    from ida_multi_mcp.tools import database as db
+
+    target = tmp_path / "reopen.i64"
+    with database(build("decomp_callsite"), create=True) as (c, _):
+        version = c.python("print(idaapi.get_kernel_version())")
+        assert c.call("idb_save", path=str(target))["ok"]
+        report = c.call("idb_verify", path=str(target), version=version)
+        assert report["compared"] and report["ok"] and report["functions"] > 0
+    registry = InstanceRegistry(str(tmp_path / "private.json"))
+    router = InstanceRouter(registry)
+    launches = []
+    with ExitStack() as stack:
+
+        def launch(argv, **opts):
+            assert Path(argv[0]).name == "ida.exe" and argv[1] == str(target)
+            assert Path(opts["env"]["IDADIR"]) == Path(argv[0]).parent
+            worker, path = stack.enter_context(database(target))
+            info = InstanceRegistry().get_instance(worker.instance)
+            assert worker.python("print(idaapi.get_kernel_version())") == version
+            iid = registry.register(
+                pid=info["pid"],
+                port=info["port"],
+                idb_path=str(path),
+                host="127.0.0.1",
+                binary_name=info["binary_name"],
+                input_fingerprint=info["input_fingerprint"],
+                type="gui",
+            )
+            launches.append(iid)
+            return SimpleNamespace(pid=info["pid"], poll=lambda: None)
+
+        monkeypatch.setattr(db, "subprocess", SimpleNamespace(Popen=launch, DEVNULL=-3))
+        monkeypatch.setattr(db, "_pending", {})
+        args = dict(path=str(target), version=version, timeout=5)
+        first = db.dispatch(router, "gui_open", args)
+        assert first["ok"] and not first["reused"], first
+        second = db.dispatch(router, "gui_open", args)
+        assert second["ok"] and second["reused"] and second["pid"] == first["pid"], second
+        assert launches == [second["instance_id"]] == [first["instance_id"]]
