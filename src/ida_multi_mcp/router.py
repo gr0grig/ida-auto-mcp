@@ -49,6 +49,8 @@ class InstanceRouter:
 
         # Never infer the target of an exit request, even with one instance.
         closing = method == "tools/call" and params.get("name") == "ida_close"
+        if params.get("name") in {"cancel_operation", "operation_status"} and not instance_id:
+            return {"error": "Select an explicit instance_id", "hint": "Call list_instances() first."}
         if closing and not instance_id:
             return {"error": "ida_close requires an explicit instance_id.",
                     "hint": "Select a GUI instance with list_instances()."}
@@ -89,16 +91,18 @@ class InstanceRouter:
             return {"error": "ida_close requires a GUI instance.",
                     "hint": "For a managed session use idb_save and idalib_close."}
 
-        # Verify binary path (fallback check)
-        if not self._verify_binary_path(instance_id, instance_info):
-            return {
-                "error": f"Instance '{instance_id}' input identity changed or could not be verified.",
-                "hint": (
-                    "Retry if the instance is busy. Otherwise update the package, restart IDA, "
-                    "and re-register the database, or reopen the managed session. "
-                    "An IDB-stored SHA-256 or MD5 input digest is required."
-                ),
+        control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation"}
+                   and instance_info.get("type", "gui") == "gui")
+        problem = self._identity_error(instance_id, instance_info, control=control)
+        if problem:
+            hints = {
+                "registration_missing_identity": "Wait for IDA startup or re-register the database with a stored input digest.",
+                "identity_unavailable": "The endpoint did not return an identity. Check operation_status and retry.",
+                "loaded_identity_missing": "The open IDB did not report a valid input digest. Check its load and plugin version.",
+                "identity_mismatch": "Select the correct database in list_instances. The loaded input differs from registration.",
             }
+            return {"error": f"Instance '{instance_id}' input identity could not be verified ({problem}).",
+                    "reason": problem, "hint": hints[problem]}
 
         # Remove instance_id from arguments before forwarding to IDA
         forward_params = params.copy()
@@ -116,9 +120,12 @@ class InstanceRouter:
         Successful identity reads are cached for five seconds. A cache entry is
         bound to the registration and endpoint, never just the short instance ID.
         """
+        return self._identity_error(instance_id, instance_info) is None
+
+    def _identity_error(self, instance_id, instance_info, *, control=False):
         expected = normalize_fingerprint(instance_info.get("input_fingerprint"))
         if expected is None:
-            return False
+            return "registration_missing_identity"
         now = time.monotonic()
 
         def _normalize_binary_name(name: str | None) -> str | None:
@@ -136,24 +143,28 @@ class InstanceRouter:
         )
         with self._cache_lock:
             entry = self._binary_path_cache.get(instance_id)
-        if entry and entry[0] == signature and now - entry[2] < self._cache_timeout:
+        if not control and entry and entry[0] == signature and now - entry[2] < self._cache_timeout:
             identity = entry[1]
         else:
-            identity = query_binary_identity(signature[0], signature[1])
+            identity = (query_binary_identity(signature[0], signature[1], control=True)
+                        if control else query_binary_identity(signature[0], signature[1]))
             if not isinstance(identity, dict):
-                return False
+                return "identity_unavailable"
             # Do not cache failures: a busy endpoint should be retryable immediately.
             if normalize_fingerprint(identity.get("input_fingerprint")) is None:
-                return False
-            with self._cache_lock:
-                self._binary_path_cache[instance_id] = (signature, identity, now)
+                return "loaded_identity_missing"
         current = normalize_fingerprint(identity.get("input_fingerprint"))
         current_name = _normalize_binary_name(identity.get("module"))
-        return (
+        if not (
             current == expected
             and current_name is not None
             and current_name == _normalize_binary_name(instance_info.get("binary_name"))
-        )
+        ):
+            return "identity_mismatch"
+        if not control and (not entry or entry[1] is not identity):
+            with self._cache_lock:
+                self._binary_path_cache[instance_id] = (signature, identity, now)
+        return None
 
     def _send_request(self, instance_info: dict, method: str, params: dict) -> dict[str, Any]:
         """Send HTTP request to IDA instance.

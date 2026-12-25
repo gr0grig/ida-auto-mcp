@@ -739,6 +739,25 @@
     }
   },
   {
+    "name": "cancel_operation",
+    "description": "Request cooperative cancellation of one operation on this instance. Completed writes remain. Native SDK calls may take time to return.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "description": "Exact operation_id from operation_status"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "classify_functions",
     "description": "Classify functions as thunk/wrapper/leaf/dispatcher/complex based on\n    size, call instruction count (including unresolved indirect calls), and flags. Use '*' (default) for all non-library\n    functions. Returns paginated results sorted by address.",
     "inputSchema": {
@@ -3095,6 +3114,18 @@
     }
   },
   {
+    "name": "operation_status",
+    "description": "List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. A long interval alone does not prove a hang.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "patch",
     "description": "Patch bytes at memory addresses with hex data",
     "inputSchema": {
@@ -3365,7 +3396,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Has access to all IDA API modules.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3380,6 +3411,24 @@
         "save_as": {
           "type": "string",
           "description": "Store the result under this context variable and return a bounded summary"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Structured JSON input available as mcp_data for this evaluation"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "Optional per-call timeout in seconds (1..240), otherwise the server default"
         }
       },
       "required": [

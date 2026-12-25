@@ -67,6 +67,7 @@ def _install_stubs(saved):
 
     sys.modules["idaapi"].get_kernel_version.return_value = "9.3"
     sys.modules["idaapi"].MFF_WRITE = 0x2
+    sys.modules["ida_kernwin"].is_idaq.return_value = False
 
     # execute_sync runs the callback inline, mirroring the real main-thread
     # dispatch. Exceptions escaping the callback are swallowed by IDA.
@@ -357,3 +358,53 @@ def test_cancellation_during_profile_teardown_still_releases_native_state(sync_m
     time.sleep(0.1)
     assert kernwin.set_cancelled.call_count == calls_at_exit
     assert sync_mod.call_stack.empty()
+
+
+@pytest.mark.parametrize("kind", ["timeout", "request"])
+def test_blocking_native_cancel_cannot_deadlock_main_or_leak(sync_mod, kind):
+    kernwin = sys.modules["ida_kernwin"]
+    trigger, entered, release = threading.Event(), threading.Event(), threading.Event()
+    cancellation = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: cancellation
+    def native():
+        entered.set()
+        release.wait(3)
+    kernwin.set_cancelled.side_effect = native
+    def work():
+        trigger.set()
+        entered.wait(1)
+    if kind == "request":
+        threading.Thread(target=lambda: (trigger.wait(), time.sleep(.02), cancellation.set()), daemon=True).start()
+    try:
+        try:
+            _call_without_hanging(lambda: sync_mod.sync_wrapper(work, .12 if kind == "timeout" else 0), .8)
+        except sync_mod.CancelledError:
+            assert kind == "request"
+        assert entered.is_set()
+        cancellation.clear()
+        with pytest.raises(sync_mod.IDASyncError, match="still pending"):
+            sync_mod.sync_wrapper(lambda: None)
+    finally:
+        release.set()
+    for _ in range(100):
+        if not sync_mod._native_inflight.is_set():
+            break
+        time.sleep(.01)
+    assert sync_mod.sync_wrapper(lambda: 42) == 42
+
+
+def test_gui_cancel_scheduled_after_return_is_ignored(sync_mod):
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.is_idaq.return_value = True
+    posted = threading.Event()
+    callbacks = []
+    def enqueue(items):
+        callbacks.extend(items)
+        posted.set()
+    kernwin.execute_ui_requests.side_effect = enqueue
+    def work():
+        assert posted.wait(1)
+    sync_mod.sync_wrapper(work, .08)
+    assert not sync_mod.operations_snapshot()["operations"]
+    assert sync_mod.sync_wrapper(callbacks[0]) is False
+    kernwin.set_cancelled.assert_not_called()

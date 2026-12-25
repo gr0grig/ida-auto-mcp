@@ -3,7 +3,6 @@ import ast
 import io
 import keyword
 from itertools import islice
-import sys
 import threading
 import time
 import uuid
@@ -131,7 +130,16 @@ def py_context(
 
 
 def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=0):
-    # Security: only allow IDA-related module imports.
+    if level == 0 and module_name in ("json", "re"):
+        import json
+        import re
+        from types import SimpleNamespace
+        if module_name == "json":
+            return SimpleNamespace(loads=json.loads, dumps=json.dumps, JSONDecodeError=json.JSONDecodeError)
+        return SimpleNamespace(**{key: getattr(re, key) for key in (
+            "compile", "match", "search", "findall", "finditer", "fullmatch", "escape",
+            "sub", "subn", "split", "I", "M", "S", "IGNORECASE", "MULTILINE", "DOTALL", "error")})
+    # Restrict other imports to IDA modules.
     allowed_prefixes = ("ida_", "idaapi", "idautils", "idc")
     if level != 0 or not any(module_name.startswith(p) for p in allowed_prefixes):
         raise ImportError(
@@ -180,6 +188,14 @@ def _silent_type_declarations():
 
 def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False, raw: bool = False):
     tree = ast.parse(code, mode="exec")
+    # Pure Python loops without calls are invisible to the driver's profiler.
+    # Insert a cheap call per iteration rather than replacing IDAPython's trace.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.While)):
+            tick = ast.Expr(ast.Call(ast.Name("__mcp_tick", ast.Load()), [], []))
+            node.body.insert(0, ast.copy_location(tick, node))
+    ast.fix_missing_locations(tree)
+    exec_globals["__mcp_tick"] = lambda: None
 
     def _eval_expr(expr_node: ast.expr):
         expr = ast.Expression(expr_node)
@@ -232,6 +248,17 @@ def _result_preview(value):
     return {"type": kind.__name__}
 
 
+_output = threading.local()
+
+
+def _capture_print(*args, **kwargs):
+    # Function globals may persist across py_eval requests. Resolve the stream
+    # at print time, without changing the GUI process's stdout/stderr.
+    if kwargs.get("file") is None:
+        kwargs["file"] = getattr(_output, "stream", None)
+    print(*args, **kwargs)
+
+
 @tool
 @idasync
 @unsafe
@@ -239,10 +266,12 @@ def py_eval(
     code: Annotated[str, "Python code"],
     context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",
     save_as: Annotated[str, "Store the result under this context variable and return a bounded summary"] = "",
+    data: Annotated[dict | list | None, "Structured JSON input available as mcp_data for this evaluation"] = None,
+    timeout_sec: Annotated[int, "Optional per-call timeout in seconds (1..240), otherwise the server default"] = 15,
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
-    Has access to all IDA API modules.
+    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.
     Use save_as with a context to retain the native result and return a bounded summary.
     Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;
     pass a py_context(create) ID to reuse variables, functions and IDA imports.
@@ -255,13 +284,11 @@ def py_eval(
     # Capture stdout/stderr
     stdout_capture = io.StringIO()
     stderr_capture = io.StringIO()
-    old_stdout = sys.stdout
-    old_stderr = sys.stderr
+    old_stream = getattr(_output, "stream", None)
     context = None
 
     try:
-        sys.stdout = stdout_capture
-        sys.stderr = stderr_capture
+        _output.stream = stdout_capture
         if context_id:
             context = _get_python_context(context_id)
             context["last_used_at"] = time.time()
@@ -295,7 +322,7 @@ def py_eval(
             "hash": hash, "hex": hex, "id": id, "isinstance": isinstance,
             "issubclass": issubclass, "iter": iter, "len": len, "map": map,
             "max": max, "min": min, "next": next, "oct": oct, "pow": pow,
-            "print": print, "range": range, "repr": repr, "reversed": reversed,
+            "print": _capture_print, "range": range, "repr": repr, "reversed": reversed,
             "round": round, "setattr": _safe_setattr, "slice": slice, "sorted": sorted,
             "sum": sum, "zip": zip,
             "callable": callable, "property": property,
@@ -312,6 +339,7 @@ def py_eval(
         exec_globals = {
             "__builtins__": _safe_builtins,
             "__name__": "__py_eval__",
+            "mcp_data": data,
             "idaapi": idaapi,
             "idc": idc,
             "idautils": _optional_ida_import("idautils"),
@@ -424,5 +452,4 @@ def py_eval(
             result["context_id"] = context_id
         return result
     finally:
-        sys.stdout = old_stdout
-        sys.stderr = old_stderr
+        _output.stream = old_stream

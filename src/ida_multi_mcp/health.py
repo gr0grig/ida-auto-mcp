@@ -146,7 +146,7 @@ def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int =
     return removed
 
 
-def query_binary_identity(host: str, port: int, timeout: float = 5.0) -> dict | None:
+def query_binary_identity(host: str, port: int, timeout: float = 5.0, *, control: bool = False) -> dict | None:
     """Read the loaded input's stored identity without hashing the disk file."""
     if host not in _ALLOWED_HOSTS:
         return None
@@ -155,7 +155,7 @@ def query_binary_identity(host: str, port: int, timeout: float = 5.0) -> dict | 
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         request = json.dumps({
             "jsonrpc": "2.0", "method": "resources/read",
-            "params": {"uri": "ida://idb/identity"}, "id": 1,
+            "params": {"uri": "ida://idb/operation-identity" if control else "ida://idb/identity"}, "id": 1,
         })
         conn.request("POST", "/mcp", request, {"Content-Type": "application/json"})
         response = conn.getresponse()

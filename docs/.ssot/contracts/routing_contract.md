@@ -1,6 +1,6 @@
 # Routing Contract
 
-Last updated: 2026-12-02
+Last updated: 2026-12-25
 Version: v2.1
 
 ## Authority
@@ -30,6 +30,7 @@ This contract defines the required inputs and error shape for IDA tool routing r
 - Similarity index keys: `src/ida_multi_mcp/tools/similarity.py`
 
 ## Request Cancellation
+- GUI operation status and cancellation use the loaded identity captured for the lifetime of the specific GUI HTTP listener. This control path never populates the IDB tool cache and makes no synchronous IDA calls. Other tools still require live IDB identity verification.
 - A client `notifications/cancelled` notification targets the matching in-flight `tools/call`, including calls queued behind a saturated stdio worker pool.
 - The central handler binds that request's cancellation event for the whole call, including local tools that perform several routed operations. A cancelled call must not start subsequent IDA operations.
 - Every forwarded operation has a globally unique downstream request ID, separate from the client's request ID. Cancellation is sent to the captured endpoint with that exact downstream ID, never via an active-instance pointer or a shared constant ID.

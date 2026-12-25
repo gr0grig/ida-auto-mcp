@@ -161,6 +161,12 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                 from ida_multi_mcp.ida_mcp.rpc import set_download_base_url
                 set_download_base_url(f"http://127.0.0.1:{self.server_port}")
 
+                # This endpoint lives only until closebase. Status and cancellation
+                # must remain reachable while execute_sync is occupied.
+                self.mcp_server._http_server.operation_identity = {
+                    "module": metadata["binary_name"], "input_fingerprint": metadata.get("input_fingerprint"),
+                }
+
                 # Register with central instance registry
                 self.instance_id = register_instance(
                     pid=os.getpid(),

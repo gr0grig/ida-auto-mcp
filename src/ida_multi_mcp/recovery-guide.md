@@ -68,6 +68,6 @@ IDA queues analysis calls on each instance's main thread. Use batch and query to
 
 `py_eval` starts with a fresh namespace by default. To reuse variables and imports, call `py_context(action="create", name="recovery", instance_id=...)` and pass its `context_id` to subsequent evaluations. Contexts belong to one open database, survive client reconnections and end when the database closes or switches.
 
-To cancel an operation, send `notifications/cancelled` with its original client request ID. Cancellation is cooperative. Changes already applied remain in the database.
+Use `operation_status(instance_id=...)` to check the running GUI operation, elapsed time and last progress. Use `cancel_operation(instance_id=..., operation_id=...)` only for your own operation. Alternatively, send `notifications/cancelled` with its original client request ID. Cancellation is cooperative. Changes already applied remain in the database.
 
 **End of recovery guide.**

@@ -1,11 +1,12 @@
 import logging
 import queue
+import uuid
 import functools
 import os
 import sys
 import threading
 import time
-from enum import IntEnum
+
 import idaapi
 import ida_kernwin
 from .rpc import McpToolError
@@ -27,7 +28,7 @@ class IDAError(McpToolError):
         return self.args[0]
 
 
-class IDASyncError(Exception):
+class IDASyncError(McpToolError):
     pass
 
 
@@ -73,6 +74,42 @@ def _get_tool_timeout_seconds() -> float:
 
 
 call_stack = queue.LifoQueue()
+_operations = {}
+_operations_lock = threading.Lock()
+_native_inflight = threading.Event()
+_active_operation = None
+
+
+def operation_progress(address=None, **fields):
+    """Report a progress checkpoint without making any IDA SDK calls."""
+    with _operations_lock:
+        if _active_operation in _operations:
+            row = _operations[_active_operation]
+            row.update(fields, updated=time.monotonic())
+            if address is not None:
+                row["address"] = hex(address) if isinstance(address, int) else str(address)
+
+
+def operations_snapshot():
+    with _operations_lock:
+        now = time.monotonic()
+        result = []
+        for key, row in _operations.items():
+            public = {k: v for k, v in row.items() if k not in ("event", "started", "updated")}
+            result.append(dict(public, operation_id=key, elapsed_sec=round(now-row["started"], 3),
+                               since_progress_sec=round(now-row["updated"], 3),
+                               cancel_requested=row["event"].is_set()))
+        return {"operations": result, "native_cancel_pending": _native_inflight.is_set()}
+
+
+def request_cancel(operation_id):
+    with _operations_lock:
+        row = _operations.get(operation_id)
+        if row is None:
+            raise IDAError("Unknown or completed operation")
+        row["event"].set()
+    return {"operation_id": operation_id, "cancel_requested": True}
+
 
 
 def _sync_wrapper(ff):
@@ -113,7 +150,10 @@ def _sync_wrapper(ff):
                 pass
 
     idaapi.execute_sync(runned, idaapi.MFF_WRITE)
-    res = res_container.get()
+    try:
+        res = res_container.get_nowait()
+    except queue.Empty:
+        raise IDASyncError(f"IDA did not run {ff.__name__}") from None
     if isinstance(res, Exception):
         raise res
     return res
@@ -135,107 +175,107 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     auto-accept unrelated dialogs in the interactive GUI.
     """
     # Capture cancel event from thread-local before execute_sync
-    cancel_event = get_current_cancel_event()
+    cancel_event = get_current_cancel_event() or threading.Event()
+    operation_id = uuid.uuid4().hex
 
     timeout = timeout_override
     if timeout is None:
         timeout = _get_tool_timeout_seconds()
-    if timeout > 0 or cancel_event is not None:
-        def timed_ff():
-            if cancel_event is not None and cancel_event.is_set():
-                raise CancelledError("Request was cancelled before execution")
-            # Calculate deadline when execution starts on IDA main thread,
-            # not when the request was queued (avoids stale deadlines)
-            deadline = time.monotonic() + timeout if timeout > 0 else None
+    def timed_ff():
+        global _active_operation
+        if _native_inflight.is_set():
+            raise IDASyncError("Previous native cancellation still pending. Retry shortly.")
+        if cancel_event.is_set():
+            raise CancelledError("Request was cancelled before execution")
+        # Calculate deadline when execution starts on IDA main thread,
+        # not when the request was queued (avoids stale deadlines)
+        deadline = time.monotonic() + timeout if timeout > 0 else None
 
-            # Native cancellation: clear any stale flag and schedule a
-            # set_cancelled() at the deadline. The sys.setprofile hook below
-            # only fires between Python bytecodes, so it cannot preempt a
-            # pure-C SDK call — a slow scan holds the IDA main thread well
-            # past the timeout and every later tool call queues behind it.
-            #
-            # Many SDK calls already poll user_cancelled() and bail within one
-            # poll cycle: ida_search.find_* (unless SEARCH_NOBRK),
-            # ida_bytes.find_bytes/bin_search (unless BIN_SEARCH_NOBREAK),
-            # ida_hexrays.decompile*, ida_strlist.build_strlist,
-            # ida_auto.auto_wait. set_cancelled() is THREAD_SAFE, so firing it
-            # from a Timer thread is safe.
-            ida_kernwin.clr_cancelled()
-            grace = _get_native_cancel_grace_seconds()
-            cancel_fired_at: list[float | None] = [None]
-            cancel_lock = threading.Lock()
-            operation_active = [True]
-            cancellation_done = threading.Event()
-            cancellation_watcher = None
-            native_timer: threading.Timer | None = None
-            if deadline is not None:
-                def _fire_native_cancel():
-                    with cancel_lock:
-                        if operation_active[0]:
-                            cancel_fired_at[0] = time.monotonic()
-                            ida_kernwin.set_cancelled()
+        # Never wait for a worker or invoke the SDK under a lock on the GUI
+        # thread. In IDA 9.x a native cancellation can itself wait for UI.
+        ida_kernwin.clr_cancelled()
+        gui = bool(ida_kernwin.is_idaq())
+        with _operations_lock:
+            _active_operation = operation_id
+            _operations[operation_id].update(state="running", updated=time.monotonic())
+        grace = _get_native_cancel_grace_seconds()
+        cancel_fired_at = [None]
+        done = threading.Event()
 
-                native_timer = threading.Timer(timeout, _fire_native_cancel)
-                native_timer.daemon = True
-                native_timer.start()
+        def native_cancel():
+            # A deferred GUI callback can arrive in a later operation.
+            if not done.is_set() and _active_operation == operation_id:
+                ida_kernwin.set_cancelled()
+            return False
 
-            if cancel_event is not None:
-                def watch_request_cancel():
-                    while not cancellation_done.wait(0.025):
-                        if cancel_event.is_set():
-                            # Only the operation currently running on the IDA
-                            # main thread owns the process-global native flag.
-                            with cancel_lock:
-                                if operation_active[0]:
-                                    ida_kernwin.set_cancelled()
-                            return
-                cancellation_watcher = threading.Thread(target=watch_request_cancel,
-                                                        daemon=True, name="ida-tool-cancel")
-                cancellation_watcher.start()
+        def watch_cancel():
+            while not done.wait(0.025):
+                expired = deadline is not None and time.monotonic() >= deadline
+                if not expired and not cancel_event.is_set():
+                    continue
+                with _operations_lock:
+                    if done.is_set() or _active_operation != operation_id:
+                        return
+                    if expired:
+                        cancel_fired_at[0] = time.monotonic()
+                    if not gui:
+                        _native_inflight.set()
+                if gui:
+                    ida_kernwin.execute_ui_requests([native_cancel])
+                else:
+                    try:
+                        native_cancel()
+                    finally:
+                        _native_inflight.clear()
+                return
 
-            def profilefunc(frame, event, arg):
-                # Check request-level cancellation first (higher priority)
-                if cancel_event is not None and cancel_event.is_set():
-                    raise CancelledError("Request was cancelled")
-                # If native cancel just fired, give the tool a short grace
-                # period to format a partial response rather than racing the
-                # IDASyncError. Beyond that we still raise to bound the
-                # response time.
-                fired_at = cancel_fired_at[0]
-                if fired_at is not None and time.monotonic() < fired_at + grace:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+        if not (gui and ff.__name__ == "py_eval"):
+            threading.Thread(target=watch_cancel, daemon=True, name="ida-tool-cancel").start()
 
-            old_profile = sys.getprofile()
+        def profilefunc(frame, event, arg):
+            # Check request-level cancellation first (higher priority)
+            if cancel_event.is_set():
+                raise CancelledError("Request was cancelled")
+            # If native cancel just fired, give the tool a short grace
+            # period to format a partial response rather than racing the
+            # IDASyncError. Beyond that we still raise to bound the
+            # response time.
+            fired_at = cancel_fired_at[0]
+            if fired_at is not None and time.monotonic() < fired_at + grace:
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+
+        old_profile = sys.getprofile()
+        try:
+            sys.setprofile(profilefunc)
+            result = ff()
+            # Tool code can catch an exception raised by the profile hook
+            # (py_eval does); cancellation must still win over that result.
+            if cancel_event.is_set():
+                raise CancelledError("Request was cancelled")
+            return result
+        finally:
             try:
-                sys.setprofile(profilefunc)
-                result = ff()
-                # Tool code can catch an exception raised by the profile hook
-                # (py_eval does); cancellation must still win over that result.
-                if cancel_event is not None and cancel_event.is_set():
-                    raise CancelledError("Request was cancelled")
-                return result
+                # The hook can itself raise on this c_call if cancellation
+                # arrives during teardown. Native cleanup must still run.
+                sys.setprofile(old_profile)
             finally:
-                try:
-                    # The hook can itself raise on this c_call if cancellation
-                    # arrives during teardown. Native cleanup must still run.
-                    sys.setprofile(old_profile)
-                finally:
-                    with cancel_lock:
-                        operation_active[0] = False
-                        ida_kernwin.clr_cancelled()
-                    cancellation_done.set()
-                    if native_timer is not None:
-                        native_timer.cancel()
-                    if cancellation_watcher is not None:
-                        cancellation_watcher.join(timeout=0.2)
-                    # Disable late callbacks and clear the sticky native flag
-                    # before the next operation can run on IDA's main thread.
+                with _operations_lock:
+                    done.set()
+                    _active_operation = None
+                ida_kernwin.clr_cancelled()
 
-        timed_ff.__name__ = ff.__name__
+    timed_ff.__name__ = ff.__name__
+    now = time.monotonic()
+    with _operations_lock:
+        _operations[operation_id] = dict(tool=ff.__name__, event=cancel_event, state="queued",
+                                         started=now, updated=now)
+    try:
         return _sync_wrapper(timed_ff)
-    return _sync_wrapper(ff)
+    finally:
+        with _operations_lock:
+            _operations.pop(operation_id, None)
 
 
 def idasync(f):
@@ -254,6 +294,11 @@ def idasync(f):
         timeout_override = _normalize_timeout(
             getattr(f, "__ida_mcp_timeout_sec__", None)
         )
+        if f.__name__ in {"decomp_scan", "py_eval", "recovery_stats"} and "timeout_sec" in kwargs:
+            value = kwargs["timeout_sec"]
+            if type(value) is not int or not 1 <= value <= 240:
+                raise IDAError("timeout_sec must be an integer from 1 to 240")
+            timeout_override = value
         return sync_wrapper(ff, timeout_override)
 
     return wrapper

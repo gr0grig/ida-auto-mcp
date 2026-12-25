@@ -929,3 +929,17 @@ def _save_and_schedule_exit(expected_path, server, reply):
         raise IDAError("IDB saved but IDA could not schedule exit")
     return {**saved, "pid": os.getpid(), "close_scheduled": True}
 
+
+
+@tool
+def operation_status() -> dict:
+    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. A long interval alone does not prove a hang."""
+    from .sync import operations_snapshot
+    return operations_snapshot()
+
+
+@tool
+def cancel_operation(operation_id: Annotated[str, "Exact operation_id from operation_status"]) -> dict:
+    """Request cooperative cancellation of one operation on this instance. Completed writes remain. Native SDK calls may take time to return."""
+    from .sync import request_cancel
+    return request_cancel(operation_id)
