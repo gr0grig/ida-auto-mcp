@@ -374,6 +374,9 @@ def test_only_dismiss_current_known_warning(ida_mcp_modules, monkeypatch):
     buttons.append(cancel)
     assert "error" in core._modal_dialogs(row["token"])
     buttons.pop()
+    label.text.return_value = "Error: bad call add_dref(from=409458, to=40CE9C): no defined item at 'from'"
+    assert core._modal_dialogs("")["dialogs"][0]["dismissible"]
+    assert "error" in core._modal_dialogs(row["token"])
     label.text.return_value = "Overwrite database?"
     assert not core._modal_dialogs("")["dialogs"][0]["dismissible"]
     assert "error" in core._modal_dialogs(row["token"])

@@ -964,3 +964,174 @@ def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> d
         if not slot or slot.offset != row["offset"]*8 or not slot.type.equals_to(expected[index]):
             raise IDAError("Derived slot readback failed")
     return dict(name=name, applied=not preview, slots=slots)
+
+
+def _case_map(ea, si):
+    import ida_xref
+    table = ida_xref.calc_switch_cases(ea, si)
+    if not table:
+        raise IDAError("IDA could not decode the requested table")
+    return {int(number): int(target) for target, values in zip(table.targets, table.cases)
+            for number in values}
+
+
+@tool
+@idasync
+def set_switch(addr: str, jumps: str, count: int, start: str, default: str = "",
+               low: int = 0, width: int = 4, base: str = "", signed: bool = False,
+               indices: Annotated[str, "Optional byte index table with one entry per case"] = "",
+               targets: Annotated[int, "Number of jump entries when indices is supplied"] = 0,
+               register: str = "", marks: list[str] | None = None,
+               preview: bool = True, replace: bool = False) -> dict:
+    """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. Requires a matching fresh ctree switch and an undo point for apply."""
+    import ida_idp
+    import ida_undo
+    import ida_xref
+    import uuid
+    ea = parse_address(addr)
+    f = ida_funcs.get_func(ea)
+    insn = ida_ua.insn_t()
+    if not (f and ida_ua.decode_insn(insn, ea) and ida_idp.is_indirect_jump_insn(insn)):
+        raise IDAError("Expected an indirect jump in a function")
+    if not 1 <= count <= 16384 or width not in (1, 2, 4, 8) or not -(1<<31) <= low < (1<<31)-count:
+        raise IDAError("Expected 1..16384 cases, 1/2/4/8 byte entries and signed 32-bit case values")
+    def check_target(target):
+        if not ida_funcs.func_contains(f, target) or not ida_bytes.is_code(ida_bytes.get_flags(target)):
+            raise IDAError(f"Expected an instruction in the selected function at {target:#x}")
+        return target
+    previous = ida_nalt.get_switch_info(ea)
+    si = ida_nalt.switch_info_t()
+    si.flags |= ida_nalt.SWI_USER | ida_nalt.SWI_STDTBL
+    if register:
+        ri = ida_idp.reg_info_t()
+        if not ida_idp.parse_reg_name(ri, register):
+            raise IDAError("Unknown selector register")
+        si.set_expr(ri.reg, ida_ua.get_dtype_by_size(ri.size))
+    elif previous:
+        si.set_expr(previous.regnum, previous.regdtype)
+    if marks is None and previous:
+        marks = [hex(e) for e in previous.marks]
+    for mark in marks or []:
+        si.marks.push_back(check_target(parse_address(mark)))
+    si.startea = check_target(parse_address(start))
+    si.defjump = check_target(parse_address(default)) if default else BAD
+    si.jumps = parse_address(jumps)
+    si.ncases = count
+    si.set_jtable_element_size(width)
+    if base:
+        si.set_elbase(parse_address(base))
+    if signed:
+        si.flags |= ida_nalt.SWI_SIGNED
+    if indices:
+        if not 1 <= targets <= 256:
+            raise IDAError("Expected 1..256 indexed targets")
+        si.flags |= ida_nalt.SWI_INDIRECT | ida_nalt.SWI_SPARSE
+        si.values, si.ind_lowcase, si.jcases = parse_address(indices), low, targets
+        si.set_vtable_element_size(1)
+        order = ida_bytes.get_bytes(si.values, count)
+        if not order or len(order) != count or max(order) >= targets:
+            raise IDAError("Invalid byte indices")
+    else:
+        if targets:
+            raise IDAError("targets is only used with indices")
+        targets, order, si.lowcase = count, range(count), low
+    raw = ida_bytes.get_bytes(si.jumps, width*targets)
+    if not raw or len(raw) != width*targets:
+        raise IDAError("Unreadable jump table")
+    endian = "big" if ida_ida.inf_is_be() else "little"
+    origin = parse_address(base) if base else 0
+    decoded = [check_target(origin + int.from_bytes(raw[i:i+width], endian, signed=signed))
+               for i in range(0, len(raw), width)]
+    expected = {low+i: decoded[index] for i,index in enumerate(order)}
+    def matches(info):
+        return info is not None and {k & 0xFFFFFFFFFFFFFFFF: v for k,v in _case_map(ea,info).items()} == {
+            k & 0xFFFFFFFFFFFFFFFF: v for k,v in expected.items()}
+    if not matches(si):
+        raise IDAError("IDA decoded different case targets")
+    result = dict(addr=hex(ea), preview=preview, applied=False, existing=bool(previous),
+                  count=count, targets=[hex(t) for t in decoded[:64]], indexed=bool(indices))
+    if preview:
+        return result
+    if previous and not replace:
+        raise IDAError("Review existing metadata and pass replace=true")
+    token = "ida-auto-mcp-" + uuid.uuid4().hex
+    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+        raise IDAError("Undo unavailable")
+    try:
+        if previous and set(_case_map(ea, previous).values()) != set(expected.values()):
+            raise IDAError("Existing case destinations differ. Review stale control-flow edges first.")
+        ida_nalt.set_switch_info(ea, si)
+        ida_xref.create_switch_xrefs(ea, si)
+        if not matches(ida_nalt.get_switch_info(ea)):
+            raise IDAError("Stored cases did not match")
+        cf = _tree(f.start_ea)
+        switches = [i.cinsn.cswitch for i in cf.treeitems if i.op == hx.cit_switch and i.ea == ea]
+        if len(switches) != 1:
+            raise IDAError("No matching ctree switch after refresh")
+        values = {int(value) & 0xffffffffffffffff for arm in switches[0].cases for value in arm.values}
+        if not values or not values.issubset({n & 0xffffffffffffffff for n in expected}):
+            raise IDAError("Unexpected pseudocode case labels")
+        return dict(result, applied=True, undo_token=token, rendered_cases=len(values))
+    except BaseException as exc:
+        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        hx.mark_cfunc_dirty(f.start_ea)
+        if isinstance(exc, (ValueError, RuntimeError, IDAError)):
+            return dict(result, reason=str(exc), rolled_back=rolled_back)
+        raise
+
+
+@tool
+@idasync
+@tool_timeout(120)
+def apply_constants(addrs: list[str] | str, enum_name: str, members: list[str] | None = None,
+                    bitwise: bool = False, preview: bool = True, offset: int = 0,
+                    count: int = 100, overwrite: bool = False) -> dict:
+    """Page exact enum labels across selected functions, optionally only at bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset."""
+    from .api_annotations import set_pseudocode_constant
+    entries, more = _entries(addrs, 0, 500)
+    typ, details = ti.tinfo_t(), ti.enum_type_data_t()
+    if more or offset < 0 or not 1 <= count <= 500 or not typ.get_named_type(enum_name) or not typ.get_enum_details(details):
+        raise IDAError("Select an enum, up to 500 functions and 1..500 results")
+    labels = defaultdict(list)
+    mask = (1 << (8*typ.get_size()))-1
+    for field in details:
+        if members is None or field.name in members:
+            labels[field.value & mask].append(field.name)
+    if members and set(members) - {label for names in labels.values() for label in names}:
+        raise IDAError("Unknown member in selection")
+    sites = {}
+    ops = {hx.cot_band, hx.cot_bor, hx.cot_xor, hx.cot_asgband, hx.cot_asgbor, hx.cot_asgxor}
+    for entry in entries:
+        cf = _tree(entry)
+        for item in cf.treeitems:
+            if item.op != hx.cot_num or item.ea == BAD:
+                continue
+            expr = item.cexpr
+            names = labels.get(expr.numval() & mask, [])
+            if len(names) != 1:
+                continue
+            if bitwise:
+                parent = cf.body.find_parent_of(item)
+                while parent and parent.op == hx.cot_cast:
+                    parent = cf.body.find_parent_of(parent)
+                if not parent or parent.op not in ops:
+                    continue
+            op = ord(expr.n.nf.opnum)
+            sites[item.ea,op] = (names[0], hx.operand_locator_t(item.ea,op) in cf.numforms)
+    rows = []
+    for (ea, op), (member, saved) in sorted(sites.items())[offset:offset+count]:
+        row = dict(addr=hex(ea), operand=op, member=member)
+        rows.append(row)
+        if saved and not overwrite:
+            row.update(skipped="saved format")
+            continue
+        try:
+            change = set_pseudocode_constant.__wrapped__(hex(ea), op, enum_name, member,
+                                                        action="preview" if preview else "apply")
+            row.update(ok=True, changed=change["changed"])
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            row.update(ok=False, reason=str(exc))
+    return dict(preview=preview, results=rows, total=len(sites),
+                next_offset=offset+count if offset+count < len(sites) else None)

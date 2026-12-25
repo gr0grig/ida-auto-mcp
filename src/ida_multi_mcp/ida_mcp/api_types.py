@@ -65,12 +65,31 @@ def _verify_layout(spec):
     return {"size": size, "bit_offsets": actual, "mismatches": issues}
 
 
+def _parser_diagnostics(text):
+    """Replay a failed C block only in a scratch TIL. Dependencies may be missing there."""
+    from .api_workflow import _header_blocks
+    scratch = ida_typeinf.new_til("ida_auto_diagnostics", "Transient parser diagnostics")
+    if not scratch:
+        return []
+    rows = []
+    try:
+        for line, declaration in _header_blocks(text):
+            if ida_typeinf.parse_decls(scratch, declaration, None, ida_typeinf.HTI_DCL):
+                rows.append(dict(line=line, declaration=declaration[:256]))
+                if len(rows) >= 20:
+                    break
+    finally:
+        ida_typeinf.free_til(scratch)
+    return rows
+
+
 @tool
 @idasync
 def declare_type(
     decls: Annotated[list[str] | str, "C type declarations"],
     language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
     expected_layouts: Annotated[dict | list[dict] | None, "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."] = None,
+    replace_cppobj: Annotated[bool, "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."] = False,
 ) -> list[dict]:
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
@@ -78,7 +97,8 @@ def declare_type(
     Commas in parameter lists, enums and C++ base declarations are preserved.
     Select language='c++' for C++ syntax such as an ellipsis-only callback.
     This requires a registered IDA C++ parser. The default uses IDA's C parser.
-    Returns a result per input with the declaration and any parser error count.
+    Multiline C failures include suspect lines from a temporary type library.
+    Dependencies from this IDB can appear unresolved during the diagnostic replay.
     Completing a forward declaration refreshes its layout in subsequent decompilations.
     Apply a declared type to an address with set_type."""
     decls = normalize_list_input([decls] if isinstance(decls, str) else decls)
@@ -90,6 +110,12 @@ def declare_type(
         raise IDAError("Provide one layout check per input block")
     for decl in decls:
         try:
+            if not replace_cppobj and "__cppobj" in decl:
+                for name in re.findall(r"\b(?:struct|class)\s+__cppobj\s+([\w$]+)(?=\s*[:{])", decl):
+                    if (ida_typeinf.tinfo_t().get_named_type(name) and
+                            any(ida_typeinf.tinfo_t().get_named_type(name + suffix)
+                                for suffix in ("_vtbl", "_vftable", "_vtable", "_vtbl_t"))):
+                        raise IDAError(f"Protected {name} and its existing vtable. Edit members in place or explicitly pass replace_cppobj.")
             if language == "c++":
                 import ida_srclang
 
@@ -112,6 +138,13 @@ def declare_type(
                     {"decl": decl, "ok": False, "error_count": errors, "block": len(results),
                      "error": f"Failed to parse block {len(results)} (error count: {errors}). Earlier declarations may have been installed."}
                 )
+                if language == "c" and "\n" in decl:
+                    try:
+                        results[-1]["suspect_declarations"] = _parser_diagnostics(decl)
+                    except (IDASyncError, CancelledError):
+                        raise
+                    except Exception as exc:
+                        results[-1]["diagnostic_error"] = str(exc)
             else:
                 results.append({"decl": decl, "ok": True})
         except Exception as e:

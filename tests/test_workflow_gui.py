@@ -210,3 +210,43 @@ def test_reconnect_worker(build):
         closed = second.close_session(iid)
         assert closed.get("ok"), closed
     assert second.registry.get_instance(iid) is None
+
+
+def test_switch_metadata(build):
+    import json
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        funcs = exports(c)
+        args = json.loads(c.python(f"import ida_nalt,json\ne=next(e for e in idautils.FuncItems({funcs['dispatch_id']}) if ida_nalt.get_switch_info(e));s=ida_nalt.get_switch_info(e)\nprint(json.dumps(dict(addr=hex(e),jumps=hex(s.jumps),count=s.ncases,start=hex(s.startea),default=hex(s.defjump),width=s.get_jtable_element_size())))"))
+        assert c.call("set_switch", **args)["count"] == 10
+        result = c.call("set_switch", **args, preview=False, replace=True)
+        assert result["applied"] and result["rendered_cases"] == 10, result
+        data = c.python("print(hex(idc.get_name_ea_simple('order')))")
+        args.update(indices=data, targets=3)
+        indexed = c.call("set_switch", **args)
+        assert indexed["indexed"] and indexed["targets"] == result["targets"][:3], indexed
+        result = c.call("set_switch", **args, preview=False, replace=True)
+        assert result["applied"], str(result)
+
+
+def test_constants(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        addr = exports(c)["flip"]
+        c.declare("enum Samples { LetterA=65, Answer=700, Other=933 };")
+        args = dict(addrs=addr, enum_name="Samples")
+        rows = c.call("apply_constants", **args)["results"]
+        assert rows and all(r.get("ok") for r in rows), rows
+        row = next(r for r in rows if r["member"] == "LetterA")
+        site = dict(addr=row["addr"], operand=row["operand"])
+        assert c.call("set_pseudocode_constant", **site, character=True, action="apply")["changed"]
+        result = c.call("apply_constants", **args, preview=False)
+        assert any(r.get("skipped") for r in result["results"])
+        assert any(r.get("changed") for r in result["results"]), result
+
+
+def test_parser_and_vtable_guard(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.declare("struct Protected { int tag; };", "struct Protected_vtbl { void (*call)(void); };")
+        row, = c.call("declare_type", decls="struct __cppobj Protected { int changed; };")
+        assert "Protected" in row["error"] and "replace_cppobj" in row["error"]
+        row, = c.call("declare_type", decls="typedef int ValidInput;\nstruct BrokenInput { MissingType value; };")
+        assert row["suspect_declarations"][0]["line"] == 2, row

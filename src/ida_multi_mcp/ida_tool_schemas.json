@@ -626,6 +626,66 @@
     }
   },
   {
+    "name": "apply_constants",
+    "description": "Page exact enum labels across selected functions, optionally only at bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "enum_name": {
+          "type": "string"
+        },
+        "members": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bitwise": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "overwrite": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addrs",
+        "enum_name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "apply_header",
     "description": "Apply standalone C function declarations by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default.",
     "inputSchema": {
@@ -1244,7 +1304,7 @@
   },
   {
     "name": "declare_type",
-    "description": "Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.\n\n    Pass one C declaration block as a string, or a list of blocks for a batch.\n    Commas in parameter lists, enums and C++ base declarations are preserved.\n    Select language='c++' for C++ syntax such as an ellipsis-only callback.\n    This requires a registered IDA C++ parser. The default uses IDA's C parser.\n    Returns a result per input with the declaration and any parser error count.\n    Completing a forward declaration refreshes its layout in subsequent decompilations.\n    Apply a declared type to an address with set_type.",
+    "description": "Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.\n\n    Pass one C declaration block as a string, or a list of blocks for a batch.\n    Commas in parameter lists, enums and C++ base declarations are preserved.\n    Select language='c++' for C++ syntax such as an ellipsis-only callback.\n    This requires a registered IDA C++ parser. The default uses IDA's C parser.\n    Multiline C failures include suspect lines from a temporary type library.\n    Dependencies from this IDB can appear unresolved during the diagnostic replay.\n    Completing a forward declaration refreshes its layout in subsequent decompilations.\n    Apply a declared type to an address with set_type.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1282,6 +1342,10 @@
             }
           ],
           "description": "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."
+        },
+        "replace_cppobj": {
+          "type": "boolean",
+          "description": "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."
         }
       },
       "required": [
@@ -5055,6 +5119,81 @@
       },
       "required": [
         "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "set_switch",
+    "description": "Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. Requires a matching fresh ctree switch and an undo point for apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "jumps": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "start": {
+          "type": "string"
+        },
+        "default": {
+          "type": "string"
+        },
+        "low": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "base": {
+          "type": "string"
+        },
+        "signed": {
+          "type": "boolean"
+        },
+        "indices": {
+          "type": "string",
+          "description": "Optional byte index table with one entry per case"
+        },
+        "targets": {
+          "type": "integer",
+          "description": "Number of jump entries when indices is supplied"
+        },
+        "register": {
+          "type": "string"
+        },
+        "marks": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addr",
+        "jumps",
+        "count",
+        "start"
       ]
     },
     "outputSchema": {

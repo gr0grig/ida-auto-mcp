@@ -968,10 +968,13 @@ def _modal_dialogs(dismiss):
         labels = [x.text() for x in widget.findChildren(qt.QLabel) if x.isVisible()]
         message = "\n".join(filter(None, labels))
         buttons = [x for x in widget.findChildren(qt.QAbstractButton) if x.isVisible()]
+        buttons = [x for x in buttons if not (x.text().replace("&", "") == "Don't display this message again (for this session only)"
+                   and x.metaObject().className() == "QCheckBox" and not x.isChecked())]
         names = [x.text().replace("&", "") for x in buttons]
         token = hashlib.sha256(repr((int(widget.winId()), title, message, names)).encode()).hexdigest()[:20]
         allowed = (widget == app.activeModalWidget() and title == "Warning"
                    and (message.startswith("Decompilation failure")
+                        or re.fullmatch(r"Error: bad call add_dref\(from=[0-9a-fA-F]+, to=[0-9a-fA-F]+\): no defined item at '(?:from|to)'", message)
                         or ("can't rename" in message and "contains a bad character" in message))
                    and names.count("OK") == 1 and set(names) <= {"OK", "Help"}
                    and buttons[names.index("OK")].isEnabled())
