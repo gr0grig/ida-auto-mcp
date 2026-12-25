@@ -1,13 +1,14 @@
 # Product Requirements Document (PRD)
 
-Last updated: 2026-12-23
+Last updated: 2026-12-25
 Status: Active
 Change class: B (scope/architecture)
 
 ## 1. Product Goal
-`ida-multi-mcp` provides an analysis environment that safely routes to multiple IDA instances through a single MCP endpoint.
+`ida-auto-mcp` provides an analysis environment that safely routes to multiple IDA instances through a single MCP endpoint.
 
 ## 2. Core Requirements
+- [Recovery tools](../tools.md#recovery-tools) cover page statistics, guided edits, operation control, GUI opening and packed IDB verification. See [server](../../src/ida_multi_mcp/server.py), [IDA edits](../../src/ida_multi_mcp/ida_mcp/api_recovery.py) and [GUI tests](../../tests/test_recovery_tools_gui.py).
 - Explicit per-instance routing: every IDA tool call requires `instance_id`.
 - Reviewed annotation transfer matches functions across related same-architecture builds and supports manual inspection of matching fragments before editing. It can transfer prototypes, named type definitions and bound global or local metadata. See [usage and validation](../tools.md#cross-build-function-transfer) and [implementation](../../src/ida_multi_mcp/tools/build_match.py).
 - Multi-instance operation: supports concurrent analysis of multiple binaries.

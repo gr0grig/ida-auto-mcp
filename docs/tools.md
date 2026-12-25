@@ -16,6 +16,45 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 `enum_upsert` accepts a signed value or its unsigned bit pattern at the enum's width. For example, repeating a 16-bit member with value `-2` or `65534` returns `skipped`. A different value for the same name returns a conflict. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
 
+## Recovery tools
+
+All examples for a loaded database also require its exact `instance_id`. Inspect the result of each edit. A successful request can contain failed rows. Use a single agent per IDB, including for reads.
+
+### Open and verify
+
+- `gui_open(path, version="9.2", timeout=60)` opens an existing packed local IDB in the interactive GUI. It waits for the child PID, registered path and matching input identity. A matching open GUI can be reused. On Windows the version selects the Professional or Pro folder under Program Files. Otherwise use the configured IDA installation. A timeout leaves the launched GUI running. Check the returned PID before retrying. Use the same IDA version as the database.
+- `idb_verify(path, version="9.2", instance_id=...)` opens a temporary copy with `idat`, waits for analysis and checks segment presence and the stored input digest. Supplying an instance compares its digest and function count. This is a reopening check. Inspect individual annotations separately.
+- `operation_status(instance_id)` lists running and queued operations with IDs, elapsed seconds and last progress. `cancel_operation(instance_id, operation_id)` asks one operation to stop. Slow native calls may continue until IDA returns control. Check for completed writes before retrying.
+- `instance_dialogs(instance_id)` lists modal windows in that GUI. Only a listed `dismissible` warning can be acknowledged with `dismiss=token`. The current dialog and controls must still match. Save prompts, questions and other dialogs require the user. An unresponsive UI may also time out on inspection.
+
+### Plan and apply edits
+
+1. Preview `apply_annotations` with `{"items":[{"addr":"0x401000","expected_name":"sub_401000","name":"read_record","signature":"int __cdecl read_record(void)","comment":"Reads one record"},{"addr":"0x403000","ty":"unsigned int","name":"record_count"}]}`. Inspect `before`, `changes` and `conflicts`. The default skips a conflicting row. Set `dry_run=false` to apply and use `on_conflict="overwrite"` only after review. Each row lists completed fields. The batch has no automatic rollback.
+2. Use `set_func_flags(addrs, library=true, preview=false)` for verified library routines. Confirm with `func_query(queries={"library":true})`. Pass `noreturn` only with evidence from return paths and callers. Other bits are preserved.
+3. `edit_func` accepts an exact entry and `move_start` with `new_start`, `resize` with exclusive `end`, `append_tail` with `tail_start` and `end`, `remove_tail` with `tail_start`, or `delete`. Deletion removes function metadata. Check all chunk ranges. `segments` lists ranges or accepts `create` and `edit` for names, class and permissions. An edit cannot resize a segment. Both tools default to preview. A preview checks inputs but the SDK can still reject the write.
+4. `declare_type(expected_layouts={"name":"Record","size":8,"offsets":{"value":4}}, decls=...)` checks the resulting named type. Sizes and expected offsets use bytes. Actual member positions use bits. For a list, pass one check per block and use `{}` to skip a block. Parser errors and failed readback may leave installed declarations. `rename_field(struct, field, name, preview=false)` verifies the resulting layout.
+5. For a global `set_type` edit, `expected_size` checks the requested byte size before writing. Inspect `declaration_verified` and `layout_matches`. An unanticipated size mismatch reports `ok=false` even if IDA stored the declaration. An intentionally split aggregate with `preserved_reference_at` retains separate items and may report `ok=true` with a warning. A function edit can request `verify_locals=true` and `caller_limit=1..20` to compare names and types by definition and storage. Check missing or newly created IDs manually. A `kind="callsite"` edit accepts `clear=true` without `ty` to remove the override, including in an atomic preview.
+6. `read_table(addr, struct, count, stride, offset)` reads up to 100 same-layout records, resolves pointer names and keeps per-member errors. `call_arguments(addr)` pages direct references, reporting unresolved sites. Use `mode="outgoing"` to include indirect calls from a caller. `local_usage(addr, local)` takes a local ID or unique name and reports same-storage bindings, access kinds, observed address ranges and block context. Observed ranges alone cannot prove variable lifetimes.
+
+### Scan coverage
+
+`recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Completing one page does not certify the database. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 240 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
+
+| Selection | Coverage |
+| --- | --- |
+| `all` | Standard per-function rules. Generated names include numbered `unknown_libname_*` and names containing a `sub_<hex>` component. |
+| `audit` | Optional per-function checks for placeholder names, aggregate overlaps, interior call targets, shared stack ranges, overlapping reference intervals, unused arguments or call results, declared versus effective signatures and possible image-relative offsets. |
+| `data_audit` | Pages defined item heads across segments. Select `item_size_mismatch` or `global_auto_name` separately to inspect size differences or referenced generated names including string labels. |
+| `hidden_function` | Pages 1 KiB executable windows. Looks for referenced data heads and selected x86 frame or x64 leaf patterns with three decodable instructions. Complements `unowned_code`. Does not define instructions. |
+
+Treat extra checks as review candidates. A hit can be intentional, and a clean scan cannot establish full recovery. `review_batch(items)` accepts 1–100 current findings with a `note` on each. It rechecks each function once and writes all decisions together. New reviews ignore changes to pseudocode formatting alone. Reopened findings identify changed evidence, entity or reference hashes in `changed_components`. Existing reviews retain their original comparison method.
+
+On 2026-12-25, the IDA Pro 9.5 run passed 25 selected checks. These covered GUI save and exit, scoped edits, operation control, type and table readback, headless cancellation and review persistence. This run used disposable MSVC fixtures and did not repeat the historical cross-compiler matrix. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
+
+The [GUI regression suite](../tests/test_recovery_tools_gui.py) uses fresh 32-bit and 64-bit MSVC fixtures and private registries on Windows. Set `IDA_GUI` and `MSVC_X86_BIN` and run `python -m pytest -q tests/test_recovery_tools_gui.py tests/test_gui_exit.py`. The [headless regression](../tests/test_recovery_wishlist.py) also checks status, cancellation and a subsequent evaluation in the same IDALib session.
+
+Implementation and tests are in [database management](../src/ida_multi_mcp/tools/database.py), [operation tracking](../src/ida_multi_mcp/ida_mcp/sync.py), [GUI controls](../src/ida_multi_mcp/ida_mcp/api_core.py), [recovery edits](../src/ida_multi_mcp/ida_mcp/api_recovery.py), [types](../src/ida_multi_mcp/ida_mcp/api_types.py), [scanner](../src/ida_multi_mcp/ida_mcp/api_decomp_scan.py), [reviews](../src/ida_multi_mcp/ida_mcp/api_reviews.py) and [disposable GUI regressions](../tests/test_recovery_tools_gui.py).
+
 ## Instance settings
 
 Set `MCP_FOLD_MASKED_XOR` to `1` to simplify `(((value ^ old) & mask) ^ old) & mask` to `value & mask` for matching 16-bit stack updates. Both masks and both reads of the destination must match. This optional Hex-Rays optimization affects F5 and MCP and leaves the executable bytes intact. Save the IDB to restore the setting when the plugin loads. Set it to `0` to disable it (the default).
@@ -175,7 +214,11 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ## Python Execution
 
-### py_eval(instance_id, code, context_id="", save_as="")
+### py_eval(instance_id, code, context_id="", save_as="", data=None, timeout_sec=15)
+
+Pass an object or array as `data` and access it as `mcp_data`. Imports include `json` and `re`. Built-in `print` output is captured per evaluation. Direct IDA console output is separate. The supported `set_name` wrappers automatically add `SN_NOWARN` during evaluation. Inspect their return value. Choose a timeout of 1–240 seconds.
+
+For trusted local scripts, set `IDA_AUTO_MCP_SCRIPT_DIR` to an absolute directory on the central server before launch. The server then advertises `script_file` instead of inline `code` and `data_file` instead of inline `data`. Pass filenames only. A UTF-8 `.py` and an optional UTF-8 `.json` object or array are limited to 1 MiB each. The server passes their contents through the same [Python evaluator](../src/ida_multi_mcp/ida_mcp/api_python.py). The feature is off by default. See [server](../src/ida_multi_mcp/server.py) and [tests](../tests/test_static_tool_schemas.py).
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
 

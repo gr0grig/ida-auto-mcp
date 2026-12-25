@@ -40,7 +40,13 @@ For different builds of the same module, use `transfer_functions(action="match",
 
 ## Repair decompilation failures
 
+**Use the scoped tools.** Open an existing primary IDB with `gui_open` if needed. If a request stalls, inspect `operation_status`, cancel only the matching `operation_id` with `cancel_operation` and inspect `instance_dialogs`. Never auto-confirm a question. Check completed changes before retrying. Use `idb_verify` on the saved backup when a reopening check is needed.
+
+Preview `apply_annotations` and check conflicting rows before writing. Mark verified library functions with `set_func_flags(library=true, preview=false)` and confirm with `func_query`. Inspect `call_arguments`, `local_usage` and `read_table` before choosing types. Verify field offsets and global sizes. Inspect `declaration_verified` and `layout_matches` separately. After signature changes use `verify_locals` and a bounded `caller_limit`. Review any lost names or changed bindings.
+
 **Reuse verified scan results.** After a local edit, use `decomp_scan(addrs=[...])` for the changed functions, affected callers and other users of changed types or globals. Resume interrupted scans from the last verified page when the function list is stable. Repeat a full scan only when necessary, for example when a database-wide change has unknown effects or prior coverage cannot be verified. Reuse valid results for final verification.
+
+Use `recovery_stats` for page counts, then narrow `decomp_scan` to the affected entries. Resume incomplete pages at the returned cursor and investigate errors. Keep cached ctrees off for final verification. When checking coverage, use the separate `audit`, `data_audit` and `hidden_function` selections. Confirm each candidate against independent evidence. Use `review_batch` only for justified decisions with individual notes.
 
 The function scan visits entries in IDA's function list. Run a separate `decomp_scan(kinds="unowned_code", include_reviewed=True)` pass. Exhaust `next_finding_offset` on each page, then pass `next_code_start` as `code_start` and reset the finding offset. Check executable gaps, reported instruction ranges and branches into apparent standalone routines against callers, symbols or matching sources. Manually inspect undecoded bytes where references or matching sources indicate code. When an entry is missing or an internal label was split off, restore the verified function boundaries. Reconcile coverage by function address because page offsets may have shifted. Check new, changed and previously missed functions and report coverage against the resulting function count.
 

@@ -1,6 +1,6 @@
 # Tool Federation Contract
 
-Last updated: 2026-12-03
+Last updated: 2026-12-25
 Version: v1.1
 
 ## Authority
@@ -19,6 +19,8 @@ This contract defines the central MCP server's tool schema federation and large-
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
 
 ## Python Execution Contexts
+- The [central server](../../../src/ida_multi_mcp/server.py) may advertise scoped file arguments for `py_eval` only when configured. It converts these to inline code and JSON data before routing. The selected worker retains its normal execution policy.
+- Each evaluation receives its own `mcp_data` input and built-in print capture. No global process stream is redirected.
 - `py_eval` without `context_id` uses a fresh namespace; existing stateless callers retain their behavior.
 - `py_context(action="create")` creates an explicit isolated namespace and returns an opaque `context_id`. Passing that ID to `py_eval` retains user variables, function globals, mutable objects, and imported IDA modules between calls.
 - `py_context` supports `list`, `inspect`, `reset`, and `delete`. Inspection returns names/types without executing stored objects' representations. Reset clears one namespace and its execution counters; deleting or resetting one context does not affect another.
