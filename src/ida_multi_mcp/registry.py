@@ -1,4 +1,4 @@
-"""Instance registry for ida-multi-mcp.
+"""Instance registry for ida-auto-mcp.
 
 Manages the global registry of IDA Pro instances with atomic file operations.
 """
@@ -56,28 +56,28 @@ def _validate_instance_entry(instance_id: str, entry: Any) -> bool:
     Invalid entries are logged to stderr and skipped.
     """
     if not isinstance(entry, dict):
-        print(f"[ida-multi-mcp] Warning: invalid registry entry '{instance_id}': not a dict",
+        print(f"[ida-auto-mcp] Warning: invalid registry entry '{instance_id}': not a dict",
               file=sys.stderr)
         return False
 
     # Validate port: must be an integer in valid range
     port = entry.get("port")
     if not _valid_port(port):
-        print(f"[ida-multi-mcp] Warning: invalid port in registry entry '{instance_id}': {port!r}",
+        print(f"[ida-auto-mcp] Warning: invalid port in registry entry '{instance_id}': {port!r}",
               file=sys.stderr)
         return False
 
     # Validate host: must be a loopback address
     host = entry.get("host", "127.0.0.1")
     if not _is_loopback_host(host):
-        print(f"[ida-multi-mcp] Warning: non-loopback host in registry entry '{instance_id}': {host!r}",
+        print(f"[ida-auto-mcp] Warning: non-loopback host in registry entry '{instance_id}': {host!r}",
               file=sys.stderr)
         return False
 
     # Validate pid: must be a non-negative integer if present
     pid = entry.get("pid")
     if pid is not None and not _valid_pid(pid):
-        print(f"[ida-multi-mcp] Warning: invalid pid in registry entry '{instance_id}': {pid!r}",
+        print(f"[ida-auto-mcp] Warning: invalid pid in registry entry '{instance_id}': {pid!r}",
               file=sys.stderr)
         return False
 

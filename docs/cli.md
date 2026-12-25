@@ -1,43 +1,43 @@
 # CLI Reference
 
-Last updated: 2026-12-03
+Last updated: 2026-12-25
 [Documentation index](README.md)
 
 ## CLI Commands
 
-### `ida-multi-mcp`
+### `ida-auto-mcp`
 Start the MCP server (stdio). Used by MCP clients. This is the default command.
 
 ```bash
-ida-multi-mcp
-ida-multi-mcp --idalib-python /path/to/python3  # custom Python for headless sessions
+ida-auto-mcp
+ida-auto-mcp --idalib-python /path/to/python3  # custom Python for headless sessions
 ```
 
-### `ida-multi-mcp --list`
+### `ida-auto-mcp --list`
 List all registered IDA instances.
 
 ```bash
-ida-multi-mcp --list
+ida-auto-mcp --list
 ```
 
-### `ida-multi-mcp --install [--ida-dir DIR]`
+### `ida-auto-mcp --install [--ida-dir DIR]`
 Install the IDA plugin and auto-configure all detected MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Zed, and 20+ more).
 
 ```bash
-ida-multi-mcp --install
-ida-multi-mcp --install --ida-dir "C:\Program Files\IDA Pro 9.0"  # Windows custom path
+ida-auto-mcp --install
+ida-auto-mcp --install --ida-dir "C:\Program Files\IDA Pro 9.0"  # Windows custom path
 ```
 
-### `ida-multi-mcp --uninstall [--ida-dir DIR]`
+### `ida-auto-mcp --uninstall [--ida-dir DIR]`
 Remove the IDA plugin, clean up registry, and remove MCP client configurations.
 
 ```bash
-ida-multi-mcp --uninstall
+ida-auto-mcp --uninstall
 ```
 
-### `ida-multi-mcp --config`
+### `ida-auto-mcp --config`
 Print the MCP client configuration JSON for easy reference.
 
 ```bash
-ida-multi-mcp --config
+ida-auto-mcp --config
 ```

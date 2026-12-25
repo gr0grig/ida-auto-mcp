@@ -1,7 +1,7 @@
-"""IDA plugin loader for ida-multi-mcp.
+"""IDA plugin loader for ida-auto-mcp.
 
 This file is placed in the IDA plugins directory (e.g., ~/.idapro/plugins/).
-It bootstraps the actual plugin from the installed ida-multi-mcp package.
+It bootstraps the actual plugin from the installed ida-auto-mcp package.
 
 The loader auto-discovers the package from multiple installation methods:
   - pip install (system/user site-packages)
@@ -9,8 +9,8 @@ The loader auto-discovers the package from multiple installation methods:
   - homebrew Python site-packages (macOS)
 
 Installation:
-  pip install ida-multi-mcp   (or pipx install ida-multi-mcp)
-  ida-multi-mcp install
+  pip install ida-auto-mcp   (or pipx install ida-auto-mcp)
+  ida-auto-mcp install
 """
 
 import sys
@@ -18,7 +18,7 @@ import importlib
 
 
 def _collect_candidate_paths():
-    """Collect all possible site-packages paths where ida-multi-mcp may be installed.
+    """Collect all possible site-packages paths where ida-auto-mcp may be installed.
 
     Covers: pip install, pip install --user, pipx install, homebrew Python,
     and platform-specific locations for Windows, macOS, and Linux.
@@ -41,7 +41,7 @@ def _collect_candidate_paths():
 
     # --- pipx venv location ---
     # pipx installs into ~/.local/pipx/venvs/<pkg>/lib/pythonX.Y/site-packages
-    pipx_venv = home / ".local" / "pipx" / "venvs" / "ida-multi-mcp" / "lib"
+    pipx_venv = home / ".local" / "pipx" / "venvs" / "ida-auto-mcp" / "lib"
     if pipx_venv.is_dir():
         # Find the python directory inside (may differ from IDA's Python version)
         for child in pipx_venv.iterdir():
@@ -98,21 +98,21 @@ def PLUGIN_ENTRY():
         mod = importlib.import_module("ida_multi_mcp.plugin.ida_multi_mcp")
         return mod.PLUGIN_ENTRY()
     except ImportError as e:
-        print(f"[ida-multi-mcp] ERROR: Could not load plugin: {e}")
-        print(f"[ida-multi-mcp] IDA Python {sys.version_info.major}.{sys.version_info.minor}")
-        print(f"[ida-multi-mcp] Searched paths:")
+        print(f"[ida-auto-mcp] ERROR: Could not load plugin: {e}")
+        print(f"[ida-auto-mcp] IDA Python {sys.version_info.major}.{sys.version_info.minor}")
+        print(f"[ida-auto-mcp] Searched paths:")
         for p in _collect_candidate_paths():
-            print(f"[ida-multi-mcp]   {p}")
-        print("[ida-multi-mcp] Install with: pip install ida-multi-mcp")
-        print("[ida-multi-mcp]   or: pipx install ida-multi-mcp")
+            print(f"[ida-auto-mcp]   {p}")
+        print("[ida-auto-mcp] Install with: pip install ida-auto-mcp")
+        print("[ida-auto-mcp]   or: pipx install ida-auto-mcp")
         # Return a dummy plugin that does nothing
         import idaapi
 
         class _DummyPlugin(idaapi.plugin_t):
             flags = idaapi.PLUGIN_SKIP
-            comment = "ida-multi-mcp (not installed)"
+            comment = "ida-auto-mcp (not installed)"
             help = ""
-            wanted_name = "ida-multi-mcp"
+            wanted_name = "ida-auto-mcp"
             wanted_hotkey = ""
 
             def init(self):

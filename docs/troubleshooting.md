@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Last updated: 2026-12-03
+Last updated: 2026-12-25
 
 [Documentation index](README.md)
 
@@ -22,9 +22,9 @@ The guard identifies the original loaded input; it does not detect edits made in
 
 Make sure:
 1. IDA Pro is running with a binary loaded
-2. Check IDA's plugin list (Edit → Plugins → Scan) to confirm `ida-multi-mcp` plugin loaded
+2. Check IDA's plugin list (Edit → Plugins → Scan) to confirm `ida-auto-mcp` plugin loaded
 3. Check IDA console for error messages
-4. Run `ida-multi-mcp --list` again
+4. Run `ida-auto-mcp --list` again
 
 </details>
 
@@ -33,7 +33,7 @@ Make sure:
 
 The instance has crashed or expired. Run:
 ```bash
-ida-multi-mcp --list
+ida-auto-mcp --list
 ```
 to see available instances, then use a valid ID.
 
@@ -81,9 +81,9 @@ This usually means IDA's Python cannot find the package due to a **Python versio
 
 This happens when the MCP client starts Python in UTF-8 mode (`PYTHONUTF8=1`, Grok and some Codex/Claude setups) on a non-English Windows console.
 
-`ida-multi-mcp` scans for live IDA GUI processes with `tasklist` / `netstat` **before** answering MCP `initialize`. Those utilities emit OEM/GBK. With `text=True` and UTF-8 decoding, CPython's stdout reader raises `UnicodeDecodeError`, `check_output` returns `None`, and `out.strip()` crashes the process.
+`ida-auto-mcp` scans for live IDA GUI processes with `tasklist` / `netstat` **before** answering MCP `initialize`. Those utilities emit OEM/GBK. With `text=True` and UTF-8 decoding, CPython's stdout reader raises `UnicodeDecodeError`, `check_output` returns `None`, and `out.strip()` crashes the process.
 
-Current `ida-multi-mcp` decodes those commands as OEM with replacement and treats discovery failures as "no GUI instances" so headless `idalib_*` tools still start.
+Current `ida-auto-mcp` decodes those commands as OEM with replacement and treats discovery failures as "no GUI instances" so headless `idalib_*` tools still start.
 
 The Windows discovery implementation is in [`src/ida_multi_mcp/health.py`](../src/ida_multi_mcp/health.py).
 
@@ -100,21 +100,21 @@ Then restart the MCP client. You do **not** need IDA GUI running for the stdio s
 <details>
 <summary>MCP server fails to connect (macOS)</summary>
 
-If your MCP client shows `Status: failed` for ida-multi-mcp, the registered command may point to the wrong Python version.
+If your MCP client shows `Status: failed` for ida-auto-mcp, the registered command may point to the wrong Python version.
 
 1. Check what command is configured (e.g., in `.claude.json`, `.cursor/mcp.json`)
 2. If it shows `python3 -m ida_multi_mcp`, replace it with the pipx-managed CLI:
 
    **Claude Code:**
    ```bash
-   claude mcp remove ida-multi-mcp -s user
-   claude mcp add ida-multi-mcp -s user -- ida-multi-mcp
+   claude mcp remove ida-auto-mcp -s user
+   claude mcp add ida-auto-mcp -s user -- ida-auto-mcp
    ```
 
    **Other clients:** Edit the MCP config JSON and change:
    ```json
    {
-     "command": "ida-multi-mcp",
+     "command": "ida-auto-mcp",
      "args": []
    }
    ```
@@ -134,7 +134,7 @@ Use literal quoted keys/strings for Windows paths:
 [projects.'\\?\C:\Git\MeroZemory\tidy-up']
 trust_level = "trusted"
 
-[mcp_servers.ida-multi-mcp]
+[mcp_servers.ida-auto-mcp]
 command = 'C:\Users\MeroZemory\AppData\Local\Programs\Python\Python311\python.exe'
 args = ["-m", "ida_multi_mcp"]
 ```
@@ -150,11 +150,11 @@ Do not use unquoted `\\?\...` project table keys, and do not use double-quoted W
 
 ```bash
 # 1. Remove IDA plugin + MCP client configurations
-ida-multi-mcp --uninstall
+ida-auto-mcp --uninstall
 
 # 2. Remove packages
-pipx uninstall ida-multi-mcp
-python3.11 -m pip uninstall -y ida-multi-mcp  # replace 3.11 with IDA's version
+pipx uninstall ida-auto-mcp
+python3.11 -m pip uninstall -y ida-auto-mcp  # replace 3.11 with IDA's version
 ```
 
 </details>
@@ -164,13 +164,13 @@ python3.11 -m pip uninstall -y ida-multi-mcp  # replace 3.11 with IDA's version
 
 ```bash
 # 1. Remove IDA plugin + MCP client configurations
-ida-multi-mcp --uninstall
+ida-auto-mcp --uninstall
 
 # (optional) If IDA is installed in a custom location
-ida-multi-mcp --uninstall --ida-dir "C:\Program Files\IDA Pro 9.0"
+ida-auto-mcp --uninstall --ida-dir "C:\Program Files\IDA Pro 9.0"
 
 # 2. Remove the Python package
-python -m pip uninstall -y ida-multi-mcp
+python -m pip uninstall -y ida-auto-mcp
 ```
 
 </details>

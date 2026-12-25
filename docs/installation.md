@@ -1,8 +1,8 @@
-# ida-multi-mcp Installation Guide
+# ida-auto-mcp Installation Guide
 
 This guide is for AI agents. Follow each step exactly.
 
-Last updated: 2026-12-03
+Last updated: 2026-12-25
 [Documentation index](README.md)
 Authority note: this document is operational guidance and must not redefine contracts.
 
@@ -18,7 +18,7 @@ IDA Pro bundles or links its own Python interpreter, which **may differ from you
 - macOS system Python may be 3.14, but IDA uses homebrew's Python 3.11
 - Windows system Python may be 3.13, but IDA uses its bundled Python 3.12
 
-The ida-multi-mcp package must be importable from **IDA's Python**, not just your terminal's Python.
+The ida-auto-mcp package must be importable from **IDA's Python**, not just your terminal's Python.
 
 The plugin loader automatically searches common installation paths (pip --user, pipx venvs, homebrew site-packages), but matching the Python version is the most reliable approach.
 
@@ -51,7 +51,7 @@ Pass criteria:
 ### 2) CLI availability check (non-blocking)
 
 ```bash
-ida-multi-mcp --list
+ida-auto-mcp --list
 ```
 
 Interpretation:
@@ -75,7 +75,7 @@ if (Test-Path "$env:APPDATA\\Hex-Rays\\IDA Pro\\plugins") { "plugins dir exists"
 ### 4) Optional cleanup of stale installs (recommended)
 
 ```bash
-ida-multi-mcp --uninstall
+ida-auto-mcp --uninstall
 ```
 
 If command is unavailable, continue with install.
@@ -85,7 +85,7 @@ If command is unavailable, continue with install.
 **Option A: pipx (recommended for CLI) + pip --user for IDA**
 
 ```bash
-# 1. Install CLI tool via pipx (runs ida-multi-mcp serve, list, install, etc.)
+# 1. Install CLI tool via pipx (runs ida-auto-mcp serve, list, install, etc.)
 pipx install git+https://github.com/gr0grig/ida-multi-mcp.git
 
 # 2. Find which Python version IDA uses (check IDA console or run):
@@ -97,7 +97,7 @@ pipx install git+https://github.com/gr0grig/ida-multi-mcp.git
 python3.11 -m pip install --user git+https://github.com/gr0grig/ida-multi-mcp.git
 
 # 4. Install IDA plugin + configure all MCP clients
-ida-multi-mcp --install
+ida-auto-mcp --install
 ```
 
 **Option B: pip install --user with IDA's Python only**
@@ -122,14 +122,14 @@ python3.11 -m ida_multi_mcp --install
 
 ```bash
 # 0. (Recommended) Clean previous install to avoid stale scripts/config
-ida-multi-mcp --uninstall
-python -m pip uninstall -y ida-multi-mcp
+ida-auto-mcp --uninstall
+python -m pip uninstall -y ida-auto-mcp
 
-# 1. Install ida-multi-mcp
+# 1. Install ida-auto-mcp
 python -m pip install git+https://github.com/gr0grig/ida-multi-mcp.git
 
 # 2. Install IDA plugin + configure all MCP clients
-ida-multi-mcp --install
+ida-auto-mcp --install
 ```
 
 On Windows, IDA typically uses the system Python or its bundled Python. If using IDA's bundled Python, install to the matching version:
@@ -141,7 +141,7 @@ py -3.12 -m pip install git+https://github.com/gr0grig/ida-multi-mcp.git
 
 If IDA is installed in a custom location:
 ```bash
-ida-multi-mcp --install --ida-dir "C:/Program Files/IDA Pro 9.0"
+ida-auto-mcp --install --ida-dir "C:/Program Files/IDA Pro 9.0"
 ```
 
 If Codex fails to start with a TOML parse error from `%USERPROFILE%\.codex\config.toml`, fix Windows paths as literal TOML strings/keys.
@@ -151,7 +151,7 @@ Use this form (safe):
 [projects.'\\?\C:\Git\MeroZemory\tidy-up']
 trust_level = "trusted"
 
-[mcp_servers.ida-multi-mcp]
+[mcp_servers.ida-auto-mcp]
 command = 'C:\Users\MeroZemory\AppData\Local\Programs\Python\Python311\python.exe'
 args = ["-m", "ida_multi_mcp"]
 ```
@@ -165,28 +165,28 @@ command = "C:\Users\...\python.exe"       # backslashes parsed as escapes
 ### Linux
 
 ```bash
-# 1. Install ida-multi-mcp
+# 1. Install ida-auto-mcp
 pip install --user git+https://github.com/gr0grig/ida-multi-mcp.git
 
 # 2. Install IDA plugin + configure all MCP clients
-ida-multi-mcp --install
+ida-auto-mcp --install
 ```
 
 ## MCP Client Configuration
 
-`ida-multi-mcp --install` automatically configures all detected MCP clients:
+`ida-auto-mcp --install` automatically configures all detected MCP clients:
 - Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Zed, and 20+ more
 
 For clients not auto-detected or to view the configuration JSON, run:
 ```bash
-ida-multi-mcp --config
+ida-auto-mcp --config
 ```
 
 ## Verify
 
 1. Open IDA Pro with any binary — the plugin auto-loads (PLUGIN_FIX)
-2. Check the IDA console for: `[ida-multi-mcp] Registered as instance 'xxxx'`
-3. Run: `ida-multi-mcp --list` to confirm the instance is visible
+2. Check the IDA console for: `[ida-auto-mcp] Registered as instance 'xxxx'`
+3. Run: `ida-auto-mcp --list` to confirm the instance is visible
 4. In your MCP client, try calling `list_instances()` tool
 
 ## Post-flight Auto-Diagnostics
@@ -196,7 +196,7 @@ Run these checks immediately after installation.
 ### 1) CLI and module import health
 
 ```bash
-ida-multi-mcp --config
+ida-auto-mcp --config
 python -c "import ida_multi_mcp; print(ida_multi_mcp.__version__)"
 ```
 
@@ -207,7 +207,7 @@ Pass criteria:
 ### 2) Plugin deployment health
 
 ```bash
-ida-multi-mcp --verify
+ida-auto-mcp --verify
 ```
 
 Pass criteria:
@@ -229,7 +229,7 @@ Reported `mode` values:
 ### 3) Runtime registration health (requires IDA open with a binary)
 
 ```bash
-ida-multi-mcp --list
+ida-auto-mcp --list
 ```
 
 Pass criteria:
@@ -252,20 +252,20 @@ If post-flight checks fail, apply fixes in order.
    - Re-check IDA console Python version (`import sys; print(sys.version)`).
    - Reinstall with that exact version (`python3.11 -m pip install ...` or `py -3.12 -m pip install ...`).
 2. Plugin loader missing or stale (`--verify` reports `"match": false`):
-   - Re-run `ida-multi-mcp --install` (or `--install --ida-dir <IDA_DIR>` for custom installs).
-   - Re-run `ida-multi-mcp --verify` to confirm `"match": true`.
+   - Re-run `ida-auto-mcp --install` (or `--install --ida-dir <IDA_DIR>` for custom installs).
+   - Re-run `ida-auto-mcp --verify` to confirm `"match": true`.
 3. No instances registered:
    - Restart IDA.
    - Open any binary.
    - Confirm IDA output contains registration log.
-   - Re-run `ida-multi-mcp --list`.
+   - Re-run `ida-auto-mcp --list`.
 4. MCP client cannot call tools:
    - Restart the MCP client process.
-   - Re-check client config (`ida-multi-mcp --config`).
+   - Re-check client config (`ida-auto-mcp --config`).
 5. Still failing:
    - Run clean reinstall:
-     - `ida-multi-mcp --uninstall`
-     - uninstall package (`pip uninstall ida-multi-mcp` and/or `pipx uninstall ida-multi-mcp`)
+     - `ida-auto-mcp --uninstall`
+     - uninstall package (`pip uninstall ida-auto-mcp` and/or `pipx uninstall ida-auto-mcp`)
      - install again from scratch
 
 ## Troubleshooting
@@ -294,20 +294,20 @@ If the loader prints `Searched paths:`, check if any of those paths contain `ida
 
 ## Coexistence with ida-pro-mcp
 
-If you previously used ida-pro-mcp, note that ida-multi-mcp now bundles all IDA tools internally.
+If you previously used ida-pro-mcp, note that ida-auto-mcp now bundles all IDA tools internally.
 You can remove the original `ida_mcp.py` from the IDA plugins directory to avoid conflicts.
-Both can run simultaneously (they bind to different ports), but it's recommended to use only ida-multi-mcp.
+Both can run simultaneously (they bind to different ports), but it's recommended to use only ida-auto-mcp.
 
 ## Uninstallation
 
 ```bash
 # Remove IDA plugin, registry, and MCP client configurations
-ida-multi-mcp --uninstall
+ida-auto-mcp --uninstall
 
 # Remove the Python package
-pip uninstall ida-multi-mcp
+pip uninstall ida-auto-mcp
 # If installed via pipx:
-pipx uninstall ida-multi-mcp
+pipx uninstall ida-auto-mcp
 ```
 
 The `--uninstall` command automatically removes the IDA plugin, cleans up the registry, and removes MCP client configurations.

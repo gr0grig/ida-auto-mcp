@@ -1,4 +1,4 @@
-"""CLI entry point for ida-multi-mcp.
+"""CLI entry point for ida-auto-mcp.
 
 Provides flags for running the server, listing instances, and managing installation.
 """
@@ -18,7 +18,7 @@ import shutil
 from .server import serve
 from .registry import InstanceRegistry
 
-SERVER_NAME = "ida-multi-mcp"
+SERVER_NAME = "ida-auto-mcp"
 
 # ---------------------------------------------------------------------------
 # IDA installation auto-detection (used by --install)
@@ -217,7 +217,7 @@ def copy_python_env(env):
 
 
 def generate_mcp_config(*, include_type: bool = False):
-    """Generate MCP server configuration for ida-multi-mcp."""
+    """Generate MCP server configuration for ida-auto-mcp."""
     mcp_config = {
         "command": get_python_executable(),
         "args": ["-m", "ida_multi_mcp"],
@@ -243,7 +243,7 @@ def print_mcp_config():
 
 
 def install_mcp_servers(uninstall=False, quiet=False):
-    """Auto-configure all known MCP clients for ida-multi-mcp."""
+    """Auto-configure all known MCP clients for ida-auto-mcp."""
     # Map client names to their JSON key paths for clients that don't use "mcpServers"
     # Format: client_name -> (top_level_key, nested_key)
     # None means use default "mcpServers" at top level
@@ -793,19 +793,10 @@ def install_mcp_servers(uninstall=False, quiet=False):
                 )
             continue
 
-        # Migrate old "ida-pro-mcp" entry to "ida-multi-mcp"
+        # Keep unrelated upstream servers and per-tool permissions intact.
         migrated = False
-        old_name = "ida-pro-mcp"
-        if old_name in mcp_servers:
-            mcp_servers[SERVER_NAME] = mcp_servers[old_name]
-            del mcp_servers[old_name]
-            migrated = True
-
-        # Also migrate the fully-qualified old name
-        old_name_full = "github.com/mrexodia/ida-pro-mcp"
-        if old_name_full in mcp_servers:
-            mcp_servers[SERVER_NAME] = mcp_servers[old_name_full]
-            del mcp_servers[old_name_full]
+        if SERVER_NAME not in mcp_servers and "ida-multi-mcp" in mcp_servers:
+            mcp_servers[SERVER_NAME] = mcp_servers.pop("ida-multi-mcp")
             migrated = True
 
         if uninstall:
@@ -819,6 +810,8 @@ def install_mcp_servers(uninstall=False, quiet=False):
         else:
             new_entry = generate_mcp_config(include_type=(name == "Factory Droid"))
             existing = mcp_servers.get(SERVER_NAME)
+            if isinstance(existing, dict):
+                new_entry = {**existing, **new_entry}
             # Skip an untouched, already-correct entry to avoid rewriting the
             # user's config file. A migration above always forces a write.
             if not migrated and existing == new_entry:
@@ -956,7 +949,7 @@ def cmd_list(args):
 
     if not instances:
         print("No IDA instances registered.")
-        print("Open IDA Pro with the ida-multi-mcp plugin to register an instance.")
+        print("Open IDA Pro with the ida-auto-mcp plugin to register an instance.")
         return
 
     print(f"Registered IDA instances ({len(instances)}):\n")
@@ -1049,15 +1042,15 @@ def _configure_idalib_path():
 
 def cmd_install(args):
     """Install the IDA plugin and configure MCP clients."""
-    print("Installing ida-multi-mcp...\n")
+    print("Installing ida-auto-mcp...\n")
 
     # 1. Check prerequisites
     try:
         import ida_multi_mcp
-        print(f"  [ok] ida-multi-mcp package found (v{ida_multi_mcp.__version__})")
+        print(f"  [ok] ida-auto-mcp package found (v{ida_multi_mcp.__version__})")
     except ImportError:
-        print("  [!!] ida-multi-mcp package not found in Python path")
-        print("       Install with: pip install ida-multi-mcp")
+        print("  [!!] ida-auto-mcp package not found in Python path")
+        print("       Install with: pip install ida-auto-mcp")
         return 1
 
     # 2. Install IDA plugin loader
@@ -1115,14 +1108,14 @@ def cmd_install(args):
     print("Next steps:")
     print("  1. Restart your MCP client(s) for the config to take effect")
     print("  2. Open IDA Pro - the plugin auto-loads (PLUGIN_FIX)")
-    print("  3. Run 'ida-multi-mcp --list' to verify instances")
+    print("  3. Run 'ida-auto-mcp --list' to verify instances")
     print("=" * 60)
     return 0
 
 
 def cmd_uninstall(args):
     """Uninstall the IDA plugin and remove MCP client configuration."""
-    print("Uninstalling ida-multi-mcp...\n")
+    print("Uninstalling ida-auto-mcp...\n")
 
     # 1. Remove IDA plugin
     ida_plugins_dir = _get_ida_plugins_dir(args.ida_dir)
@@ -1159,7 +1152,7 @@ def cmd_uninstall(args):
     print()
     install_mcp_servers(uninstall=True)
 
-    print("\n  [ok] ida-multi-mcp uninstalled!")
+    print("\n  [ok] ida-auto-mcp uninstalled!")
     return 0
 
 
@@ -1228,21 +1221,21 @@ def cmd_verify(args):
     if state["match"]:
         return 0
     if state["mode"] == "missing":
-        print("\n  Loader is not installed. Run: ida-multi-mcp --install",
+        print("\n  Loader is not installed. Run: ida-auto-mcp --install",
               file=sys.stderr)
     elif state["installed_sha256"] is None:
         print("\n  Loader path exists but could not be read (dangling symlink?). "
-              "Run: ida-multi-mcp --install", file=sys.stderr)
+              "Run: ida-auto-mcp --install", file=sys.stderr)
     else:
         print("\n  Installed loader differs from the packaged one, so it is stale. "
-              "Run: ida-multi-mcp --install", file=sys.stderr)
+              "Run: ida-auto-mcp --install", file=sys.stderr)
     return 1
 
 
 def main():
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="ida-multi-mcp: Multi-instance MCP server for IDA Pro"
+        description="ida-auto-mcp: Multi-instance MCP server for IDA Pro"
     )
     parser.add_argument(
         "--install", action="store_true",

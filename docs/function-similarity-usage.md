@@ -143,4 +143,4 @@ A confident **1.0 / high** for the true pair versus **0.18 / low** for an unrela
 **Practical notes**
 - v1 is strongest for same-/similar-toolchain matches (the `1.0` hits above). The `confidence` label and per-signal breakdown surface uncertainty honestly rather than overclaiming.
 - If the query binary has no index yet, run `index_functions` first (or the tool returns a hint to do so — it never silently full-scans).
-- For harder cross-compiler cases where lexical/structural signals fade, enable the optional neural recall: `pip install ida-multi-mcp[neural]` + `IDA_MCP_SIM_NEURAL=1` (jTrans embeddings, model auto-downloads to `~/.ida-mcp/models/`).
+- For harder cross-compiler cases where lexical/structural signals fade, enable the optional neural recall: `pip install ida-auto-mcp[neural]` + `IDA_MCP_SIM_NEURAL=1` (jTrans embeddings, model auto-downloads to `~/.ida-mcp/models/`).

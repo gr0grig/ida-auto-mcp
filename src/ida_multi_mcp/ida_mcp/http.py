@@ -242,7 +242,7 @@ class IdaMcpHttpRequestHandler(McpHttpRequestHandler):
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ida-multi-mcp Config</title>
+  <title>ida-auto-mcp Config</title>
   <style>
 :root {
   --bg: #ffffff;
@@ -336,7 +336,7 @@ input[type="submit"]:hover {
   </script>
 </head>
 <body>
-<h1>ida-multi-mcp Config</h1>
+<h1>ida-auto-mcp Config</h1>
 
 <form method="post" action="/config">
 

@@ -1,10 +1,10 @@
-"""IDA Pro plugin for ida-multi-mcp.
+"""IDA Pro plugin for ida-auto-mcp.
 
 Replaces the original ida_mcp.py plugin loader. Does everything the original
 does (starts MCP HTTP server with all 71+ tools) PLUS auto-registers with
 the central instance registry for multi-instance support.
 
-The ida_mcp package is bundled with ida-multi-mcp and provides all IDA tools.
+The ida_mcp package is bundled with ida-auto-mcp and provides all IDA tools.
 """
 
 import os
@@ -40,7 +40,7 @@ def _is_gui_runtime() -> bool:
 
 
 def _load_ida_mcp():
-    """Load the ida_mcp package (bundled with ida-multi-mcp).
+    """Load the ida_mcp package (bundled with ida-auto-mcp).
 
     Returns:
         Tuple of (MCP_SERVER, IdaMcpHttpRequestHandler, init_caches)
@@ -65,8 +65,8 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
 
     flags = idaapi.PLUGIN_FIX  # Auto-load on startup
     comment = "Multi-instance MCP server plugin"
-    help = "Runs MCP server and registers with ida-multi-mcp"
-    wanted_name = "ida-multi-mcp"
+    help = "Runs MCP server and registers with ida-auto-mcp"
+    wanted_name = "ida-auto-mcp"
     wanted_hotkey = ""
 
     def __init__(self):
@@ -81,9 +81,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
     def init(self):
         """Plugin initialization — install hooks, start if DB already open."""
         if _is_gui_runtime():
-            print("[ida-multi-mcp] Plugin loaded (PLUGIN_FIX)")
+            print("[ida-auto-mcp] Plugin loaded (PLUGIN_FIX)")
         else:
-            print("[ida-multi-mcp] Plugin loaded (headless mode, server managed externally)")
+            print("[ida-auto-mcp] Plugin loaded (headless mode, server managed externally)")
 
         # IDA 9.0 SP0 (build 240925) dropped Python API methods that 8.5 added
         # and 9.0 SP1 restored. Say so here rather than letting individual tools
@@ -94,7 +94,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
             missing = compat.missing_required_apis()
             if missing:
                 print(
-                    f"[ida-multi-mcp] WARNING: IDA {idaapi.get_kernel_version()} is missing "
+                    f"[ida-auto-mcp] WARNING: IDA {idaapi.get_kernel_version()} is missing "
                     f"{', '.join(missing)}. Some tools will fail. "
                     f"If this is IDA 9.0, upgrade to 9.0 SP1 (build 241217) or later."
                 )
@@ -117,10 +117,10 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
     def start_server(self):
         """Start the MCP server with all IDA tools and register with registry."""
         if self.mcp_server and self.mcp_server._running:
-            print("[ida-multi-mcp] Server already running")
+            print("[ida-auto-mcp] Server already running")
             return
 
-        print("[ida-multi-mcp] Starting MCP server...")
+        print("[ida-auto-mcp] Starting MCP server...")
 
         # Get binary metadata for registration
         metadata = get_binary_metadata()
@@ -129,8 +129,8 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
             # Load the ida_mcp package (provides MCP_SERVER with 71+ tools)
             mcp_server, handler_class, init_caches = _load_ida_mcp()
         except ImportError as e:
-            print(f"[ida-multi-mcp] ERROR: ida_mcp package failed to load: {e}")
-            print("[ida-multi-mcp] This indicates a broken installation. Reinstall ida-multi-mcp.")
+            print(f"[ida-auto-mcp] ERROR: ida_mcp package failed to load: {e}")
+            print("[ida-auto-mcp] This indicates a broken installation. Reinstall ida-auto-mcp.")
             return
 
         try:
@@ -140,7 +140,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
             if masked_xor.enabled():
                 masked_xor.install()
         except Exception as e:
-            print(f"[ida-multi-mcp] Cache init warning: {e}")
+            print(f"[ida-auto-mcp] Cache init warning: {e}")
 
         try:
             # Start HTTP server on port 0 (OS-assigned) — key difference from original!
@@ -155,7 +155,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
             # Get the actual port assigned by the OS
             if self.mcp_server._http_server:
                 self.server_port = self.mcp_server._http_server.server_address[1]
-                print(f"[ida-multi-mcp] Server listening on 127.0.0.1:{self.server_port}")
+                print(f"[ida-auto-mcp] Server listening on 127.0.0.1:{self.server_port}")
 
                 # Update download base URL to reflect the actual dynamic port
                 from ida_multi_mcp.ida_mcp.rpc import set_download_base_url
@@ -178,7 +178,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                     arch=metadata["arch"],
                     host="127.0.0.1",
                 )
-                print(f"[ida-multi-mcp] Registered as instance '{self.instance_id}' "
+                print(f"[ida-auto-mcp] Registered as instance '{self.instance_id}' "
                       f"({metadata['binary_name']})")
 
                 # Start heartbeat thread
@@ -189,13 +189,13 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                 )
                 self.heartbeat_thread.start()
             else:
-                print("[ida-multi-mcp] Failed to get server port")
+                print("[ida-auto-mcp] Failed to get server port")
 
         except OSError as e:
             if e.errno in (48, 98, 10048):  # Address already in use
-                print(f"[ida-multi-mcp] Error: Port binding failed")
+                print(f"[ida-auto-mcp] Error: Port binding failed")
             else:
-                print(f"[ida-multi-mcp] Failed to start server: {e}")
+                print(f"[ida-auto-mcp] Failed to start server: {e}")
                 import traceback
                 traceback.print_exc()
 
@@ -206,7 +206,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                 if self.instance_id:
                     update_heartbeat(self.instance_id)
             except Exception as e:
-                print(f"[ida-multi-mcp] Heartbeat error: {e}")
+                print(f"[ida-auto-mcp] Heartbeat error: {e}")
             self.stop_event.wait(timeout=60.0)
 
     def stop_server(self):
@@ -214,7 +214,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         if not self.mcp_server:
             return
 
-        print("[ida-multi-mcp] Stopping server...")
+        print("[ida-auto-mcp] Stopping server...")
 
         # Stop heartbeat
         self.stop_event.set()
@@ -226,9 +226,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         if self.instance_id:
             try:
                 unregister_instance(self.instance_id)
-                print(f"[ida-multi-mcp] Unregistered instance '{self.instance_id}'")
+                print(f"[ida-auto-mcp] Unregistered instance '{self.instance_id}'")
             except Exception as e:
-                print(f"[ida-multi-mcp] Failed to unregister: {e}")
+                print(f"[ida-auto-mcp] Failed to unregister: {e}")
             self.instance_id = None
 
         # Stop MCP HTTP server
@@ -247,7 +247,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
 
     def term(self):
         """Plugin termination — cleanup everything."""
-        print("[ida-multi-mcp] Plugin terminating")
+        print("[ida-auto-mcp] Plugin terminating")
         optimizer = sys.modules.get("ida_multi_mcp.masked_xor")
         if optimizer is not None:
             optimizer.uninstall()
@@ -269,7 +269,7 @@ class IdbHooks(idaapi.IDB_Hooks):
 
     def closebase(self):
         """Called when database is being closed — stop server and unregister."""
-        print("[ida-multi-mcp] Database closing")
+        print("[ida-auto-mcp] Database closing")
         optimizer = sys.modules.get("ida_multi_mcp.masked_xor")
         if optimizer is not None:
             optimizer.uninstall()
@@ -289,7 +289,7 @@ class UiHooks(idaapi.UI_Hooks):
 
     def database_inited(self, is_new_database, idc_script):
         """Called when a new database is initialized — start server."""
-        print("[ida-multi-mcp] Database initialized")
+        print("[ida-auto-mcp] Database initialized")
         if _is_gui_runtime():
             self.plugin.start_server()
         return 0

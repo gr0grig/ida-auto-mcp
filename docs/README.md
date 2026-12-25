@@ -1,9 +1,9 @@
 # Documentation Hub
 
-Last updated: 2026-12-03
+Last updated: 2026-12-25
 Status: Active
 
-This document is the entry point for the `ida-multi-mcp` documentation.
+This document is the entry point for the `ida-auto-mcp` documentation.
 
 ## User guides
 

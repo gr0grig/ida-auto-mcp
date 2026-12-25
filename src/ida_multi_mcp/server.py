@@ -1,4 +1,4 @@
-"""MCP server for ida-multi-mcp.
+"""MCP server for ida-auto-mcp.
 
 Aggregates tools from multiple IDA instances and routes requests.
 """
@@ -48,7 +48,7 @@ def _load_static_ida_tools() -> list[dict]:
                 raise ValueError(f"Invalid inputSchema for {schema['name']}")
         _STATIC_IDA_TOOLS = schemas
     except (OSError, ValueError) as exc:
-        print(f"[ida-multi-mcp] Warning: failed to load static tool schemas: {exc}", file=sys.stderr)
+        print(f"[ida-auto-mcp] Warning: failed to load static tool schemas: {exc}", file=sys.stderr)
     return _STATIC_IDA_TOOLS or []
 
 
@@ -184,7 +184,7 @@ class IdaMultiMcpServer:
         self.registry = InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
         self.server = McpServer(
-            "ida-multi-mcp", version="1.0.0", instructions=_SERVER_INSTRUCTIONS
+            "ida-auto-mcp", version="1.0.0", instructions=_SERVER_INSTRUCTIONS
         )
 
         # idalib lifecycle manager
@@ -213,10 +213,15 @@ class IdaMultiMcpServer:
     def _register_handlers(self):
         """Register MCP protocol handlers."""
 
-        @self.server.resource("ida-multi-mcp://recovery-guide")
+        @self.server.resource("ida-auto-mcp://recovery-guide")
         def recovery_guide() -> dict:
             """Full server instructions in Markdown. Use get_instructions for smaller pages."""
             return {"instructions": _SERVER_INSTRUCTIONS}
+
+        @self.server.resource("ida-multi-mcp://recovery-guide")
+        def legacy_recovery_guide() -> dict:
+            """Compatibility URI for older clients."""
+            return recovery_guide()
 
         def _is_result_wrapper_schema(schema: Any) -> bool:
             if not isinstance(schema, dict):
@@ -449,7 +454,7 @@ class IdaMultiMcpServer:
                     analysis_note = [{
                         "type": "text",
                         "text": (
-                            "\n[ida-multi-mcp] WARNING: IDA auto-analysis has NOT finished on "
+                            "\n[ida-auto-mcp] WARNING: IDA auto-analysis has NOT finished on "
                             "this instance. Functions, xrefs, strings and decompiler output are "
                             "incomplete, and this result is very likely missing data. Call "
                             "analysis_wait(instance_id=...) and then repeat this call before "
@@ -979,7 +984,7 @@ class IdaMultiMcpServer:
             discovered = rediscover_instances(self.registry)
             if discovered:
                 print(
-                    f"[ida-multi-mcp] Auto-discovered {len(discovered)} IDA instance(s) during refresh",
+                    f"[ida-auto-mcp] Auto-discovered {len(discovered)} IDA instance(s) during refresh",
                     file=sys.stderr,
                 )
             instances = self.registry.list_instances()
@@ -1095,7 +1100,7 @@ class IdaMultiMcpServer:
                 return []
 
         except Exception as e:
-            print(f"[ida-multi-mcp] Failed to discover tools from instance: {e}", file=sys.stderr)
+            print(f"[ida-auto-mcp] Failed to discover tools from instance: {e}", file=sys.stderr)
             return []
         finally:
             if conn is not None:
@@ -1106,22 +1111,22 @@ class IdaMultiMcpServer:
         # Clean up dead instances on startup
         removed = cleanup_stale_instances(self.registry)
         if removed:
-            print(f"[ida-multi-mcp] Cleaned up {len(removed)} dead instances on startup",
+            print(f"[ida-auto-mcp] Cleaned up {len(removed)} dead instances on startup",
                   file=sys.stderr)
 
         # Auto-discover IDA instances if registry is empty
         if not self.registry.list_instances():
             discovered = rediscover_instances(self.registry)
             if discovered:
-                print(f"[ida-multi-mcp] Auto-discovered {len(discovered)} IDA instance(s)",
+                print(f"[ida-auto-mcp] Auto-discovered {len(discovered)} IDA instance(s)",
                       file=sys.stderr)
             else:
-                print("[ida-multi-mcp] No IDA instances found (start IDA with MCP plugin first)",
+                print("[ida-auto-mcp] No IDA instances found (start IDA with MCP plugin first)",
                       file=sys.stderr)
 
         # Refresh tools
         self._refresh_tools()
-        print(f"[ida-multi-mcp] Server starting with {len(self._tool_cache)} tools",
+        print(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
               file=sys.stderr)
 
         # Run server with stdio transport (idalib cleanup via atexit in IdalibManager)
@@ -1129,7 +1134,7 @@ class IdaMultiMcpServer:
 
 
 def serve(registry_path: str | None = None, idalib_python: str | None = None):
-    """Start the ida-multi-mcp server.
+    """Start the ida-auto-mcp server.
 
     Args:
         registry_path: Optional custom registry path

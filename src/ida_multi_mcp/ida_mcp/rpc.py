@@ -6,7 +6,7 @@ from .zeromcp import McpRpcRegistry, McpServer, McpToolError, McpHttpRequestHand
 
 MCP_UNSAFE: set[str] = set()
 MCP_EXTENSIONS: dict[str, set[str]] = {}  # group -> set of function names
-MCP_SERVER = McpServer("ida-multi-mcp", extensions=MCP_EXTENSIONS)
+MCP_SERVER = McpServer("ida-auto-mcp", extensions=MCP_EXTENSIONS)
 
 # ============================================================================
 # Output Size Limiting
@@ -163,7 +163,7 @@ def _install_tools_call_patch() -> None:
     MCP_SERVER.registry.methods["tools/call"] = patched
 
 
-# NOTE: IDA-side output truncation is disabled when running under ida-multi-mcp.
+# NOTE: IDA-side output truncation is disabled when running under ida-auto-mcp.
 # The proxy server (server.py) handles all truncation and caching for MCP clients.
 # IDA's download URLs (_download_url) are unreachable from stdio-connected clients,
 # and double truncation would cause the proxy to cache already-truncated previews.

@@ -1,4 +1,4 @@
-"""Health check module for ida-multi-mcp.
+"""Health check module for ida-auto-mcp.
 
 Detects dead/stale IDA instances via process alive check and HTTP ping.
 Supports auto-rediscovery of live IDA MCP servers on proxy restart.
@@ -137,7 +137,7 @@ def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int =
         if pid is not None and not is_process_alive(pid):
             registry.expire_instance(instance_id, reason="process_dead")
             removed.append(instance_id)
-            print(f"[ida-multi-mcp] Removed dead instance '{instance_id}' "
+            print(f"[ida-auto-mcp] Removed dead instance '{instance_id}' "
                   f"(pid {pid}, {info.get('binary_name', 'unknown')})", file=sys.stderr)
 
     # Also clean up old expired entries
@@ -354,7 +354,7 @@ def rediscover_instances(registry: "InstanceRegistry") -> list[str]:
     try:
         return _rediscover_instances(registry)
     except Exception as exc:
-        print(f"[ida-multi-mcp] instance rediscovery skipped: {exc}", file=sys.stderr)
+        print(f"[ida-auto-mcp] instance rediscovery skipped: {exc}", file=sys.stderr)
         return []
 
 
@@ -400,7 +400,7 @@ def _rediscover_instances(registry: "InstanceRegistry") -> list[str]:
             host=host,
         )
         registered.append(instance_id)
-        print(f"[ida-multi-mcp] Auto-discovered instance '{instance_id}' "
+        print(f"[ida-auto-mcp] Auto-discovered instance '{instance_id}' "
               f"(pid {pid}, port {port}, {binary_name})", file=sys.stderr)
 
     return registered

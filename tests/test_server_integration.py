@@ -51,7 +51,7 @@ class TestRecoveryGuide:
             "protocolVersion": "2025-03-26", "capabilities": {},
             "clientInfo": {"name": "guide-test", "version": "1"},
         })["result"]["instructions"]
-        uri = "ida-multi-mcp://recovery-guide"
+        uri = "ida-auto-mcp://recovery-guide"
         assert "get_instructions()" in guide[:300] and uri in guide[:300]
         assert guide.rstrip().endswith("**End of recovery guide.**")
         resources = _call(server, "resources/list")["result"]["resources"]

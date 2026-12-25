@@ -1,6 +1,6 @@
-# Working with IDA through ida-multi-mcp
+# Working with IDA through ida-auto-mcp
 
-If the end marker is missing, call `get_instructions()`, then pass each `next_offset` as `offset` until it is null. The complete guide is also available at `ida-multi-mcp://recovery-guide`. Neither requires an IDA instance.
+If the end marker is missing, call `get_instructions()`, then pass each `next_offset` as `offset` until it is null. The complete guide is also available at `ida-auto-mcp://recovery-guide`. Neither requires an IDA instance.
 
 ## Select the database
 
