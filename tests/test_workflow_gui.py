@@ -1,4 +1,6 @@
 """Live workflow regression tests. Every test owns a disposable database."""
+
+# ruff: noqa: F401, F811  (shared pytest fixtures)
 import shutil
 
 from test_gui_exit import gui, build, pytestmark
@@ -13,8 +15,12 @@ def test_sequential_library(build, tmp_path, monkeypatch):
     with gui(first, create=True) as (c, path):
         addr = exports(c)["one_value"]
         args = dict(addrs=addr, library="sample")
-        assert c.call("apply_annotations", items=[dict(addr=addr, name="read_record",
-                      signature="int __cdecl read_record(int index)")], dry_run=False, on_conflict="overwrite")["ok"]
+        assert c.call(
+            "apply_annotations",
+            items=[dict(addr=addr, name="read_record", signature="int __cdecl read_record(int index)")],
+            dry_run=False,
+            on_conflict="overwrite",
+        )["ok"]
         assert c.call("name_library", action="export", **args)["exported"] == 1
     with gui(other, create=True) as (c, path):
         c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_3')")
@@ -37,10 +43,12 @@ def test_stats_and_reconfirm(build):
         functions, data, code = page["coverage"]
         assert functions["functions_total"] == functions["functions_scanned"]
         assert data["data_items_scanned"] and code["code_spans_scanned"]
-        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        (row,) = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
         decision = c.call("review_batch", items=[dict(row, note="Reviewed example")])["reviews"][0]
-        c.edit("set_type", edits={"kind":"function","addr":addr,"signature":"int __cdecl sample(int test)"})
-        reopened, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        c.edit(
+            "set_type", edits={"kind": "function", "addr": addr, "signature": "int __cdecl sample(int test)"}
+        )
+        (reopened,) = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
         assert reopened["review_state"] == "reopened"
         confirmed = c.call("review_batch", reconfirm=[decision["review_id"]])
         assert confirmed["reviews"][0]["note"] == "Reviewed example"
@@ -49,28 +57,36 @@ def test_stats_and_reconfirm(build):
 
 def test_guarded_file_edits(build, monkeypatch, tmp_path):
     import json
+
     monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(tmp_path))
     with gui(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         addr = symbols["one_value"]
         old = c.python(f"print(ida_name.get_ea_name({addr}))")
         item = dict(addr=addr, name="checked_name", func_comment="note")
-        (tmp_path/"edit.json").write_text(json.dumps([item]), encoding="utf-8")
+        (tmp_path / "edit.json").write_text(json.dumps([item]), encoding="utf-8")
         args = dict(on_conflict="overwrite", undo_on_error=True, dry_run=False)
         out = c.call("apply_annotations", input_file="edit.json", **args)
         assert out["ok"] and out["undo_token"], out
         assert c.python(f"print(ida_funcs.get_func_cmt(ida_funcs.get_func({addr}),False))") == "note"
         assert c.call("undo_annotations", undo_token=out["undo_token"])["rolled_back"]
         assert c.python(f"print(ida_name.get_ea_name({addr}))") == old
-        failed = c.call("apply_annotations", items=[item,dict(item, addr="0")], **args)
+        failed = c.call("apply_annotations", items=[item, dict(item, addr="0")], **args)
         assert failed["rolled_back"], failed
         assert c.python(f"print(ida_name.get_ea_name({addr}))") == old
-        rows = c.call("rename", batch={"func":[dict(addr=addr,name="fixture"),dict(addr=symbols["raw_value"],name="fixture")]},
-                      suffix_conflicts=True)["func"]
+        rows = c.call(
+            "rename",
+            batch={
+                "func": [dict(addr=addr, name="fixture"), dict(addr=symbols["raw_value"], name="fixture")]
+            },
+            suffix_conflicts=True,
+        )["func"]
         assert rows[1]["name"] == "fixture_2" and rows[1]["ok"]
-        code = ("class Uses(ida_hexrays.ctree_visitor_t):\n"
-                " def visit_expr(self, e):\n  return 0\n"
-                "print(Uses(ida_hexrays.CV_FAST).apply_to(ida_hexrays.decompile(" + addr + ").body,None))")
+        code = (
+            "class Uses(ida_hexrays.ctree_visitor_t):\n"
+            " def visit_expr(self, e):\n  return 0\n"
+            "print(Uses(ida_hexrays.CV_FAST).apply_to(ida_hexrays.decompile(" + addr + ").body,None))"
+        )
         assert c.python(code) == "0"
 
 
@@ -81,12 +97,20 @@ def test_selections_and_tables(build, tmp_path):
         selected = c.call("select_functions", roots=[caller], depth=1)
         assert not selected["truncated"] and len(selected["addrs"]) == 2, selected
         output = tmp_path / "out"
-        info = c.call("decompile_to_file", addrs=[caller], depth=1, output_dir=str(output),
-                      allow_outside_cwd=True, compact=True)
+        info = c.call(
+            "decompile_to_file",
+            addrs=[caller],
+            depth=1,
+            output_dir=str(output),
+            allow_outside_cwd=True,
+            compact=True,
+        )
         assert info["success"] == 2 and len(list(output.glob("*.c"))) == 2
         args = dict(start="0x50000000", end="0x50001000")
         c.call("segments", action="create", name="fixture_data", preview=False, **args)
-        c.python(f"for n in range(3):\n p=0x50000000+n*4\n ida_bytes.patch_dword(p, {caller})\n assert ida_bytes.create_dword(p,4)\n ida_bytes.patch_dword(0x50000040+n*8,3)\n ida_bytes.patch_dword(0x50000044+n*8,0x50000080)\nida_bytes.patch_bytes(0x50000080,b'abc')")
+        c.python(
+            f"for n in range(3):\n p=0x50000000+n*4\n ida_bytes.patch_dword(p, {caller})\n assert ida_bytes.create_dword(p,4)\n ida_bytes.patch_dword(0x50000040+n*8,3)\n ida_bytes.patch_dword(0x50000044+n*8,0x50000080)\nida_bytes.patch_bytes(0x50000080,b'abc')"
+        )
         assert c.call("data_items", count=2, **args)["next_start"] == "0x50000008"
         assert c.call("find_tables", max_bytes=4, **args)["tables"][0]["count"] == 3
         assert c.call("find_tables", layout="length_ptr", **args)["tables"][0]["addr"] == "0x50000040"
@@ -95,17 +119,29 @@ def test_selections_and_tables(build, tmp_path):
 def test_struct_and_header(build):
     with gui(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
-        args = dict(name="FixtureSparse", fields=[dict(name="tag", offset=0, ty="char"),
-                    dict(name="ptr", offset=5, ty="int *")], size=20)
+        args = dict(
+            name="FixtureSparse",
+            fields=[dict(name="tag", offset=0, ty="char"), dict(name="ptr", offset=5, ty="int *")],
+            size=20,
+        )
         assert not c.call("build_struct", **args)["applied"]
         assert c.call("build_struct", preview=False, **args)["applied"]
-        assert c.python("f=ida_typeinf.tinfo_t(); assert f.get_named_type(None,'FixtureSparse'); print(f.get_size(), f.get_udm('ptr')[1].offset)") == "20 40"
+        assert (
+            c.python(
+                "f=ida_typeinf.tinfo_t(); assert f.get_named_type(None,'FixtureSparse'); print(f.get_size(), f.get_udm('ptr')[1].offset)"
+            )
+            == "20 40"
+        )
         prototype = "int __cdecl one_value(int count);"
-        report = c.call("apply_header", header=prototype+"\ninvalid_decl;", preview=False, overwrite=True)
+        report = c.call("apply_header", header=prototype + "\ninvalid_decl;", preview=False, overwrite=True)
         assert report["results"][0]["changes"][0]["status"] == "applied", report
         assert report["results"][1]["error"] and report["results"][1]["line"] == 2
-        report = c.call("apply_import_prototypes", items=[dict(addr=symbols["active_kernel"],signature=prototype)],
-                        preview=False, overwrite=True)
+        report = c.call(
+            "apply_import_prototypes",
+            items=[dict(addr=symbols["active_kernel"], signature=prototype)],
+            preview=False,
+            overwrite=True,
+        )
         assert report["results"][0]["status"] == "applied", report
 
 
@@ -113,19 +149,24 @@ def test_apply_switch(build):
     with gui(build("decomp_switch_labels", optimization="/Od"), create=True) as (c, path):
         addr = exports(c)["integer_codes"]
         c.declare("enum SelectedCases { ExampleCase=65, CaseB=66 };")
-        site = c.python(f"cf=ida_hexrays.decompile({addr}); cf.get_pseudocode()\nprint(hex(next(i.ea for i in cf.treeitems if i.op==ida_hexrays.cit_switch)))")
-        args = dict(addr=site,enum_name="SelectedCases")
+        site = c.python(
+            f"cf=ida_hexrays.decompile({addr}); cf.get_pseudocode()\nprint(hex(next(i.ea for i in cf.treeitems if i.op==ida_hexrays.cit_switch)))"
+        )
+        args = dict(addr=site, enum_name="SelectedCases")
         before = c.call("preview_switch_enum", **args)
-        assert "ExampleCase" not in c.call("decompile",addr=addr)["code"]
+        assert "ExampleCase" not in c.call("decompile", addr=addr)["code"]
         assert c.call("apply_switch_enum", **args)["cases"] == before["cases"]
-        assert "ExampleCase" in c.call("decompile",addr=addr)["code"]
+        assert "ExampleCase" in c.call("decompile", addr=addr)["code"]
 
 
 def test_fields_and_propagation(build):
     with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare("struct Record { int count; int limit; };")
-        c.types(writer="int __cdecl writer(Record *p, int value)", limit_value="int __cdecl limit_value(Record *record)")
+        c.types(
+            writer="int __cdecl writer(Record *p, int value)",
+            limit_value="int __cdecl limit_value(Record *record)",
+        )
         accesses = c.call("field_accesses", addrs=s["writer"], struct="Record", argument=0, writes_only=True)
         assert any(row["field"] == "count" and row["value"] == "value" for row in accesses["rows"]), accesses
         assert c.call("call_arguments", addr=s["limit_value"], arg_index=0)["groups"]
@@ -133,9 +174,9 @@ def test_fields_and_propagation(build):
         assert info["proposals"], info
         changed = c.call("propagate_types", addrs=s["reader"], preview=False, names=True)
         assert changed["proposals"][0]["result"]["ok"], changed
-        suggestions = c.call("auto_rename_locals", addrs=[s["reader"],s["indexed"]])
+        suggestions = c.call("auto_rename_locals", addrs=[s["reader"], s["indexed"]])
         assert suggestions["suggestions"], suggestions
-        applied = c.call("auto_rename_locals", addrs=[s["reader"],s["indexed"]], preview=False)
+        applied = c.call("auto_rename_locals", addrs=[s["reader"], s["indexed"]], preview=False)
         assert all(r["ok"] for r in applied["results"]), applied
 
 
@@ -143,40 +184,54 @@ def test_merge_frame_and_restore(build):
     with gui(build("decomp_stack_lifetimes"), create=True) as (c, path):
         addr = exports(c)["reused"]
         args = dict(addr=addr, offset=0, name="record", ty="int[2]")
-        rows = c.call("list_locals",addr=addr)["locals"]
+        rows = c.call("list_locals", addr=addr)["locals"]
         slot = next(v for v in rows if v["local_id"].endswith(":s4"))
-        c.edit("set_type", edits=dict(addr=addr,kind="local",local_id=slot["local_id"],ty="unsigned int"))
-        plan = c.call("merge_stack_locals",**args)
+        c.edit("set_type", edits=dict(addr=addr, kind="local", local_id=slot["local_id"], ty="unsigned int"))
+        plan = c.call("merge_stack_locals", **args)
         assert plan["saved_overrides"] and len(plan["before"]) == 2, plan
         merged = c.call("merge_stack_locals", **args, preview=False, clear_saved=True)
         assert merged["applied"] and merged["local"]["width"] == 8, merged
         assert c.call("undo_annotations", undo_token=merged["undo_token"])["rolled_back"]
-        assert len(c.call("merge_stack_locals",**args)["before"]) == 2
+        assert len(c.call("merge_stack_locals", **args)["before"]) == 2
         reg = next(v for v in rows if ":r" in v["local_id"])
-        old = c.call("list_locals",addr=addr)
+        old = c.call("list_locals", addr=addr)
         trial = c.call("split_register_local", addr=addr, local=reg["local_id"], at=addr)
-        assert not trial["ok"] and old == c.call("list_locals",addr=addr)
+        assert not trial["ok"] and old == c.call("list_locals", addr=addr)
 
 
 def test_derived_table_and_preserve(build):
-    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         s = exports(c)
-        c.declare("struct Base { int tag; };", "struct Child { int tag; int extra; };",
-                  "struct BaseSlots { int (__cdecl *get)(Base *self, int i); };")
+        c.declare(
+            "struct Base { int tag; };",
+            "struct Child { int tag; int extra; };",
+            "struct BaseSlots { int (__cdecl *get)(Base *self, int i); };",
+        )
         out = c.call("derive_vtable", base="BaseSlots", derived="Child", name="ChildSlots", preview=False)
         assert "Child" in out["slots"][0]["type"]
         addr = s["reader"]
-        v = next(r for r in c.call("list_locals",addr=addr)["locals"] if not r["argument"] and r["name"])
-        changed = c.call("rename",batch={"local":dict(func_addr=addr,old=v["local_id"],new="savedResult")})
+        v = next(r for r in c.call("list_locals", addr=addr)["locals"] if not r["argument"] and r["name"])
+        changed = c.call(
+            "rename", batch={"local": dict(func_addr=addr, old=v["local_id"], new="savedResult")}
+        )
         assert changed["local"][0]["ok"]
-        row, = c.call("set_type", edits=dict(kind="function",addr=s["limit_value"],preserve_locals=True,
-                      signature="int __cdecl target(Base *obj)", caller_limit=2))
-        assert row["ok"] and any(r["expected"]=="savedResult" for r in row["preserved_locals"]),row
-        assert "savedResult" in c.call("decompile",addr=addr)["code"]
+        (row,) = c.call(
+            "set_type",
+            edits=dict(
+                kind="function",
+                addr=s["limit_value"],
+                preserve_locals=True,
+                signature="int __cdecl target(Base *obj)",
+                caller_limit=2,
+            ),
+        )
+        assert row["ok"] and any(r["expected"] == "savedResult" for r in row["preserved_locals"]), row
+        assert "savedResult" in c.call("decompile", addr=addr)["code"]
 
 
 def test_reregister(build):
     from ida_multi_mcp.registry import InstanceRegistry
+
     with gui(build("decomp_callsite"), create=True) as (c, path):
         reg = InstanceRegistry()
         info = reg.get_instance(c.instance)
@@ -195,6 +250,7 @@ def test_reconnect_worker(build):
     import pytest
     from ida_multi_mcp.idalib_manager import IdalibManager
     from ida_multi_mcp.registry import InstanceRegistry
+
     if not os.getenv("IDA_HEADLESS"):
         pytest.skip("needs idalib")
     first = IdalibManager(InstanceRegistry())
@@ -214,9 +270,14 @@ def test_reconnect_worker(build):
 
 def test_switch_metadata(build):
     import json
+
     with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         funcs = exports(c)
-        args = json.loads(c.python(f"import ida_nalt,json\ne=next(e for e in idautils.FuncItems({funcs['dispatch_id']}) if ida_nalt.get_switch_info(e));s=ida_nalt.get_switch_info(e)\nprint(json.dumps(dict(addr=hex(e),jumps=hex(s.jumps),count=s.ncases,start=hex(s.startea),default=hex(s.defjump),width=s.get_jtable_element_size())))"))
+        args = json.loads(
+            c.python(
+                f"import ida_nalt,json\ne=next(e for e in idautils.FuncItems({funcs['dispatch_id']}) if ida_nalt.get_switch_info(e));s=ida_nalt.get_switch_info(e)\nprint(json.dumps(dict(addr=hex(e),jumps=hex(s.jumps),count=s.ncases,start=hex(s.startea),default=hex(s.defjump),width=s.get_jtable_element_size())))"
+            )
+        )
         assert c.call("set_switch", **args)["count"] == 10
         result = c.call("set_switch", **args, preview=False, replace=True)
         assert result["applied"] and result["rendered_cases"] == 10, result
@@ -246,14 +307,16 @@ def test_constants(build):
 def test_parser_and_vtable_guard(build):
     with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.declare("struct Protected { int tag; };", "struct Protected_vtbl { void (*call)(void); };")
-        row, = c.call("declare_type", decls="struct __cppobj Protected { int changed; };")
+        (row,) = c.call("declare_type", decls="struct __cppobj Protected { int changed; };")
         assert "Protected" in row["error"] and "replace_cppobj" in row["error"]
-        row, = c.call("declare_type", decls="typedef int ValidInput;\nstruct BrokenInput { MissingType value; };")
+        (row,) = c.call(
+            "declare_type", decls="typedef int ValidInput;\nstruct BrokenInput { MissingType value; };"
+        )
         assert row["suspect_declarations"][0]["line"] == 2, row
 
 
 def test_pe_metadata(build):
-    with gui(build("decomp_workflow","x64",optimization="/Od"), create=True) as (c, path):
+    with gui(build("decomp_workflow", "x64", optimization="/Od"), create=True) as (c, path):
         page = c.call("pe_metadata", count=1)
         assert page["rows"][0]["coverage"] == "entry" and page["next_start"], str(page)
         second = c.call("pe_metadata", start=page["next_start"])
@@ -269,7 +332,7 @@ def test_pe_metadata(build):
 
 
 def test_record_definition(build):
-    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = c.python("print(hex(idc.get_name_ea_simple('order')))")
         c.declare("struct Duo { unsigned char a,b; };")
         args = dict(addr=addr, ty="Duo", count=5)
@@ -282,52 +345,136 @@ def test_record_definition(build):
 
 def test_parser_tables_and_embedded_image(build):
     import struct
-    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = int(c.python("print(idc.get_name_ea_simple('fixture_data'))"))
+
         def install(data):
             c.python(f"ida_bytes.patch_bytes({addr},{data!r})")
+
         buf = bytearray(256)
         buf[65] = 1
-        tables = {"ec":dict(addr=hex(addr),count=256)}
-        for name, vec in dict(base=[0,0,2], nxt=[0,2,0,0], chk=[1,1,2,2], accept=[0,0,5],
-                              translate=[0,2,7], r1=[0,1], r2=[0,2], **{"def":[0,0,0]}).items():
-            tables[name] = dict(addr=hex(addr+len(buf)),width=2,count=len(vec))
-            buf.extend(struct.pack("<"+"H"*len(vec), *vec))
+        tables = {"ec": dict(addr=hex(addr), count=256)}
+        for name, vec in dict(
+            base=[0, 0, 2],
+            nxt=[0, 2, 0, 0],
+            chk=[1, 1, 2, 2],
+            accept=[0, 0, 5],
+            translate=[0, 2, 7],
+            r1=[0, 1],
+            r2=[0, 2],
+            **{"def": [0, 0, 0]},
+        ).items():
+            tables[name] = dict(addr=hex(addr + len(buf)), width=2, count=len(vec))
+            buf.extend(struct.pack("<" + "H" * len(vec), *vec))
         install(bytes(buf))
-        res = c.call("parser_tables",tables=tables,tokens={"5":42})
+        res = c.call("parser_tables", tables=tables, tokens={"5": 42})
         assert res["rows"][0]["example"] == "A" and res["rows"][0]["token"] == 42
-        assert c.call("parser_tables",tables=tables,kind="bison")["rows"][-1]["length"] == 2
+        assert c.call("parser_tables", tables=tables, kind="bison")["rows"][-1]["length"] == 2
         data = bytearray(256)
-        struct.pack_into("<8I",data,0,0xfeedfacf,0x1000007,3,2,2,96,0,0)
-        struct.pack_into("<II16s4Q4I",data,32,25,72,b"__TEXT",0x1000,256,0,256,7,5,0,0)
-        struct.pack_into("<6I",data,104,2,24,128,1,144,16)
-        struct.pack_into("<IBBHQ",data,128,1,15,1,0,0x10c0)
+        struct.pack_into("<8I", data, 0, 0xFEEDFACF, 0x1000007, 3, 2, 2, 96, 0, 0)
+        struct.pack_into("<II16s4Q4I", data, 32, 25, 72, b"__TEXT", 0x1000, 256, 0, 256, 7, 5, 0, 0)
+        struct.pack_into("<6I", data, 104, 2, 24, 128, 1, 144, 16)
+        struct.pack_into("<IBBHQ", data, 128, 1, 15, 1, 0, 0x10C0)
         data[145:149] = b"_run"
         install(bytes(data))
-        args = dict(start=hex(addr),end=hex(addr+256))
-        result = c.call("embedded_images",**args)
-        assert result["rows"][0]["addr"] == hex(addr+192) and result["rows"][0]["symbol"] == "_run"
+        args = dict(start=hex(addr), end=hex(addr + 256))
+        result = c.call("embedded_images", **args)
+        assert result["rows"][0]["addr"] == hex(addr + 192) and result["rows"][0]["symbol"] == "_run"
         assert not result["rows"][0]["eligible"]
-        assert not c.call("embedded_images",start=hex(addr),end=hex(addr+160))["images"]
+        assert not c.call("embedded_images", start=hex(addr), end=hex(addr + 160))["images"]
 
 
 def test_machine_evidence(build):
-    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.types(no_result="int __cdecl no_result(void)")
-        names = ["via_base","via_field","no_result","reader"]
+        names = ["via_base", "via_field", "no_result", "reader"]
         addrs = [s[n] for n in names]
-        rows = c.call("register_evidence",addrs=addrs)["rows"]
-        by_addr = {int(r["addr"],0):r for r in rows}
-        base, field, missing, reader = [by_addr[int(addr,0)] for addr in addrs]
+        rows = c.call("register_evidence", addrs=addrs)["rows"]
+        by_addr = {int(r["addr"], 0): r for r in rows}
+        base, field, missing, reader = [by_addr[int(addr, 0)] for addr in addrs]
         assert base["image_offsets"] and not field["image_offsets"], str(rows)[:900]
         assert missing["unassigned_returns"] and missing["consumer"], missing
         assert reader["calls"] and not reader["leaf_complete"]
-        result = c.scan(addrs=addrs,kinds="audit")
-        rvas = [r for r in result["findings"] if r["rule"]=="image_base_offset"]
-        assert {int(r["function"],0) for r in rvas} == {int(s["via_base"],0)}, rvas
-        assert any(r["rule"]=="unused_return" and "Direct caller" in r["evidence"] for r in result["findings"])
+        result = c.scan(addrs=addrs, kinds="audit")
+        rvas = [r for r in result["findings"] if r["rule"] == "image_base_offset"]
+        assert {int(r["function"], 0) for r in rvas} == {int(s["via_base"], 0)}, rvas
+        assert any(
+            r["rule"] == "unused_return" and "Direct caller" in r["evidence"] for r in result["findings"]
+        )
         item = base["image_offsets"][0]
         if not item["formatted"]:
-            row = c.call("register_evidence",addrs=s["via_base"],sites=[item["addr"]],offsets="preview")["rows"][0]
+            row = c.call("register_evidence", addrs=s["via_base"], sites=[item["addr"]], offsets="preview")[
+                "rows"
+            ][0]
             assert "result" in row["image_offsets"][0], row
+
+
+def test_narrow_and_stores(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare(
+            "struct Record { int count; int limit; int extra; };",
+            "struct Common { int count; int limit; };",
+            "struct TooSmall { int count; };",
+        )
+        c.types(limit_value="int __cdecl limit_value(Record *p)")
+        args = dict(addr=s["limit_value"], argument=0)
+        assert c.call("narrow_parameter", **args, base="TooSmall")["rejected"]
+        result = c.call("narrow_parameter", **args, base="Common", preview=False)
+        assert result["applied"] and result["uses"][0]["base_member"] == "limit", str(result)
+        row = c.call("constant_stores", addrs=s["write_marker"])["rows"][0]
+        assert row["data"] == "90909090"
+        if __import__("os").environ.get("IDA_TEST_CAPSTONE") == "1":
+            decoded = c.call("constant_stores", addrs=s["write_marker"], decode=True)
+            assert decoded["rows"][0]["instructions"] == ["nop"] * 4
+
+
+def test_method_and_selector(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare(
+            "struct Table { int (__cdecl *callback)(int arg); };",
+            "typedef int (__cdecl *Command)(int code, int value);",
+        )
+        c.types(
+            indirect_use="int __cdecl indirect_use(Table *ops, int i)",
+            tagged_dispatch="int __cdecl tagged_dispatch(int code,int v)",
+        )
+        for args in [
+            dict(addrs=s["indirect_use"]),
+            dict(addrs=s["pass_tag"], callee=s["tagged_dispatch"], by_value={"1234": "Command"}),
+        ]:
+            preview = c.call("apply_call_types", **args)
+            assert preview["evidence"] and preview["results"][0]["ok"], str(preview)
+            res = c.call("apply_call_types", preview=False, **args)
+            assert res["results"][0]["ok"], str(res)
+
+
+def test_guarded_propagation(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare("struct Record { int count; int limit; };")
+        c.types(limit_value="int __cdecl limit_value(Record *record)")
+        result = c.call("propagate_types", addrs=[s["upstream"], s["reader"]], preview=False, rounds=5)
+        assert result["applied"] and result["stable"], str(result)
+        assert "Record" in c.call("decompile", addr=s["upstream"])["code"], str(result)
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+
+
+def test_flag_types(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare("enum Modes { Slow=1, Fast=64 };")
+        c.types(masked_flags="int __cdecl masked_flags(Modes k)")
+        args = dict(addrs=s["masked_flags"], bitwise=True)
+        result = c.call("apply_constants", **args)
+        assert result["total"] == 1 and result["results"][0]["member"] == "Fast", str(result)
+        (row,) = c.call(
+            "set_type",
+            edits=dict(
+                kind="function", addr=s["no_result"], signature="void __spoils<ecx> __cdecl no_result(void)"
+            ),
+        )
+        assert "__spoils<ecx>" in row["stored_signature"]

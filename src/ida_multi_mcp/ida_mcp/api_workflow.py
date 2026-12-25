@@ -1,4 +1,5 @@
 """Evidence collection and reviewed IDB edits for recovery workflows."""
+
 from collections import Counter, defaultdict, deque
 from contextlib import closing
 import hashlib
@@ -40,15 +41,16 @@ def _entries(addrs, offset, count):
     if addrs is not None:
         items = [addrs] if isinstance(addrs, str) else addrs
         total = len(items)
-        entries = [api_recovery._entry(parse_address(a)).start_ea for a in items[offset:offset+count]]
+        entries = [api_recovery._entry(parse_address(a)).start_ea for a in items[offset : offset + count]]
     else:
         total = ida_funcs.get_func_qty()
-        entries = [ida_funcs.getn_func(i).start_ea for i in range(offset, min(offset+count, total))]
+        entries = [ida_funcs.getn_func(i).start_ea for i in range(offset, min(offset + count, total))]
     return entries, offset + count if offset + count < total else None
 
 
 def _library_key(ea):
     from .transfer_metadata import _shape
+
     parts, shapes = [], []
     for a, b in idautils.Chunks(ea):
         raw = ida_bytes.get_bytes(a, b - a)
@@ -63,20 +65,30 @@ def _library_key(ea):
 @idasync
 @tool_timeout(120.0)
 def name_library(
-    action: Annotated[str, "export, preview or import. Import requires the token from preview for this page."],
-    library: Annotated[str, "Portable library name under IDA_AUTO_MCP_LIBRARY_DIR or ~/.ida-auto-mcp/libraries"],
-    addrs: str | list[str] | None = None, offset: int = 0, count: int = 100,
-    normalized: Annotated[bool, "Allow reviewed instruction-shape matches in addition to exact bytes"] = False,
-    token: str = "", prototypes: bool = True,
+    action: Annotated[
+        str, "export, preview or import. Import requires the token from preview for this page."
+    ],
+    library: Annotated[
+        str, "Portable library name under IDA_AUTO_MCP_LIBRARY_DIR or ~/.ida-auto-mcp/libraries"
+    ],
+    addrs: str | list[str] | None = None,
+    offset: int = 0,
+    count: int = 100,
+    normalized: Annotated[
+        bool, "Allow reviewed instruction-shape matches in addition to exact bytes"
+    ] = False,
+    token: str = "",
+    prototypes: bool = True,
 ) -> dict:
     """Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Install referenced types first."""
     import sqlite3
     from .api_similarity import _arch
     from .transfer_metadata import _type_at, _decl
     from ..identity import read_input_digest
+
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", library) or action not in ("export", "preview", "import"):
         raise IDAError("Expected a simple library name and export, preview or import")
-    folder = Path(os.environ.get("IDA_AUTO_MCP_LIBRARY_DIR") or Path.home()/".ida-auto-mcp"/"libraries")
+    folder = Path(os.environ.get("IDA_AUTO_MCP_LIBRARY_DIR") or Path.home() / ".ida-auto-mcp" / "libraries")
     path = folder / (library + ".sqlite3")
     if not path.is_absolute() or path.is_symlink():
         raise IDAError("Expected an absolute local library directory and a regular file")
@@ -95,7 +107,9 @@ def name_library(
     with closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")
         if exporting:
-            db.execute("CREATE TABLE IF NOT EXISTS symbols_v1(arch TEXT, source TEXT, addr TEXT, raw TEXT, shape TEXT, name TEXT, prototype TEXT, PRIMARY KEY(arch,source,addr))")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS symbols_v1(arch TEXT, source TEXT, addr TEXT, raw TEXT, shape TEXT, name TEXT, prototype TEXT, PRIMARY KEY(arch,source,addr))"
+            )
             for column in ("raw", "shape"):
                 db.execute(f"CREATE INDEX IF NOT EXISTS symbols_{column} ON symbols_v1(arch,{column})")
         for ea in entries:
@@ -104,22 +118,30 @@ def name_library(
             name = ida_name.get_ea_name(ea)
             typ = _type_at(ea)
             prototype = _decl(typ) if typ and typ.is_func() else None
-            if exporting and (not name or AUTO_FN.fullmatch(name) or ida_bytes.has_dummy_name(ida_bytes.get_flags(ea))):
+            if exporting and (
+                not name or AUTO_FN.fullmatch(name) or ida_bytes.has_dummy_name(ida_bytes.get_flags(ea))
+            ):
                 skipped.append(addr)
-                db.execute("DELETE FROM symbols_v1 WHERE arch=? AND source=? AND addr=?", (arch, source, addr))
+                db.execute(
+                    "DELETE FROM symbols_v1 WHERE arch=? AND source=? AND addr=?", (arch, source, addr)
+                )
                 continue
             raw, shape = _library_key(ea)
             if exporting:
-                db.execute("INSERT OR REPLACE INTO symbols_v1 VALUES(?,?,?,?,?,?,?)",
-                           (arch, source, addr, raw, shape, name, prototype if prototypes else None))
+                db.execute(
+                    "INSERT OR REPLACE INTO symbols_v1 VALUES(?,?,?,?,?,?,?)",
+                    (arch, source, addr, raw, shape, name, prototype if prototypes else None),
+                )
                 continue
             state.append((addr, raw, name, prototype))
             matches = []
             for key, value in (("raw", raw), ("shape", shape if normalized else "")):
                 if not value:
                     continue
-                matches = db.execute(f"SELECT DISTINCT name,prototype FROM symbols_v1 WHERE arch=? AND {key}=? ORDER BY name,prototype",
-                                     (arch, value)).fetchall()
+                matches = db.execute(
+                    f"SELECT DISTINCT name,prototype FROM symbols_v1 WHERE arch=? AND {key}=? ORDER BY name,prototype",
+                    (arch, value),
+                ).fetchall()
                 if matches:
                     break
             if not matches:
@@ -133,8 +155,9 @@ def name_library(
             wanted = names.pop()
             item = dict(addr=addr, expected_name=name)
             if wanted != name:
-                if ((ida_bytes.has_user_name(ida_bytes.get_flags(ea)) and not AUTO_FN.fullmatch(name))
-                        or ida_name.get_name_ea(BAD, wanted) not in (BAD, ea)):
+                if (
+                    ida_bytes.has_user_name(ida_bytes.get_flags(ea)) and not AUTO_FN.fullmatch(name)
+                ) or ida_name.get_name_ea(BAD, wanted) not in (BAD, ea):
                     conflicts.append(dict(addr=addr, reason="protected or occupied name", name=wanted))
                     continue
                 item["name"] = wanted
@@ -143,7 +166,7 @@ def name_library(
             if "name" in item or "signature" in item:
                 pending.append(dict(match=key, item=item))
         if exporting:
-            return dict(result, exported=len(entries)-len(skipped), skipped=skipped)
+            return dict(result, exported=len(entries) - len(skipped), skipped=skipped)
     duplicates = Counter(r["item"].get("name") for r in pending)
     for row in pending:
         item = row["item"]
@@ -165,10 +188,12 @@ def name_library(
 
 @tool
 @idasync
-def select_functions(roots: list[str] | None = None, depth: int = 0, string: str = "",
-                     limit: int = 500) -> dict:
+def select_functions(
+    roots: list[str] | None = None, depth: int = 0, string: str = "", limit: int = 500
+) -> dict:
     """Collect roots and their callees to depth N. With string, add functions referencing matching literal substrings. Addresses feed decompile_to_file or analyze_batch."""
     from .api_analysis import callgraph
+
     if not 0 <= depth <= 50 or not 1 <= limit <= 5000 or not (roots or string):
         raise IDAError("Expected roots or string, depth 0..50 and limit 1..5000")
     selected = {}
@@ -183,7 +208,7 @@ def select_functions(roots: list[str] | None = None, depth: int = 0, string: str
                     seeds[hex(func.start_ea)] = None
     clipped = len(seeds) > limit
     for root in list(seeds)[:limit]:
-        graph, = callgraph.__wrapped__([root], max_depth=depth, max_nodes=limit)
+        (graph,) = callgraph.__wrapped__([root], max_depth=depth, max_nodes=limit)
         if graph.get("error"):
             raise IDAError(graph["error"])
         clipped |= graph["truncated"] or graph["per_func_capped"]
@@ -197,10 +222,10 @@ def select_functions(roots: list[str] | None = None, depth: int = 0, string: str
 
 @tool
 @idasync
-def data_items(start: str, end: str, count: int = 100, refs: int = 4,
-               include_code: bool = False) -> dict:
+def data_items(start: str, end: str, count: int = 100, refs: int = 4, include_code: bool = False) -> dict:
     """Page defined data, including unnamed items, by address range [start,end). Includes sizes, stored types and a bounded sample of references in each direction."""
     from itertools import islice
+
     first, last = parse_address(start), parse_address(end)
     if not 0 <= first < last <= BAD or not 1 <= count <= 500 or not 0 <= refs <= 50:
         raise IDAError("Expected ordered bounds, count 1..500 and refs 0..50")
@@ -213,8 +238,14 @@ def data_items(start: str, end: str, count: int = 100, refs: int = 4,
         if len(rows) == count:
             following = hex(ea)
             break
-        row = dict(addr=hex(ea), size=ida_bytes.get_item_size(ea), name=ida_name.get_ea_name(ea),
-                   type=idc.get_type(ea), string=ida_bytes.is_strlit(flags), code=ida_bytes.is_code(flags))
+        row = dict(
+            addr=hex(ea),
+            size=ida_bytes.get_item_size(ea),
+            name=ida_name.get_ea_name(ea),
+            type=idc.get_type(ea),
+            string=ida_bytes.is_strlit(flags),
+            code=ida_bytes.is_code(flags),
+        )
         for key, iterator in (("from", idautils.XrefsFrom), ("to", idautils.XrefsTo)):
             values = [hex(r.to if key == "from" else r.frm) for r in islice(iterator(ea, 0), refs + 1)]
             row[key] = values[:refs]
@@ -238,18 +269,25 @@ def _pointer_record(ea, width, layout):
     if not 0 < length <= 65536 or not ida_bytes.is_mapped(pointer):
         return None
     text = ida_bytes.get_bytes(pointer, length)
-    if not text or any(b < 32 and b not in (9,10,13) for b in text):
+    if not text or any(b < 32 and b not in (9, 10, 13) for b in text):
         return None
     return pointer
 
 
 @tool
 @idasync
-def find_tables(start: str = "", end: str = "", layout: str = "code", minimum: int = 3,
-                max_bytes: int = 65536, width: int = 0, stride: int = 0) -> dict:
+def find_tables(
+    start: str = "",
+    end: str = "",
+    layout: str = "code",
+    minimum: int = 3,
+    max_bytes: int = 65536,
+    width: int = 0,
+    stride: int = 0,
+) -> dict:
     """Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records."""
     width = width or (8 if ida_ida.inf_is_64bit() else 4)
-    if layout not in ("code", "ptr_length", "length_ptr") or width not in (4,8):
+    if layout not in ("code", "ptr_length", "length_ptr") or width not in (4, 8):
         raise IDAError("Unknown layout or word width")
     size = width * (1 if layout == "code" else 2)
     stride = stride or size
@@ -281,8 +319,17 @@ def find_tables(start: str = "", end: str = "", layout: str = "code", minimum: i
             n += 1
             ea += stride
         if n >= minimum:
-            tables.append(dict(addr=hex(origin), count=n, layout=layout, stride=stride, sample=sample,
-                               capped=n == 4096, labeled_string=ida_bytes.is_strlit(ida_bytes.get_flags(origin))))
+            tables.append(
+                dict(
+                    addr=hex(origin),
+                    count=n,
+                    layout=layout,
+                    stride=stride,
+                    sample=sample,
+                    capped=n == 4096,
+                    labeled_string=ida_bytes.is_strlit(ida_bytes.get_flags(origin)),
+                )
+            )
         else:
             ea = origin + width
         budget -= ea - origin
@@ -298,8 +345,12 @@ def _identifier(name):
 
 @tool
 @idasync
-def build_struct(name: str, fields: Annotated[list[dict], "Direct members with byte offset, name and ty"],
-                 size: int = 0, preview: bool = True) -> dict:
+def build_struct(
+    name: str,
+    fields: Annotated[list[dict], "Direct members with byte offset, name and ty"],
+    size: int = 0,
+    preview: bool = True,
+) -> dict:
     """Build a new packed record from reviewed offsets. Fill gaps with byte arrays. Verify the detached layout before saving. Existing named types are protected."""
     _identifier(name)
     if not 1 <= len(fields) <= 2000 or not 0 <= size <= 0x40000000:
@@ -310,7 +361,7 @@ def build_struct(name: str, fields: Annotated[list[dict], "Direct members with b
         if type(start) is not int or not cursor <= start < 0x40000000 or field in offsets:
             raise IDAError("Overlapping, invalid or duplicate field")
         if start > cursor:
-            members.append(f"unsigned char gap_{cursor:X}[{start-cursor}];")
+            members.append(f"unsigned char gap_{cursor:X}[{start - cursor}];")
         tif = get_type_by_name(entry["ty"])
         width = tif.get_size()
         if not 0 < width <= 0x40000000 - start or tif.is_func():
@@ -321,15 +372,21 @@ def build_struct(name: str, fields: Annotated[list[dict], "Direct members with b
     if size and size < cursor:
         raise IDAError("Requested size cuts through a member")
     if size > cursor:
-        members.append(f"unsigned char gap_{cursor:X}[{size-cursor}];")
+        members.append(f"unsigned char gap_{cursor:X}[{size - cursor}];")
     declaration = "struct " + name + " { " + " ".join(members) + " };"
     # Parse a detached anonymous record, never overwrite a local definition.
     anonymous = ti.tinfo_t()
-    if not ti.parse_decl(anonymous, None, "struct __attribute__((packed)) { " + " ".join(members) +
-                         " } mcp_trial;", ti.PT_SIL | ti.PT_TYP):
+    if not ti.parse_decl(
+        anonymous,
+        None,
+        "struct __attribute__((packed)) { " + " ".join(members) + " } mcp_trial;",
+        ti.PT_SIL | ti.PT_TYP,
+    ):
         raise IDAError("Could not parse packed layout")
     expected = size or cursor
-    if anonymous.get_size() != expected or any(anonymous.get_udm(k)[1].offset != v*8 for k,v in offsets.items()):
+    if anonymous.get_size() != expected or any(
+        anonymous.get_udm(k)[1].offset != v * 8 for k, v in offsets.items()
+    ):
         raise IDAError("Packed layout failed validation")
     if ti.tinfo_t().get_named_type(None, name):
         raise IDAError("Type already exists")
@@ -340,8 +397,13 @@ def build_struct(name: str, fields: Annotated[list[dict], "Direct members with b
         check = api_types._verify_layout(dict(name=name, size=expected, offsets=offsets))
         if check["mismatches"]:
             raise IDAError(str(check))
-    return dict(name=name, size=expected, applied=not preview, offsets=offsets,
-                declaration="#pragma pack(push,1)\n" + declaration + "\n#pragma pack(pop)")
+    return dict(
+        name=name,
+        size=expected,
+        applied=not preview,
+        offsets=offsets,
+        declaration="#pragma pack(push,1)\n" + declaration + "\n#pragma pack(pop)",
+    )
 
 
 def _header_blocks(text):
@@ -354,8 +416,8 @@ def _header_blocks(text):
         elif m[0] == "}":
             level -= 1
         elif m[0] == ";" and level == 0:
-            block = text[start:m.end()]
-            yield line + len(block[:len(block)-len(block.lstrip())].split("\n"))-1, block.strip()
+            block = text[start : m.end()]
+            yield line + len(block[: len(block) - len(block.lstrip())].split("\n")) - 1, block.strip()
             line += block.count("\n")
             start = m.end()
     if text[start:].strip():
@@ -382,12 +444,17 @@ def _thunks(ea):
 
 def _install_prototype(ea, signature, preview, overwrite, pointer=False):
     from .transfer_metadata import _type_at
+
     current = _type_at(ea)
     wanted = ti.tinfo_t(signature)
     if pointer and not wanted.create_ptr(signature):
         raise ValueError("Invalid pointer type")
     row = dict(addr=hex(ea), before=str(current) if current else None, proposed=str(wanted))
-    if current and current.equals_to(wanted) and current._print("f", ti.PRTYPE_SEMI) == wanted._print("f", ti.PRTYPE_SEMI):
+    if (
+        current
+        and current.equals_to(wanted)
+        and current._print("f", ti.PRTYPE_SEMI) == wanted._print("f", ti.PRTYPE_SEMI)
+    ):
         return dict(row, status="unchanged")
     if current and not overwrite:
         return dict(row, status="conflict")
@@ -401,8 +468,13 @@ def _install_prototype(ea, signature, preview, overwrite, pointer=False):
 
 @tool
 @idasync
-def apply_header(header: str, bindings: dict | None = None, preview: bool = True,
-                 overwrite: bool = False, thunks: bool = True) -> dict:
+def apply_header(
+    header: str,
+    bindings: dict | None = None,
+    preview: bool = True,
+    overwrite: bool = False,
+    thunks: bool = True,
+) -> dict:
     """Apply standalone C function declarations by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default."""
     if not header.strip() or len(header) > 1048576 or re.search(r"(?m)^\s*#", header):
         raise IDAError("Expected up to 1 MiB of preprocessed declarations")
@@ -420,12 +492,19 @@ def apply_header(header: str, bindings: dict | None = None, preview: bool = True
             if explicit:
                 ea = parse_address(explicit)
             else:
-                candidates = {ida_name.get_name_ea(BAD, label) for label in (name, "_" + name, "__imp_" + name, "__imp__" + name)} - {BAD}
+                candidates = {
+                    ida_name.get_name_ea(BAD, label)
+                    for label in (name, "_" + name, "__imp_" + name, "__imp__" + name)
+                } - {BAD}
                 if len(candidates) != 1:
                     raise ValueError("Missing or ambiguous target. Provide an explicit binding")
                 ea = candidates.pop()
             func = ida_funcs.get_func(ea)
-            if not ida_bytes.is_mapped(ea) or (func and func.start_ea != ea) or ida_bytes.get_item_head(ea) != ea:
+            if (
+                not ida_bytes.is_mapped(ea)
+                or (func and func.start_ea != ea)
+                or ida_bytes.get_item_head(ea) != ea
+            ):
                 raise ValueError("Expected a mapped entry or an import pointer")
             if not func and not explicit and not ida_name.get_ea_name(ea).startswith("__imp_"):
                 raise ValueError("Data slots require explicit bindings")
@@ -441,8 +520,11 @@ def apply_header(header: str, bindings: dict | None = None, preview: bool = True
 
 @tool
 @idasync
-def apply_import_prototypes(items: Annotated[list[dict], "Rows with addr of import slot and signature"],
-                            preview: bool = True, overwrite: bool = False) -> dict:
+def apply_import_prototypes(
+    items: Annotated[list[dict], "Rows with addr of import slot and signature"],
+    preview: bool = True,
+    overwrite: bool = False,
+) -> dict:
     """Assign function pointer declarations to import slots and matching entry signatures to their thunk chains."""
     if not 1 <= len(items) <= 200:
         raise IDAError("Expected 1..200 imports")
@@ -476,14 +558,22 @@ def _member(expr):
         owner = owner.get_ptrarr_object()
     if not owner.is_udt():
         return None
-    _, member = (owner.get_udm(expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8))
+    _, member = owner.get_udm(expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
     if member is not None:
-        return str(owner.get_final_type_name() or owner), member.name, member.offset // 8, ti.tinfo_t(member.type)
+        return (
+            str(owner.get_final_type_name() or owner),
+            member.name,
+            member.offset // 8,
+            ti.tinfo_t(member.type),
+        )
 
 
 def _parents(cf):
     from .api_decomp_scan import _children
-    return {child.index: item.cexpr for item in cf.treeitems if item.is_expr() for child in _children(item.cexpr)}
+
+    return {
+        child.index: item.cexpr for item in cf.treeitems if item.is_expr() for child in _children(item.cexpr)
+    }
 
 
 def _anchor(expr, parents):
@@ -494,9 +584,16 @@ def _anchor(expr, parents):
 
 @tool
 @idasync
-def field_accesses(addrs: list[str] | str | None = None, struct: str = "", field: str = "",
-                   global_addr: str = "", argument: int = -1, writes_only: bool = False,
-                   offset: int = 0, count: int = 10) -> dict:
+def field_accesses(
+    addrs: list[str] | str | None = None,
+    struct: str = "",
+    field: str = "",
+    global_addr: str = "",
+    argument: int = -1,
+    writes_only: bool = False,
+    offset: int = 0,
+    count: int = 10,
+) -> dict:
     """Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Does not resolve aliases through arbitrary memory."""
     if not 1 <= count <= 100:
         raise IDAError("Expected count 1..100")
@@ -525,7 +622,9 @@ def field_accesses(addrs: list[str] | str | None = None, struct: str = "", field
                         row["local_id"] = local_id(ea, cf.get_lvars()[base.v.idx])
                         if base.v.idx in cf.argidx:
                             row["argument"] = list(cf.argidx).index(base.v.idx)
-                elif expr.op == hx.cot_obj and not struct and not field and not ida_funcs.get_func(expr.obj_ea):
+                elif (
+                    expr.op == hx.cot_obj and not struct and not field and not ida_funcs.get_func(expr.obj_ea)
+                ):
                     if target is not None and target != expr.obj_ea:
                         continue
                     row = dict(global_ea=hex(expr.obj_ea), name=ida_name.get_ea_name(expr.obj_ea))
@@ -546,8 +645,15 @@ def field_accesses(addrs: list[str] | str | None = None, struct: str = "", field
                     elif parent.op == hx.cot_call and parent.x.index == expr.index:
                         role = "call"
                 if not writes_only or role in ("write", "read_write"):
-                    rows.append(dict(row, function=hex(ea), ea=_anchor(expr, parents),
-                                     access=role, expression=_text(parent if parent is not None else expr, cf)))
+                    rows.append(
+                        dict(
+                            row,
+                            function=hex(ea),
+                            ea=_anchor(expr, parents),
+                            access=role,
+                            expression=_text(parent if parent is not None else expr, cf),
+                        )
+                    )
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:
@@ -563,6 +669,7 @@ def _role_name(name):
 
 def _suggestions(cf):
     from .api_decomp_scan import _function_details
+
     votes = defaultdict(set)
     for item in cf.treeitems:
         if not item.is_expr():
@@ -601,7 +708,11 @@ def _suggestions(cf):
     reserved = {v.name for v in cf.get_lvars()}
     for idx, choices in votes.items():
         var = cf.get_lvars()[idx]
-        if var.has_user_name or var.is_arg_var or not re.fullmatch(r"v\d+(?:_\d+)?|[ijk]|result|var_\w+", var.name):
+        if (
+            var.has_user_name
+            or var.is_arg_var
+            or not re.fullmatch(r"v\d+(?:_\d+)?|[ijk]|result|var_\w+", var.name)
+        ):
             continue
         roles = {value for value, reason in choices if value != "index"}
         if len(roles) > 1:
@@ -613,16 +724,22 @@ def _suggestions(cf):
             n += 1
             proposed = f"{base}_{n}"
         reserved.add(proposed)
-        yield dict(func_addr=hex(cf.entry_ea), old=local_id(cf.entry_ea, var), current=var.name,
-                   new=proposed, reasons=sorted(reason for _, reason in choices))
+        yield dict(
+            func_addr=hex(cf.entry_ea),
+            old=local_id(cf.entry_ea, var),
+            current=var.name,
+            new=proposed,
+            reasons=sorted(reason for _, reason in choices),
+        )
 
 
 @tool
 @idasync
-def auto_rename_locals(addrs: str | list[str], preview: bool = True,
-                       offset: int = 0, count: int = 10) -> dict:
+def auto_rename_locals(
+    addrs: str | list[str], preview: bool = True, offset: int = 0, count: int = 10
+) -> dict:
     """Suggest names for generated locals from call results, parameter copies, members and incremented integers. Skip library routines and existing user names. Apply via verified local rename."""
-    entries, following = _entries(addrs, offset, min(count,100))
+    entries, following = _entries(addrs, offset, min(count, 100))
     changes, skipped = [], []
     for ea in entries:
         operation_progress(ea)
@@ -646,11 +763,64 @@ def _entry_flags(ea):
 
 @tool
 @idasync
-def propagate_types(addrs: str | list[str], direction: str = "to_caller",
-                    preview: bool = True, names: bool = False) -> dict:
-    """Infer local types from direct arguments of explicitly typed callees, or update untyped callee prototypes from user-typed caller locals. Reject conflicting evidence and unequal widths. Supply caller entries."""
+def propagate_types(
+    addrs: str | list[str],
+    direction: str = "to_caller",
+    preview: bool = True,
+    names: bool = False,
+    rounds: int = 1,
+    guard: bool = True,
+) -> dict:
+    """Infer types through explicit direct calls. Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning or cast counts."""
+    from .api_formats import _undoable
+
+    if not 1 <= rounds <= 10:
+        raise IDAError("Expected 1..10 passes")
+    if preview:
+        return _propagate_pass(addrs, direction, True, names)
+    result = dict(preview=False, proposals=[], passes=0, stable=False)
+
+    def quality(ea):
+        cf = _tree(ea)
+        return len(cf.get_warnings()), sum(i.op == hx.cot_cast for i in cf.treeitems)
+
+    def run():
+        for i in range(rounds):
+            pending = _propagate_pass(addrs, direction, True, names)["proposals"]
+            targets = {int(row["addr"], 0) for row in pending if "conflict" not in row}
+            if not targets:
+                result["stable"] = True
+                result["proposals"].extend(pending)
+                break
+            before = {ea: quality(ea) for ea in targets} if guard else {}
+            rows = _propagate_pass(addrs, direction, False, names)["proposals"]
+            result["passes"] += 1
+            result["proposals"].extend(dict(row, iteration=i + 1) for row in rows)
+            if guard:
+                if any(
+                    "error" in row
+                    or row.get("status") in ("failed", "readback_failed")
+                    or ("result" in row and not row["result"].get("ok"))
+                    for row in rows
+                ):
+                    raise IDAError("A proposed type could not be verified")
+                for ea in targets:
+                    new = quality(ea)
+                    if any(a > b for a, b in zip(new, before[ea])):
+                        raise IDAError(f"Warnings/casts increased at {ea:#x}: {before[ea]} to {new}")
+            if not any(row.get("status") == "applied" or row.get("result", {}).get("ok") for row in rows):
+                break
+
+    if guard:
+        return _undoable(result, run)
+    run()
+    return result
+
+
+def _propagate_pass(addrs, direction, preview, names):
     from .transfer_metadata import _type_at
     from .api_decomp_scan import _function_details
+
     if direction not in ("to_caller", "to_callee"):
         raise IDAError("Expected to_caller or to_callee")
     entries, following = _entries(addrs, 0, 100)
@@ -658,6 +828,7 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
         raise IDAError("At most 100 callers")
     proposals = defaultdict(dict)
     for ea in entries:
+        operation_progress(ea)
         cf = _tree(ea)
         for item in cf.treeitems:
             if item.op != hx.cot_call:
@@ -668,8 +839,18 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
                 continue
             dest = target.obj_ea
             declared = _type_at(dest)
+            inferred = {}
             if direction == "to_caller" and not declared:
-                continue
+                f = ida_funcs.get_func(dest)
+                if not f or f.start_ea != dest or dest not in entries:
+                    continue
+                callee = _tree(dest)
+                for index, idx in enumerate(callee.argidx):
+                    var = callee.get_lvars()[idx]
+                    if var.has_user_type:
+                        inferred[index] = (ti.tinfo_t(var.type()), var.name if var.has_user_name else "")
+                if not inferred:
+                    continue
             if direction == "to_callee" and (declared or not ida_funcs.get_func(dest)):
                 continue
             details = _function_details(declared or call.a.functype)
@@ -682,13 +863,20 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
                     continue
                 var = cf.get_lvars()[source.v.idx]
                 if direction == "to_caller":
-                    if var.has_user_type or (byref and not param.type.is_ptr()):
+                    if inferred and index not in inferred:
                         continue
-                    typ = param.type.get_pointed_object() if byref else param.type
+                    param_type, param_name = inferred.get(index, (param.type, param.name))
+                    if var.has_user_type or (byref and not param_type.is_ptr()):
+                        continue
+                    typ = param_type.get_pointed_object() if byref else param_type
                     if typ.get_size() != var.width or not var.accepts_type(typ):
                         continue
-                    key = (ea, local_id(ea,var))
-                    name = _role_name(param.name) if names and not var.has_user_name and not _library(ea) else None
+                    key = (ea, local_id(ea, var))
+                    name = (
+                        _role_name(param_name)
+                        if names and not var.has_user_name and not _library(ea)
+                        else None
+                    )
                 else:
                     if not var.has_user_type:
                         continue
@@ -699,7 +887,7 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
                         continue
                     key = (dest, index)
                     name = _role_name(var.name) if names and var.has_user_name else None
-                proposals[key][str(typ),name] = dict(ty=str(typ), name=name, site=hex(call.ea))
+                proposals[key][str(typ), name] = dict(ty=str(typ), name=name, site=hex(call.ea))
     rows, prototypes = [], {}
     for (ea, slot), choices in proposals.items():
         if len(choices) != 1:
@@ -711,14 +899,18 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
         try:
             if direction == "to_caller":
                 if not preview:
-                    row["result"] = api_types._set_local_type(ea, {"local_id":slot,"ty":row["ty"]})
+                    row["result"] = api_types._set_local_type(ea, {"local_id": slot, "ty": row["ty"]})
                     if row["name"] and row["result"].get("ok"):
-                        api_modify._rename_local(ea,slot,row["name"])
+                        api_modify._rename_local(ea, slot, row["name"])
             else:
                 if ea not in prototypes:
                     prototypes[ea] = _function_details(_tree(ea).type)
                 args = prototypes[ea]
-                if not args or slot >= len(args) or args[slot].type.get_size() != get_type_by_name(row["ty"]).get_size():
+                if (
+                    not args
+                    or slot >= len(args)
+                    or args[slot].type.get_size() != get_type_by_name(row["ty"]).get_size()
+                ):
                     raise ValueError("Argument does not match the callee")
                 args[slot].type = get_type_by_name(row["ty"])
                 if row["name"]:
@@ -738,13 +930,19 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
 
 @tool
 @idasync
-def merge_stack_locals(addr: str, offset: Annotated[int, "Byte offset shown by stack_frame"],
-                       name: str, ty: str, preview: bool = True,
-                       clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False) -> dict:
+def merge_stack_locals(
+    addr: str,
+    offset: Annotated[int, "Byte offset shown by stack_frame"],
+    name: str,
+    ty: str,
+    preview: bool = True,
+    clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False,
+) -> dict:
     """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
     import ida_frame
     import ida_undo
     import uuid
+
     ea = parse_address(addr)
     func = api_recovery._entry(ea)
     _identifier(name)
@@ -764,8 +962,12 @@ def merge_stack_locals(addr: str, offset: Annotated[int, "Byte offset shown by s
             if member.name == name:
                 raise IDAError("Requested name already exists outside this range")
             continue
-        if (start < offset or stop > end or ida_frame.is_funcarg_off(func, start)
-                or ida_frame.is_special_frame_member(frame.get_udm_tid(i))):
+        if (
+            start < offset
+            or stop > end
+            or ida_frame.is_funcarg_off(func, start)
+            or ida_frame.is_special_frame_member(frame.get_udm_tid(i))
+        ):
             raise IDAError(f"Protected or partially covered frame member {member.name}")
         affected.append(dict(name=member.name, offset=start, type=str(member.type)))
     cf = _tree(ea)
@@ -773,15 +975,28 @@ def merge_stack_locals(addr: str, offset: Annotated[int, "Byte offset shown by s
     for var in cf.get_lvars():
         if var.is_stk_var():
             pos = var.get_stkoff() - delta
-            if pos < end and pos + var.width > offset and (pos < offset or pos+var.width > end or var.is_arg_var):
+            if (
+                pos < end
+                and pos + var.width > offset
+                and (pos < offset or pos + var.width > end or var.is_arg_var)
+            ):
                 raise IDAError(f"Cannot absorb part of {var.name} or an argument")
     previous, cleaned = hx.lvar_uservec_t(), hx.lvar_uservec_t()
     hx.restore_user_lvar_settings(previous, ea)
     hx.restore_user_lvar_settings(cleaned, ea)
-    indices = [i for i, row in enumerate(cleaned.lvvec) if row.ll.location.is_stkoff()
-               and offset <= row.ll.location.stkoff() - delta < end]
-    result = dict(offset=offset, size=size, before=affected, saved_overrides=len(indices), applied=False,
-                  fp_offset=ida_frame.soff_to_fpoff(func, offset))
+    indices = [
+        i
+        for i, row in enumerate(cleaned.lvvec)
+        if row.ll.location.is_stkoff() and offset <= row.ll.location.stkoff() - delta < end
+    ]
+    result = dict(
+        offset=offset,
+        size=size,
+        before=affected,
+        saved_overrides=len(indices),
+        applied=False,
+        fp_offset=ida_frame.soff_to_fpoff(func, offset),
+    )
     if preview:
         return result
     if indices and not clear_saved:
@@ -803,11 +1018,14 @@ def merge_stack_locals(addr: str, offset: Annotated[int, "Byte offset shown by s
         if not ida_frame.get_func_frame(frame, func):
             raise ValueError("Cannot read back the frame")
         index, member = frame.get_udm(name)
-        if index < 0 or member.offset != offset*8 or member.size != size*8:
+        if index < 0 or member.offset != offset * 8 or member.size != size * 8:
             raise ValueError("Unexpected frame layout")
         fresh = _tree(ea)
-        observed = [api_types._local_row(ea, v) for v in fresh.get_lvars() if v.is_stk_var()
-                    and offset <= v.get_stkoff() - fresh.get_stkoff_delta() < end]
+        observed = [
+            api_types._local_row(ea, v)
+            for v in fresh.get_lvars()
+            if v.is_stk_var() and offset <= v.get_stkoff() - fresh.get_stkoff_delta() < end
+        ]
         if len(observed) != 1 or observed[0]["width"] != size:
             raise ValueError(f"Hex-Rays did not confirm one {size}-byte local: {observed}")
         return dict(result, applied=True, undo_token=token, local=observed[0])
@@ -835,7 +1053,9 @@ def _split_storage(addr, local, at, preview, mode):
     var = before.get(local)
     if not var or (mode == "register" and not var.is_reg1()) or (mode != "register" and not var.is_stk_var()):
         raise IDAError("Select the correct current local_id and storage class")
-    if not ida_funcs.func_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(ida_bytes.get_flags(site)):
+    if not ida_funcs.func_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(
+        ida_bytes.get_flags(site)
+    ):
         raise IDAError("Expected an instruction in the selected function")
     if mode == "constructor":
         valid = False
@@ -863,9 +1083,11 @@ def _split_storage(addr, local, at, preview, mode):
             return dict(ok=False, reason="SDK rejected this lifetime boundary")
         fresh = _tree(ea)
         shared = [v for v in fresh.get_lvars() if v.location.compare(var.location) == 0]
-        added = [v for v in shared if v.defea == site and local_id(ea,v) not in before]
+        added = [v for v in shared if v.defea == site and local_id(ea, v) not in before]
         if len(added) != 1 or not any(local_id(ea, v) == local for v in shared):
-            return dict(ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored.")
+            return dict(
+                ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored."
+            )
         result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
         keep = not preview
         return result
@@ -877,16 +1099,21 @@ def _split_storage(addr, local, at, preview, mode):
 
 @tool
 @idasync
-def apply_call_types(addrs: list[str] | str, by_value: dict | None = None,
-                     arg_index: int = 0, callee: str = "", preview: bool = True,
-                     sites: list[str] | None = None) -> dict:
+def apply_call_types(
+    addrs: list[str] | str,
+    by_value: dict | None = None,
+    arg_index: int = 0,
+    callee: str = "",
+    preview: bool = True,
+    sites: list[str] | None = None,
+) -> dict:
     """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
     entries, more = _entries(addrs, 0, 100)
     if more or arg_index < 0 or bool(by_value) != bool(callee):
         raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
     allowed = {parse_address(s) for s in sites} if sites is not None else None
     target = parse_address(callee) if callee else None
-    mapping = {int(k,0): v for k,v in (by_value or {}).items()}
+    mapping = {int(k, 0): v for k, v in (by_value or {}).items()}
     edits, evidence = [], []
     for ea in entries:
         cf = _tree(ea)
@@ -911,14 +1138,24 @@ def apply_call_types(addrs: list[str] | str, by_value: dict | None = None,
                 origin = member[0] + "." + member[1]
             current = ti.tinfo_t()
             stored = ida_nalt.get_op_tinfo(current, item.ea, 0)
-            evidence.append(dict(site=hex(item.ea), origin=origin, type=ty, current=str(current) if stored else None,
-                                 expression=_text(expr, cf)))
+            evidence.append(
+                dict(
+                    site=hex(item.ea),
+                    origin=origin,
+                    type=ty,
+                    current=str(current) if stored else None,
+                    expression=_text(expr, cf),
+                )
+            )
             if not stored:
                 edits.append(dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview))
     if len(edits) > 100:
         raise IDAError("Narrow the selection to at most 100 call sites")
-    return dict(preview=preview, evidence=evidence,
-                results=api_types.set_type.__wrapped__(edits, atomic_calls=True) if edits else [])
+    return dict(
+        preview=preview,
+        evidence=evidence,
+        results=api_types.set_type.__wrapped__(edits, atomic_calls=True) if edits else [],
+    )
 
 
 @tool
@@ -942,8 +1179,11 @@ def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> d
         if not member.type.is_funcptr():
             raise IDAError(f"Expected a flat table. Non-function field {member.name}")
         details = ti.func_type_data_t()
-        if (not member.type.get_pointed_object().get_func_details(details, ti.GTD_NO_ARGLOCS)
-                or not len(details) or not details[0].type.is_ptr()):
+        if (
+            not member.type.get_pointed_object().get_func_details(details, ti.GTD_NO_ARGLOCS)
+            or not len(details)
+            or not details[0].type.is_ptr()
+        ):
             raise IDAError(f"Missing explicit receiver for {member.name}")
         details[0].type = pointer
         details[0].name = "self"
@@ -952,7 +1192,7 @@ def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> d
             raise IDAError(f"Could not derive {member.name}")
         member.type = ptr
         expected.append(ti.tinfo_t(ptr))
-        slots.append(dict(field=member.name, offset=member.offset//8, type=str(ptr)))
+        slots.append(dict(field=member.name, offset=member.offset // 8, type=str(ptr)))
     result = ti.tinfo_t()
     if not slots or not result.create_udt(layout, ti.BTF_STRUCT) or result.get_size() != parent.get_size():
         raise IDAError("Invalid resulting table layout")
@@ -961,44 +1201,60 @@ def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> d
     check = result if preview else get_type_by_name(name)
     for index, row in enumerate(slots):
         _, slot = check.get_udm(row["field"])
-        if not slot or slot.offset != row["offset"]*8 or not slot.type.equals_to(expected[index]):
+        if not slot or slot.offset != row["offset"] * 8 or not slot.type.equals_to(expected[index]):
             raise IDAError("Derived slot readback failed")
     return dict(name=name, applied=not preview, slots=slots)
 
 
 def _case_map(ea, si):
     import ida_xref
+
     table = ida_xref.calc_switch_cases(ea, si)
     if not table:
         raise IDAError("IDA could not decode the requested table")
-    return {int(number): int(target) for target, values in zip(table.targets, table.cases)
-            for number in values}
+    return {
+        int(number): int(target) for target, values in zip(table.targets, table.cases) for number in values
+    }
 
 
 @tool
 @idasync
-def set_switch(addr: str, jumps: str, count: int, start: str, default: str = "",
-               low: int = 0, width: int = 4, base: str = "", signed: bool = False,
-               indices: Annotated[str, "Optional byte index table with one entry per case"] = "",
-               targets: Annotated[int, "Number of jump entries when indices is supplied"] = 0,
-               register: str = "", marks: list[str] | None = None,
-               preview: bool = True, replace: bool = False) -> dict:
+def set_switch(
+    addr: str,
+    jumps: str,
+    count: int,
+    start: str,
+    default: str = "",
+    low: int = 0,
+    width: int = 4,
+    base: str = "",
+    signed: bool = False,
+    indices: Annotated[str, "Optional byte index table with one entry per case"] = "",
+    targets: Annotated[int, "Number of jump entries when indices is supplied"] = 0,
+    register: str = "",
+    marks: list[str] | None = None,
+    preview: bool = True,
+    replace: bool = False,
+) -> dict:
     """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. Requires a matching fresh ctree switch and an undo point for apply."""
     import ida_idp
     import ida_undo
     import ida_xref
     import uuid
+
     ea = parse_address(addr)
     f = ida_funcs.get_func(ea)
     insn = ida_ua.insn_t()
     if not (f and ida_ua.decode_insn(insn, ea) and ida_idp.is_indirect_jump_insn(insn)):
         raise IDAError("Expected an indirect jump in a function")
-    if not 1 <= count <= 16384 or width not in (1, 2, 4, 8) or not -(1<<31) <= low < (1<<31)-count:
+    if not 1 <= count <= 16384 or width not in (1, 2, 4, 8) or not -(1 << 31) <= low < (1 << 31) - count:
         raise IDAError("Expected 1..16384 cases, 1/2/4/8 byte entries and signed 32-bit case values")
+
     def check_target(target):
         if not ida_funcs.func_contains(f, target) or not ida_bytes.is_code(ida_bytes.get_flags(target)):
             raise IDAError(f"Expected an instruction in the selected function at {target:#x}")
         return target
+
     previous = ida_nalt.get_switch_info(ea)
     si = ida_nalt.switch_info_t()
     si.flags |= ida_nalt.SWI_USER | ida_nalt.SWI_STDTBL
@@ -1035,21 +1291,33 @@ def set_switch(addr: str, jumps: str, count: int, start: str, default: str = "",
         if targets:
             raise IDAError("targets is only used with indices")
         targets, order, si.lowcase = count, range(count), low
-    raw = ida_bytes.get_bytes(si.jumps, width*targets)
-    if not raw or len(raw) != width*targets:
+    raw = ida_bytes.get_bytes(si.jumps, width * targets)
+    if not raw or len(raw) != width * targets:
         raise IDAError("Unreadable jump table")
     endian = "big" if ida_ida.inf_is_be() else "little"
     origin = parse_address(base) if base else 0
-    decoded = [check_target(origin + int.from_bytes(raw[i:i+width], endian, signed=signed))
-               for i in range(0, len(raw), width)]
-    expected = {low+i: decoded[index] for i,index in enumerate(order)}
+    decoded = [
+        check_target(origin + int.from_bytes(raw[i : i + width], endian, signed=signed))
+        for i in range(0, len(raw), width)
+    ]
+    expected = {low + i: decoded[index] for i, index in enumerate(order)}
+
     def matches(info):
-        return info is not None and {k & 0xFFFFFFFFFFFFFFFF: v for k,v in _case_map(ea,info).items()} == {
-            k & 0xFFFFFFFFFFFFFFFF: v for k,v in expected.items()}
+        return info is not None and {k & 0xFFFFFFFFFFFFFFFF: v for k, v in _case_map(ea, info).items()} == {
+            k & 0xFFFFFFFFFFFFFFFF: v for k, v in expected.items()
+        }
+
     if not matches(si):
         raise IDAError("IDA decoded different case targets")
-    result = dict(addr=hex(ea), preview=preview, applied=False, existing=bool(previous),
-                  count=count, targets=[hex(t) for t in decoded[:64]], indexed=bool(indices))
+    result = dict(
+        addr=hex(ea),
+        preview=preview,
+        applied=False,
+        existing=bool(previous),
+        count=count,
+        targets=[hex(t) for t in decoded[:64]],
+        indexed=bool(indices),
+    )
     if preview:
         return result
     if previous and not replace:
@@ -1068,8 +1336,8 @@ def set_switch(addr: str, jumps: str, count: int, start: str, default: str = "",
         switches = [i.cinsn.cswitch for i in cf.treeitems if i.op == hx.cit_switch and i.ea == ea]
         if len(switches) != 1:
             raise IDAError("No matching ctree switch after refresh")
-        values = {int(value) & 0xffffffffffffffff for arm in switches[0].cases for value in arm.values}
-        if not values or not values.issubset({n & 0xffffffffffffffff for n in expected}):
+        values = {int(value) & 0xFFFFFFFFFFFFFFFF for arm in switches[0].cases for value in arm.values}
+        if not values or not values.issubset({n & 0xFFFFFFFFFFFFFFFF for n in expected}):
             raise IDAError("Unexpected pseudocode case labels")
         return dict(result, applied=True, undo_token=token, rendered_cases=len(values))
     except BaseException as exc:
@@ -1083,69 +1351,128 @@ def set_switch(addr: str, jumps: str, count: int, start: str, default: str = "",
 @tool
 @idasync
 @tool_timeout(120)
-def apply_constants(addrs: list[str] | str, enum_name: str, members: list[str] | None = None,
-                    bitwise: bool = False, preview: bool = True, offset: int = 0,
-                    count: int = 100, overwrite: bool = False) -> dict:
-    """Page exact enum labels across selected functions, optionally only at bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset."""
+def apply_constants(
+    addrs: list[str] | str,
+    enum_name: str = "",
+    members: list[str] | None = None,
+    bitwise: bool = False,
+    preview: bool = True,
+    offset: int = 0,
+    count: int = 100,
+    overwrite: bool = False,
+) -> dict:
+    """Page exact enum labels across selected functions, optionally only at bit operations. Omit enum_name to infer a named enum from the other operand of assignments, comparisons and bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset."""
     from .api_annotations import set_pseudocode_constant
+
     entries, more = _entries(addrs, 0, 500)
-    typ, details = ti.tinfo_t(), ti.enum_type_data_t()
-    if more or offset < 0 or not 1 <= count <= 500 or not typ.get_named_type(enum_name) or not typ.get_enum_details(details):
-        raise IDAError("Select an enum, up to 500 functions and 1..500 results")
-    labels = defaultdict(list)
-    mask = (1 << (8*typ.get_size()))-1
-    for field in details:
-        if members is None or field.name in members:
-            labels[field.value & mask].append(field.name)
-    if members and set(members) - {label for names in labels.values() for label in names}:
-        raise IDAError("Unknown member in selection")
+    if more or offset < 0 or not 1 <= count <= 500:
+        raise IDAError("Select up to 500 functions and 1..500 results")
+    if members and not enum_name:
+        raise IDAError("Select a named enum before filtering members")
+    cache = {}
+
+    def lookup(name):
+        if name not in cache:
+            typ, details = ti.tinfo_t(), ti.enum_type_data_t()
+            if (
+                not typ.get_named_type(name)
+                or not typ.get_enum_details(details)
+                or typ.get_size() not in (1, 2, 4, 8)
+            ):
+                raise IDAError("Expected a complete named enum")
+            labels = defaultdict(list)
+            mask = (1 << (8 * typ.get_size())) - 1
+            for field in details:
+                if members is None or field.name in members:
+                    labels[field.value & mask].append(field.name)
+            if members and set(members) - {label for names in labels.values() for label in names}:
+                raise IDAError("Unknown member in selection")
+            cache[name] = labels, mask
+        return cache[name]
+
+    if enum_name:
+        lookup(enum_name)
     sites = {}
     ops = {hx.cot_band, hx.cot_bor, hx.cot_xor, hx.cot_asgband, hx.cot_asgbor, hx.cot_asgxor}
+    peers = ops | {
+        hx.cot_asg,
+        hx.cot_eq,
+        hx.cot_ne,
+        hx.cot_sge,
+        hx.cot_uge,
+        hx.cot_sle,
+        hx.cot_ule,
+        hx.cot_sgt,
+        hx.cot_ugt,
+        hx.cot_slt,
+        hx.cot_ult,
+    }
     for entry in entries:
         cf = _tree(entry)
+        parents = _parents(cf)
         for item in cf.treeitems:
             if item.op != hx.cot_num or item.ea == BAD:
                 continue
             expr = item.cexpr
+            parent = parents.get(item.index)
+            while parent is not None and parent.op == hx.cot_cast:
+                parent = parents.get(parent.index)
+            if bitwise and (parent is None or parent.op not in ops):
+                continue
+            name = enum_name
+            if not name:
+                if parent is None or parent.op not in peers:
+                    continue
+                other = _bare(parent.y if _bare(parent.x).index == item.index else parent.x)
+                if not other.type.is_enum() or not other.type.get_final_type_name():
+                    continue
+                name = other.type.get_final_type_name()
+            labels, mask = lookup(name)
             names = labels.get(expr.numval() & mask, [])
             if len(names) != 1:
                 continue
-            if bitwise:
-                parent = cf.body.find_parent_of(item)
-                while parent and parent.op == hx.cot_cast:
-                    parent = cf.body.find_parent_of(parent)
-                if not parent or parent.op not in ops:
-                    continue
             op = ord(expr.n.nf.opnum)
-            sites[item.ea,op] = (names[0], hx.operand_locator_t(item.ea,op) in cf.numforms)
+            spec = name, names[0], hx.operand_locator_t(item.ea, op) in cf.numforms
+            key = item.ea, op
+            sites[key] = spec if sites.get(key, spec) == spec else None
+    sites = {k: v for k, v in sites.items() if v is not None}
     rows = []
-    for (ea, op), (member, saved) in sorted(sites.items())[offset:offset+count]:
-        row = dict(addr=hex(ea), operand=op, member=member)
+    for (ea, op), (name, member, saved) in sorted(sites.items())[offset : offset + count]:
+        row = dict(addr=hex(ea), operand=op, member=member, enum_name=name)
         rows.append(row)
         if saved and not overwrite:
             row.update(skipped="saved format")
             continue
         try:
-            change = set_pseudocode_constant.__wrapped__(hex(ea), op, enum_name, member,
-                                                        action="preview" if preview else "apply")
+            change = set_pseudocode_constant.__wrapped__(
+                hex(ea), op, name, member, action="preview" if preview else "apply"
+            )
             row.update(ok=True, changed=change["changed"])
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:
             row.update(ok=False, reason=str(exc))
-    return dict(preview=preview, results=rows, total=len(sites),
-                next_offset=offset+count if offset+count < len(sites) else None)
+    return dict(
+        preview=preview,
+        results=rows,
+        total=len(sites),
+        next_offset=offset + count if offset + count < len(sites) else None,
+    )
 
 
 @tool
 @idasync
-def register_evidence(addrs: list[str] | str, offsets: str = "inspect",
-                      sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None) -> dict:
+def register_evidence(
+    addrs: list[str] | str,
+    offsets: str = "inspect",
+    sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
+) -> dict:
     """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack offset conflicts and image-base loads. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
     from .recovery_evidence import machine, located
     from .api_operand_offset import operand_offset
-    entries, more = _entries(addrs,0,100)
-    if more or offsets not in ("inspect","preview","apply") or (offsets!="inspect" and not sites):
+
+    entries, more = _entries(addrs, 0, 100)
+    if more or offsets not in ("inspect", "preview", "apply") or (offsets != "inspect" and not sites):
         raise IDAError("Select 1..100 functions. Provide exact sites before preview or apply.")
     rows, changes = [], []
     selected = {parse_address(s) for s in sites or []}
@@ -1155,21 +1482,143 @@ def register_evidence(addrs: list[str] | str, offsets: str = "inspect",
         if not f or f.start_ea != ea:
             raise IDAError(f"Expected a function at {ea:#x}")
         typ = ti.tinfo_t()
-        row = machine(f,located(typ) if ida_nalt.get_tinfo(typ,ea) and typ.is_func() else None)
-        row["stores"] = [dict(addr=hex(a),offset=p,width=w) for a,p,w in row["stores"]]
+        row = machine(f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None)
+        row["stores"] = [dict(addr=hex(a), offset=p, width=w) for a, p, w in row["stores"]]
         rows.append(row)
         for item in row["image_offsets"]:
-            if not item["formatted"] and int(item["addr"],0) in selected:
+            if not item["formatted"] and int(item["addr"], 0) in selected:
                 changes.append(item)
-    if offsets!="inspect":
-        if len(changes)!=len(selected) or {int(x["addr"],0) for x in changes}!=selected:
+    if offsets != "inspect":
+        if len(changes) != len(selected) or {int(x["addr"], 0) for x in changes} != selected:
             raise IDAError("Missing or ambiguous address proof. Inspect the sites again.")
         for item in changes:
             try:
-                item["result"] = operand_offset.__wrapped__(item["addr"],item["operand"],action=offsets,
-                                                           target=item["target"],base=item["base"])
-            except (CancelledError,IDASyncError):
+                item["result"] = operand_offset.__wrapped__(
+                    item["addr"], item["operand"], action=offsets, target=item["target"], base=item["base"]
+                )
+            except (CancelledError, IDASyncError):
                 raise
             except Exception as exc:
                 item["reason"] = str(exc)
     return dict(rows=rows, offsets=offsets)
+
+
+@tool
+@idasync
+def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) -> dict:
+    """Check a record pointer argument against a smaller named base. Require exact type and offset matches on every directly used member. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type."""
+    from .api_decomp_scan import _function_details
+    from .api_formats import _undoable
+    from .transfer_metadata import _type_at
+
+    ea = api_recovery._entry(parse_address(addr)).start_ea
+    declared = _type_at(ea)
+    params = _function_details(declared) if declared else None
+    target = get_type_by_name(base)
+    if (
+        not params
+        or not 0 <= argument < len(params)
+        or not params[argument].type.is_ptr()
+        or not target.is_udt()
+    ):
+        raise IDAError("Select a declared pointer argument and a named base record")
+    origin = params[argument].type.get_pointed_object()
+    if (
+        not origin.is_udt()
+        or origin.is_union()
+        or target.is_union()
+        or not 0 < target.get_size() <= origin.get_size()
+    ):
+        raise IDAError("Expected a complete base record that fits in the original")
+    cf = _tree(ea)
+    parents = _parents(cf)
+    if argument >= len(cf.argidx):
+        raise IDAError("Decompiler arguments differ from the declaration")
+    idx = cf.argidx[argument]
+    uses, rejected = [], []
+    for item in cf.treeitems:
+        if item.op != hx.cot_var or item.cexpr.v.idx != idx:
+            continue
+        parent = parents.get(item.index)
+        member = _member(parent) if parent is not None else None
+        if not member or parent.op != hx.cot_memptr:
+            rejected.append(dict(ea=hex(item.ea), reason="pointer escapes or is cast"))
+            continue
+        owner, name, pos, typ = member
+        _, alternate = target.get_udm_by_offset(pos * 8)
+        row = dict(ea=_anchor(parent, parents), offset=pos, member=name, type=str(typ))
+        if (
+            alternate is None
+            or alternate.offset != pos * 8
+            or not alternate.type.equals_to(typ)
+            or alternate.size != 8 * typ.get_size()
+        ):
+            rejected.append(dict(row, reason="no compatible base member"))
+        else:
+            uses.append(dict(row, base_member=alternate.name))
+    result = dict(uses=uses, rejected=rejected, applied=False, preview=preview, before=str(declared))
+    if rejected or not uses:
+        return result
+    ptr = ti.tinfo_t()
+    ptr.create_ptr(target)
+    params[argument].type = ptr
+    wanted = ti.tinfo_t()
+    if not wanted.create_func(params):
+        raise IDAError("Could not create the proposed signature")
+    result["proposed"] = str(wanted)
+    if preview:
+        return result
+
+    def apply():
+        if _install_prototype(ea, wanted, False, True)["status"] != "applied":
+            raise IDAError("Type readback failed")
+        after = _tree(ea)
+        if not after.get_lvars()[after.argidx[argument]].type().equals_to(ptr):
+            raise IDAError("Hex-Rays retained a different argument type")
+
+    return _undoable(result, apply)
+
+
+@tool
+@idasync
+def constant_stores(addrs: str | list[str], decode: bool = False, bits: int = 0) -> dict:
+    """Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Optionally disassemble each store independently with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits."""
+    entries, more = _entries(addrs, 0, 100)
+    if more or bits not in (0, 16, 32, 64):
+        raise IDAError("Select up to 100 functions and 16, 32 or 64 bits")
+    disassembler = None
+    if decode:
+        try:
+            import capstone as cs
+        except ImportError:
+            raise IDAError("Optional decoding requires capstone in IDAPython")
+        bits = bits or (64 if ida_ida.inf_is_64bit() else 32)
+        disassembler = cs.Cs(cs.CS_ARCH_X86, {16: cs.CS_MODE_16, 32: cs.CS_MODE_32, 64: cs.CS_MODE_64}[bits])
+    rows = []
+    for ea in entries:
+        operation_progress(ea)
+        cf = _tree(ea)
+        for item in cf.treeitems:
+            if item.op != hx.cot_asg:
+                continue
+            expr = item.cexpr
+            left, right = expr.x, _bare(expr.y)
+            if left.op not in (hx.cot_ptr, hx.cot_memptr, hx.cot_idx) or right.op != hx.cot_num:
+                continue
+            width = left.type.get_size()
+            if width not in (1, 2, 4, 8):
+                continue
+            data = (right.numval() & ((1 << (8 * width)) - 1)).to_bytes(
+                width, "big" if ida_ida.inf_is_be() else "little"
+            )
+            row = dict(function=hex(ea), addr=hex(item.ea), expr=_text(expr, cf), data=data.hex())
+            if disassembler:
+                decoded = list(disassembler.disasm_lite(data, 0))
+                row.update(
+                    instructions=[f"{mn} {operands}".rstrip() for _, _, mn, operands in decoded],
+                    undecoded=len(data) - sum(n for _, n, _, _ in decoded),
+                )
+            rows.append(row)
+            if len(rows) >= 1000:
+                return dict(rows=rows, truncated=True)
+    return dict(rows=rows, truncated=False)

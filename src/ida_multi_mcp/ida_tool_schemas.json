@@ -627,7 +627,7 @@
   },
   {
     "name": "apply_constants",
-    "description": "Page exact enum labels across selected functions, optionally only at bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset.",
+    "description": "Page exact enum labels across selected functions, optionally only at bit operations. Omit enum_name to infer a named enum from the other operand of assignments, comparisons and bit operations. Skip ambiguous aliases, shared operands and saved formats unless overwrite. Verify each edit in fresh pseudocode. Resubmit the same selection with the returned offset.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -677,8 +677,7 @@
         }
       },
       "required": [
-        "addrs",
-        "enum_name"
+        "addrs"
       ]
     },
     "outputSchema": {
@@ -1124,6 +1123,40 @@
         }
       },
       "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "constant_stores",
+    "description": "Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Optionally disassemble each store independently with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "decode": {
+          "type": "boolean"
+        },
+        "bits": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
     },
     "outputSchema": {
       "type": "object"
@@ -3832,6 +3865,35 @@
     }
   },
   {
+    "name": "narrow_parameter",
+    "description": "Check a record pointer argument against a smaller named base. Require exact type and offset matches on every directly used member. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "argument": {
+          "type": "integer"
+        },
+        "base": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addr",
+        "argument",
+        "base"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "operand_offset",
     "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Preview restores the previous operand format and checks the original references.",
     "inputSchema": {
@@ -4143,7 +4205,7 @@
   },
   {
     "name": "propagate_types",
-    "description": "Infer local types from direct arguments of explicitly typed callees, or update untyped callee prototypes from user-typed caller locals. Reject conflicting evidence and unequal widths. Supply caller entries.",
+    "description": "Infer types through explicit direct calls. Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning or cast counts.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4167,6 +4229,12 @@
           "type": "boolean"
         },
         "names": {
+          "type": "boolean"
+        },
+        "rounds": {
+          "type": "integer"
+        },
+        "guard": {
           "type": "boolean"
         }
       },
@@ -6415,7 +6483,7 @@
   },
   {
     "name": "undo_annotations",
-    "description": "Undo the last guarded apply_annotations batch only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request.",
+    "description": "Undo the last guarded edit only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request.",
     "inputSchema": {
       "type": "object",
       "properties": {

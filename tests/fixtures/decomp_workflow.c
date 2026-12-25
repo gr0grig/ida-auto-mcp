@@ -53,3 +53,14 @@ __declspec(dllexport) __declspec(naked) int __cdecl no_result(void) {
 }
 API int result_user(void) { return no_result() + 2; }
 #endif
+
+
+API void write_marker(volatile unsigned *buf) { *buf = 0x90909090u; }
+typedef struct Table { int (__cdecl *callback)(int arg); } Table;
+API int indirect_use(Table *ops, int i) { return ops->callback(i) + 1; }
+API int tagged_dispatch(int code, int v) { return code + v; }
+API int pass_tag(int x) { return tagged_dispatch(1234, x) + 20; }
+
+API int upstream(Record *p) { return reader(p) + 10; }
+
+API int masked_flags(int k) { return k & 0x40; }

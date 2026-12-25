@@ -207,7 +207,7 @@ def _undo(token):
 @tool
 @idasync
 def undo_annotations(undo_token: str) -> dict:
-    """Undo the last guarded apply_annotations batch only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request."""
+    """Undo the last guarded edit only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request."""
     return dict(rolled_back=_undo(undo_token))
 
 
