@@ -21,7 +21,7 @@ import idc
 from . import compat
 
 from .rpc import tool
-from .sync import IDAError, idasync, ida_major, CancelledError, IDASyncError
+from .sync import IDAError, idasync, CancelledError, IDASyncError
 from .utils import (
     normalize_list_input,
     normalize_dict_list,
@@ -57,7 +57,7 @@ def _verify_layout(spec):
     if "size" in spec and size != spec["size"]:
         issues.append(f"Expected {spec['size']} bytes, got {size}")
     for name, expected in spec.get("offsets", {}).items():
-        index, member = tif.get_udm(name)
+        index, member = compat.tinfo_get_udm(tif, name)
         bit = member.offset if index >= 0 else None
         actual[name] = bit
         if bit != expected * 8:
@@ -978,7 +978,7 @@ def _set_field_type(edit):
     field = edit["field"]
     if not owner.get_named_type(None, name) or not owner.is_udt():
         raise ValueError(f"Unknown structure or union: {name}")
-    index, member = owner.get_udm(field)
+    index, member = compat.tinfo_get_udm(owner, field)
     if index < 0:
         raise ValueError(f"Unknown field: {field}")
     if str(member.type) != edit["expected_type"]:

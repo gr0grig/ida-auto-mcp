@@ -308,3 +308,19 @@ def test_metadata32(build):
 
 def test_metadata64(build):
     check_metadata(build, "x64")
+
+
+def test_sdk_adapter(build):
+    import re
+
+    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, _):
+        health = c.call("server_health")
+        release = c.python("print(idaapi.get_kernel_version())")
+        assert health["ida_version"] == release
+        version = re.match(r"[0-9]+[.][0-9]+", release)[0]
+        assert health["sdk_adapter"] == ("ida-" + version if version in ("9.2", "9.5") else "generic")
+        addr = exports(c)["read_tag"]
+        for signature in ("int __cdecl(int amount, int size)", "int __cdecl read_tag(int amount, int size)"):
+            c.edit("set_type", edits=dict(kind="function", addr=addr, signature=signature))
+            rendered = c.python(f"print(idc.get_type({addr}))")
+            assert "amount" in rendered and "size" in rendered, rendered

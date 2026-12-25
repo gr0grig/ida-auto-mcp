@@ -46,7 +46,7 @@ def _load_compat(saved, *, kernel_version="9.3", present=(), absent=()):
 
     saved.setdefault(f"{_PKG}.compat", sys.modules.get(f"{_PKG}.compat", _ABSENT))
     sys.modules.pop(f"{_PKG}.compat", None)
-    # compat imports only IDA modules, so it can be loaded straight from file
+    # Load compat with the pure adapter module and stubbed IDA dependencies
     # without dragging in the package __init__.
     import importlib.util
     import pathlib
@@ -245,3 +245,89 @@ def test_type_guess_reports_legacy_source_only_on_success(load):
     legacy.guess_tinfo.side_effect = [True, False]
     assert compat.guess_tinfo_source(object(), 0x1000) == ("hexrays", "medium")
     assert compat.guess_tinfo(object(), 0x1000) is False
+
+
+@pytest.mark.parametrize(
+    "release,adapter,version",
+    [
+        ("9.2", "ida-9.2", (9, 2, 0)),
+        ("9.2sp1", "ida-9.2", (9, 2, 1)),
+        ("9.5.2", "ida-9.5", (9, 5, 2)),
+        ("IDA Pro 9.5 SP1", "ida-9.5", (9, 5, 1)),
+        ("9.4", "generic", (9, 4, 0)),
+        ("10.0", "generic", (10, 0, 0)),
+        ("unavailable", "generic", (0, 0, 0)),
+    ],
+)
+def test_sdk_selection(load, release, adapter, version):
+    module = load(kernel_version=release)
+    assert module.SDK.name == adapter and module.IDA_VERSION == version
+    assert module.SDK.kernel == release
+
+
+@pytest.mark.parametrize("release", ["9.2", "9.5", "9.6"])
+def test_parse_type_accepts_unnamed_records_and_rejects_empty_results(load, release):
+    module = load(kernel_version=release)
+    sdk = sys.modules["ida_typeinf"]
+    sdk.PT_SIL, sdk.PT_TYP = 1, 4
+    obj = sdk.tinfo_t.return_value
+    obj.empty.return_value = False
+    sdk.parse_decl.return_value = ""
+    library = object()
+    assert module.parse_type("unsigned item;", library=library, type_only=True) is obj
+    sdk.parse_decl.assert_called_once_with(obj, library, "unsigned item;", 5)
+    obj.empty.return_value = True
+    assert module.parse_type("bad;") is None
+    sdk.parse_decl.return_value = None
+    obj.empty.return_value = False
+    assert module.parse_type("bad;") is None
+
+
+def test_adapters_keep_worker_dependencies_separate(load):
+    left = load(kernel_version="9.2")
+    right = load(kernel_version="9.5")
+    assert left.SDK.types is not right.SDK.types
+    assert left.SDK.name == "ida-9.2" and right.SDK.name == "ida-9.5"
+    assert left.function_signature.__self__ is left.SDK
+    assert right.function_signature.__self__ is right.SDK
+
+
+def test_indexed_union_member_fallback(load):
+    module = load(kernel_version="9.0")
+    sdk = module.SDK.types
+    field = object()
+    sdk.udt_type_data_t.return_value = [field]
+    typ = MagicMock(spec=["get_udt_details"])
+    typ.get_udt_details.return_value = True
+    assert module.tinfo_get_udm(typ, 0) == (0, sdk.udm_t.return_value)
+    sdk.udm_t.assert_called_once_with(field)
+    assert module.tinfo_get_udm(typ, 1) == (-1, None)
+
+
+@pytest.mark.parametrize("release", ["9.2", "9.5", "9.6"])
+def test_callback_is_not_a_function_declaration(load, release):
+    module = load(kernel_version=release)
+    with pytest.raises(ValueError, match="function pointer"):
+        module.function_signature("int (__cdecl *)(int amount)")
+    module.SDK.types.parse_decl.assert_not_called()
+
+
+def test_version_and_declaration_dispatch_stay_in_compatibility_layer():
+    """Catch SDK bypasses in tools without having to install each SDK."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).parents[1] / "src" / "ida_multi_mcp" / "ida_mcp"
+    offenders = []
+    for path in root.glob("*.py"):
+        if path.name == "compat.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"get_kernel_version", "parse_decl", "get_udm"}
+            ):
+                offenders.append((path.name, node.lineno, node.func.attr))
+    assert offenders == []

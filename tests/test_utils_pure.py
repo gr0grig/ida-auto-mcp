@@ -30,7 +30,7 @@ for _name in _IDA_MODULES:
 # Stub the ida_mcp sub-package and all its submodules that __init__.py imports.
 _PKG = "ida_multi_mcp.ida_mcp"
 _SUBMODULES = [
-    "rpc", "http", "framework",
+    "http", "framework", "api_settings",
     "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_analysis", "api_annotations", "api_operand_offset", "api_reviews", "api_cpp", "api_decomp_scan", "api_memory", "api_types",
     "api_modify", "api_stack", "api_debug", "api_python", "api_resources",
     "api_survey", "api_composite", "api_similarity", "compat",

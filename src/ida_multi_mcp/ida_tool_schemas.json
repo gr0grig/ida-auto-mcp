@@ -5304,7 +5304,7 @@
   },
   {
     "name": "server_health",
-    "description": "Health/ready probe for MCP server and current IDB state. Returns\n    uptime, IDB path, auto-analysis status, Hex-Rays availability, and\n    strings cache state.",
+    "description": "Health/ready probe for MCP server and current IDB state. Returns\n    IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and\n    strings cache state.",
     "inputSchema": {
       "type": "object",
       "properties": {},

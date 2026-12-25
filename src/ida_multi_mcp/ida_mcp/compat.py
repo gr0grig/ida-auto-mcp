@@ -24,71 +24,29 @@ rather than letting a tool fail deep in a call stack.
 
 from __future__ import annotations
 
-import re
 import idaapi
 import ida_funcs
 import ida_nalt
 import ida_typeinf
 
+from ..ida_sdk import select_sdk
+from ..ida_sdk import parse_kernel_version as _parse_kernel_version  # noqa: F401 (legacy import)
 
-def function_signature(signature):
-    """Preserve argument names in abstract declarations exported by Hex-Rays."""
-    # 9.5 can parse an abstract signature successfully while losing its
-    # parameter names. Prefer a named declarator only on an exact round trip.
-    text = signature.strip().removesuffix(";").rstrip()
-    if re.match(r"^[^(]+\(\s*(?:__\w+\s*)?\*\s*\)\s*\(", text):
-        raise ValueError("Expected a function declaration, got a function pointer")
-    original = "".join(text.split())
-    for match in re.finditer(r"\(", text):
-        pos = match.start()
-        decl = text[:pos] + " mcp_function" + text[pos:] + ";"
-        candidate = ida_typeinf.tinfo_t()
-        ida_typeinf.parse_decl(candidate, None, decl, ida_typeinf.PT_SIL)
-        if candidate.is_func() and "".join(str(candidate).split()) == original:
-            return candidate
-    return ida_typeinf.tinfo_t(signature, None, ida_typeinf.PT_SIL)
+
+_kernel_version = idaapi.get_kernel_version()
+SDK = select_sdk(_kernel_version, ida_typeinf)
+IDA_VERSION = SDK.version
+parse_type = SDK.parse_type
+function_signature = SDK.function_signature
 
 
 def pseudocode_text(line: str) -> str:
-    """Strip IDA tags and 9.5 inlay argument labels without editing literal text."""
+    """Strip SDK tags and inline hints without editing literal text."""
     import ida_lines
 
-    if hasattr(ida_lines, "tag_semspan") and ":" in line:
-        # An inlay label is a semantic auto-comment nested inside another
-        # auto-comment. Use the SDK to construct the variable-length header.
-        start = ida_lines.SCOLOR_ON + ida_lines.SCOLOR_AUTOCMT
-        start += ida_lines.tag_semspan(ida_lines.COLOR_AUTOCMT)
-        end = ida_lines.tag_semspan_off() + ":" + ida_lines.SCOLOR_OFF + ida_lines.SCOLOR_AUTOCMT
-        if start in line:
-            # The closing anchor precedes the hint's trailing space.
-            anchor = re.escape(ida_lines.SCOLOR_ON + ida_lines.SCOLOR_ADDR)
-            pattern = re.escape(start) + r"[\w$]+" + re.escape(end) + f"({anchor}[0-9A-Fa-f]{{16}}) "
-            line = re.sub(pattern, r"\1", line)
-    return ida_lines.tag_remove(line)
-
-# ---------------------------------------------------------------------------
-# Version detection
-# ---------------------------------------------------------------------------
+    return SDK.pseudocode_text(ida_lines, line)
 
 
-def _parse_kernel_version(v) -> tuple[int, int, int]:
-    """Parse "9.2", "9.2.0", "9.2sp1" and friends into a comparable tuple.
-
-    Defensive about the input: get_kernel_version() is an SDK call, and under
-    test it is a stub. An unparseable value yields (0, 0, 0), which is safe
-    because every wrapper below dispatches on hasattr rather than on version —
-    the constants are advisory.
-    """
-    nums = [int(x) for x in re.findall(r"\d+", str(v))]
-    return (
-        nums[0] if len(nums) > 0 else 0,
-        nums[1] if len(nums) > 1 else 0,
-        nums[2] if len(nums) > 2 else 0,
-    )
-
-
-_kernel_version = idaapi.get_kernel_version()  # e.g. "9.3"
-IDA_VERSION = _parse_kernel_version(_kernel_version)
 IDA_GE_90 = IDA_VERSION >= (9, 0, 0)
 IDA_GE_85 = IDA_VERSION >= (8, 5, 0)
 IDA_GE_84 = IDA_VERSION >= (8, 4, 0)
@@ -223,31 +181,7 @@ def get_func_prototype(func: "ida_funcs.func_t"):
 # ---------------------------------------------------------------------------
 
 
-def tinfo_get_udm(
-    tif: "ida_typeinf.tinfo_t", name: str
-) -> tuple[int, "ida_typeinf.udm_t | None"]:
-    """Look up a member on a tinfo_t by name.
-
-    ``tinfo_t.get_udm()`` arrived in 8.5 and is missing from IDA 9.0 SP0
-    (build 240925). Fall back to find_udm() + get_udm_by_tid().
-
-    Returns (index, udm); udm is None when the member does not exist.
-    """
-    if hasattr(tif, "get_udm"):
-        return tif.get_udm(name)
-
-    idx = tif.find_udm(name)
-    if idx == -1:
-        return -1, None
-
-    udm = ida_typeinf.udm_t()
-    tid = tif.get_udm_tid(idx)
-    # get_udm_by_tid returns 0 on success (C convention), so check whether the
-    # struct actually got populated rather than trusting the return value.
-    tif.get_udm_by_tid(udm, tid)
-    if udm.name:
-        return idx, udm
-    return -1, None
+tinfo_get_udm = SDK.member
 
 
 # ---------------------------------------------------------------------------

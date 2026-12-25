@@ -20,7 +20,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 for _name in ("ida_bytes", "ida_funcs", "ida_hexrays", "ida_kernwin", "ida_nalt",
-              "ida_typeinf", "ida_ida", "ida_lines", "idaapi", "idautils", "idc"):
+              "ida_ua", "ida_segment", "ida_name", "ida_idp", "ida_typeinf", "ida_ida", "ida_lines", "idaapi", "idautils", "idc"):
     sys.modules.setdefault(_name, MagicMock())
 
 _PKG = "ida_multi_mcp.ida_mcp"
@@ -36,7 +36,7 @@ if f"{_PKG}.sync" not in sys.modules:
 
 # Only the api_* modules and http need faking: utils and compat load fine once the
 # ida_* stubs above are in place, and other test modules import the real ones.
-for _sub in ("http", "framework",
+for _sub in ("http", "framework", "api_reviews", "api_annotations", "api_operand_offset", "api_settings",
              "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_analysis", "api_cpp", "api_decomp_scan", "api_memory", "api_types", "api_modify",
              "api_stack", "api_debug", "api_python", "api_resources", "api_survey",
              "api_composite", "api_similarity"):

@@ -1,0 +1,141 @@
+"""Per-worker SDK dispatch. This module never imports IDA in the central server."""
+
+from __future__ import annotations
+
+import re
+
+
+def parse_kernel_version(raw) -> tuple[int, int, int]:
+    """Accept service packs and patch releases without guessing an unknown major."""
+    match = re.match(r"^\s*(?:IDA(?:\s+Pro)?\s+)?(\d+)(?:\.(\d+))?(?:[.\s]*(?:sp)?(\d+))?", str(raw), re.I)
+    return tuple(int(part or 0) for part in match.groups()) if match else (0, 0, 0)
+
+
+class SdkAdapter:
+    """Default for untested kernels. Check the available features at call time."""
+
+    name = "generic"
+
+    def __init__(self, kernel, types):
+        self.kernel = str(kernel)
+        self.version = parse_kernel_version(kernel)
+        self.types = types
+
+    def parse_type(self, declaration, *, library=None, type_only=False):
+        """Return a populated tinfo_t or None. A successful parse may have no name."""
+        t = self.types
+        result = t.tinfo_t()
+        flags = t.PT_SIL | (t.PT_TYP if type_only else 0)
+        name = t.parse_decl(result, library, declaration, flags)
+        return None if name is None or result.empty() else result
+
+    def named_function(self, declaration):
+        """Read a function's source identifier and prototype together."""
+        t = self.types
+        candidate = t.tinfo_t()
+        name = t.parse_decl(candidate, None, declaration, t.PT_SIL | t.PT_NDC)
+        return (name, candidate) if name and candidate.is_func() else (None, None)
+
+    def function_signature(self, signature):
+        text = signature.strip().removesuffix(";").rstrip()
+        if re.match(r"^[^(]+\(\s*(?:__\w+\s*)?\*\s*\)\s*\(", text):
+            raise ValueError("Expected a function declaration, got a function pointer")
+        return self._signature(text, signature)
+
+    def _signature(self, text, original):
+        # Prefer an exact round trip for abstract signatures on unknown builds.
+        compact = "".join(text.split())
+        for match in re.finditer(r"\(", text):
+            pos = match.start()
+            candidate = self.parse_type(text[:pos] + " mcp_function" + text[pos:] + ";")
+            if candidate is not None and candidate.is_func() and "".join(str(candidate).split()) == compact:
+                return candidate
+        return self.types.tinfo_t(original, None, self.types.PT_SIL)
+
+    def pseudocode_text(self, lines, line):
+        if ":" in line and all(
+            callable(getattr(lines, name, None)) for name in ("tag_semspan", "tag_semspan_off")
+        ):
+            line = self._remove_hints(lines, line)
+        return lines.tag_remove(line)
+
+    @staticmethod
+    def _remove_hints(lines, line):
+        # The hint is a semantic auto-comment inside an auto-comment. Only
+        # remove it together with its trailing space, keeping the address tag.
+        start = lines.SCOLOR_ON + lines.SCOLOR_AUTOCMT + lines.tag_semspan(lines.COLOR_AUTOCMT)
+        if start not in line:
+            return line
+        end = lines.tag_semspan_off() + ":" + lines.SCOLOR_OFF + lines.SCOLOR_AUTOCMT
+        anchor = re.escape(lines.SCOLOR_ON + lines.SCOLOR_ADDR)
+        pattern = re.escape(start) + r"[\w$]+" + re.escape(end) + f"({anchor}[0-9A-Fa-f]{{16}}) "
+        return re.sub(pattern, r"\1", line)
+
+    def member(self, typ, selector):
+        """Read a UDT field by name or index across the 9.0 SP0 API gap."""
+        if hasattr(typ, "get_udm"):
+            return typ.get_udm(selector)
+        if isinstance(selector, int):
+            members = self.types.udt_type_data_t()
+            if typ.get_udt_details(members) and 0 <= selector < len(members):
+                return selector, self.types.udm_t(members[selector])
+            return -1, None
+        index = typ.find_udm(selector)
+        if index < 0:
+            return -1, None
+        field = self.types.udm_t()
+        typ.get_udm_by_tid(field, typ.get_udm_tid(index))
+        return (index, field) if field.name else (-1, None)
+
+    def qt_widgets(self):
+        # Import lazily. Workers without a GUI never need a Qt binding.
+        if self.version >= (9, 2, 0):
+            from PySide6 import QtWidgets
+        elif self.version == (0, 0, 0):
+            try:
+                from PySide6 import QtWidgets
+            except ImportError:
+                from PyQt5 import QtWidgets
+        else:
+            from PyQt5 import QtWidgets
+        return QtWidgets
+
+    def frame_type(self, frame):
+        if self.version != (0, 0, 0) and self.version < (9, 0, 0):
+            return None
+        typ = self.types.tinfo_t()
+        if hasattr(typ, "get_type_by_tid") and typ.get_type_by_tid(frame) and typ.is_udt():
+            return typ
+        return None
+
+
+class Ida92(SdkAdapter):
+    name = "ida-9.2"
+
+    def _signature(self, text, original):
+        # This parser rejects abstract signatures. Named functions can take
+        # the direct path, without probing synthetic nested declarators.
+        candidate = self.parse_type(text + ";")
+        if candidate is not None and candidate.is_func():
+            return candidate
+        return super()._signature(text, original)
+
+
+class Ida95(SdkAdapter):
+    name = "ida-9.5"
+
+    def _signature(self, text, original):
+        # Abstract signatures can silently lose parameter names. A named
+        # declaration with the SDK's undecorated name is already unambiguous.
+        name, candidate = self.named_function(text + ";")
+        if name and re.search(r"\b" + re.escape(name) + r"\s*\(", text):
+            return candidate
+        return super()._signature(text, original)
+
+
+_ADAPTERS = {(9, 2): Ida92, (9, 5): Ida95}
+
+
+def select_sdk(kernel, types) -> SdkAdapter:
+    """Only choose an exact major/minor match, including its service packs."""
+    return _ADAPTERS.get(parse_kernel_version(kernel)[:2], SdkAdapter)(kernel, types)

@@ -1015,19 +1015,14 @@ def refresh_decompiler_ctext(fn_addr: int):
 def get_stack_frame_variables_internal(
     fn_addr: int, raise_error: bool
 ) -> list[StackFrameVariable]:
-    from .sync import ida_major
-
-    if ida_major < 9:
-        return []
-
     func = idaapi.get_func(fn_addr)
     if not func:
         if raise_error:
             raise IDAError(f"No function found at address {fn_addr}")
         return []
 
-    tif = ida_typeinf.tinfo_t()
-    if not tif.get_type_by_tid(func.frame) or not tif.is_udt():
+    tif = compat.SDK.frame_type(func.frame)
+    if tif is None:
         return []
 
     members: list[StackFrameVariable] = []

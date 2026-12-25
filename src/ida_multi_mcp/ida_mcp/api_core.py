@@ -471,6 +471,8 @@ def _build_health_payload() -> dict:
     module = ida_nalt.get_root_filename() or ""
     return {
         "status": "ok",
+        "ida_version": compat.SDK.kernel,
+        "sdk_adapter": compat.SDK.name,
         "uptime_sec": round(time.time() - _SERVER_START_TIME, 1),
         "idb_path": path,
         "module": module,
@@ -488,7 +490,7 @@ def _build_health_payload() -> dict:
 @idasync
 def server_health() -> dict:
     """Health/ready probe for MCP server and current IDB state. Returns
-    uptime, IDB path, auto-analysis status, Hex-Rays availability, and
+    IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and
     strings cache state."""
     return _build_health_payload()
 

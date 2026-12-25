@@ -12,6 +12,7 @@ import ida_ua
 import idautils
 import idc
 
+from . import compat
 from .rpc import tool
 from .sync import IDAError, idasync
 from .utils import parse_address
@@ -61,7 +62,7 @@ def _member_path(type_name, members):
         if not match:
             raise IDAError(f"Invalid member path component {selector!r}")
         name, indexes = match.groups()
-        index, member = tif.get_udm(name)
+        index, member = compat.tinfo_get_udm(tif, name)
         if index < 0 or member is None or member.offset % 8:
             raise IDAError(f"Unknown or non-byte-aligned member {name}")
         if tif.is_union():

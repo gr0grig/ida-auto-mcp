@@ -13,7 +13,7 @@ import ida_segment
 import ida_typeinf as ti
 import idautils
 
-from . import api_recovery, api_types
+from . import api_recovery, api_types, compat
 from .rpc import tool
 from .sync import IDAError, idasync, operation_progress
 from .utils import get_type_by_name, parse_address
@@ -320,11 +320,9 @@ def pe_metadata(
         for addr, plan in actions.items():
             if "record" in plan:
                 name = plan["record"]
-                typ, check = ti.tinfo_t(), ti.tinfo_t()
-                if (
-                    not ti.parse_decl(check, None, "struct { " + body + " } m;", ti.PT_SIL | ti.PT_TYP)
-                    or check.get_size() != width
-                ):
+                typ = ti.tinfo_t()
+                check = compat.parse_type("struct { " + body + " } m;", type_only=True)
+                if check is None or check.get_size() != width:
                     raise IDAError("Invalid PE layout")
                 if not typ.get_named_type(name):
                     if check.set_named_type(None, name) != ti.TERR_OK or not typ.get_named_type(name):

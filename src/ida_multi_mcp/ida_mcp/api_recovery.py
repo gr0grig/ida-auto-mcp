@@ -342,7 +342,7 @@ def rename_field(struct: str, field: str, name: str, preview: bool = True) -> di
     owner = get_type_by_name(struct)
     if not owner.is_udt() or not name or name != ida_name.validate_name(name, ida_name.VNT_IDENT):
         raise IDAError("Expected a named structure or union and a valid member name")
-    index, member = owner.get_udm(field)
+    index, member = compat.tinfo_get_udm(owner, field)
     layout = api_types._member_layout(owner)
     if index < 0 or name in layout:
         raise IDAError("Unknown member or destination name already in use")

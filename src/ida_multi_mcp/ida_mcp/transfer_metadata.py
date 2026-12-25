@@ -15,6 +15,7 @@ import idaapi
 import idautils
 import idc
 
+from . import compat
 from .api_modify import _rename_local
 from .api_types import _apply_global_tinfo, _set_local_type
 from .utils import decompile_checked, has_subscript_in_name, local_id, parse_address
@@ -272,9 +273,8 @@ def _bindings(source, target, selection):
 def _set(ea, category, target, field, value, lib, apply):
     addr = ea if category != "globals" else parse_address(target)
     if field == "type":
-        tif = ti.tinfo_t()
-        ti.parse_decl(tif, None if apply else lib, value, ti.PT_SIL)
-        if tif.empty() or (category == "prototype") != tif.is_func():
+        tif = compat.parse_type(value, library=None if apply else lib)
+        if tif is None or (category == "prototype") != tif.is_func():
             raise ValueError("Invalid declaration for this object")
         if category == "globals" and tif.get_size() != ida_bytes.get_item_size(addr):
             raise ValueError("Target global extent differs from requested type")
@@ -328,9 +328,8 @@ def _apply_local_batch(ea, edits):
             saved.name = name
             flags |= hx.MLI_NAME
         if row["fields"].get("type") == "pending":
-            typ = ti.tinfo_t()
-            ti.parse_decl(typ, None, row["values"]["type"], ti.PT_SIL)
-            if typ.empty() or typ.is_func() or not var.accepts_type(typ):
+            typ = compat.parse_type(row["values"]["type"])
+            if typ is None or typ.is_func() or not var.accepts_type(typ):
                 return False
             saved.type = typ
             flags |= hx.MLI_TYPE

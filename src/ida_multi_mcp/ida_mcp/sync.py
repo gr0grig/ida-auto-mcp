@@ -9,6 +9,7 @@ import time
 
 import idaapi
 import ida_kernwin
+from . import compat
 from .rpc import McpToolError
 from .zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
@@ -16,7 +17,7 @@ from .zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 # IDA Synchronization & Error Handling
 # ============================================================================
 
-ida_major, ida_minor = map(int, idaapi.get_kernel_version().split("."))
+ida_major, ida_minor = compat.IDA_VERSION[0], compat.IDA_VERSION[1]
 
 
 class IDAError(McpToolError):
@@ -330,13 +331,7 @@ def tool_timeout(seconds: float):
 def is_window_active():
     """Returns whether IDA is currently active."""
     # Source: https://github.com/OALabs/hexcopy-ida/blob/8b0b2a3021d7dc9010c01821b65a80c47d491b61/hexcopy.py#L30
-    using_pyside6 = (ida_major > 9) or (ida_major == 9 and ida_minor >= 2)
-    
-    if using_pyside6:
-        from PySide6 import QtWidgets
-    else:
-        from PyQt5 import QtWidgets
-    
+    QtWidgets = compat.SDK.qt_widgets()
     app = QtWidgets.QApplication.instance()
     if app is None:
         return False

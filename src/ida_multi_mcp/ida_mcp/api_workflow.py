@@ -395,17 +395,14 @@ def build_struct(
         members.append(f"unsigned char gap_{cursor:X}[{size - cursor}];")
     declaration = "struct " + name + " { " + " ".join(members) + " };"
     # Parse a detached anonymous record, never overwrite a local definition.
-    anonymous = ti.tinfo_t()
-    if not ti.parse_decl(
-        anonymous,
-        None,
-        "struct __attribute__((packed)) { " + " ".join(members) + " } mcp_trial;",
-        ti.PT_SIL | ti.PT_TYP,
-    ):
+    anonymous = compat.parse_type(
+        "struct __attribute__((packed)) { " + " ".join(members) + " } mcp_trial;", type_only=True
+    )
+    if anonymous is None:
         raise IDAError("Could not parse packed layout")
     expected = size or cursor
     if anonymous.get_size() != expected or any(
-        anonymous.get_udm(k)[1].offset != v * 8 for k, v in offsets.items()
+        compat.tinfo_get_udm(anonymous, k)[1].offset != v * 8 for k, v in offsets.items()
     ):
         raise IDAError("Packed layout failed validation")
     if ti.tinfo_t().get_named_type(None, name):
@@ -503,9 +500,8 @@ def apply_header(
         result = dict(line=line)
         rows.append(result)
         try:
-            prototype = ti.tinfo_t()
-            name = ti.parse_decl(prototype, None, declaration, ti.PT_SIL | ti.PT_NDC)
-            if not name or not prototype.is_func():
+            name, prototype = compat.SDK.named_function(declaration)
+            if not name:
                 raise ValueError("Expected a complete function declaration")
             result["name"] = name
             explicit = (bindings or {}).get(name)
@@ -578,7 +574,7 @@ def _member(expr):
         owner = owner.get_ptrarr_object()
     if not owner.is_udt():
         return None
-    _, member = owner.get_udm(expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
+    _, member = compat.tinfo_get_udm(owner, expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
     if member is not None:
         return (
             str(owner.get_final_type_name() or owner),
@@ -1037,7 +1033,7 @@ def merge_stack_locals(
             raise ValueError("Could not define the replacement")
         if not ida_frame.get_func_frame(frame, func):
             raise ValueError("Cannot read back the frame")
-        index, member = frame.get_udm(name)
+        index, member = compat.tinfo_get_udm(frame, name)
         if index < 0 or member.offset != offset * 8 or member.size != size * 8:
             raise ValueError("Unexpected frame layout")
         fresh = _tree(ea)
@@ -1220,7 +1216,7 @@ def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> d
         raise IDAError("Failed to install table")
     check = result if preview else get_type_by_name(name)
     for index, row in enumerate(slots):
-        _, slot = check.get_udm(row["field"])
+        _, slot = compat.tinfo_get_udm(check, row["field"])
         if not slot or slot.offset != row["offset"] * 8 or not slot.type.equals_to(expected[index]):
             raise IDAError("Derived slot readback failed")
     return dict(name=name, applied=not preview, slots=slots)

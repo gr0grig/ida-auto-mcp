@@ -9,7 +9,7 @@ import ida_nalt
 import ida_typeinf as ti
 import idautils
 
-from . import cpp_win_eh as eh, cpp_x86_eh as x86
+from . import compat, cpp_win_eh as eh, cpp_x86_eh as x86
 from .api_formats import _undoable
 from .cpp_rtti import TableParser, InvalidLayout, read_bytes, read_record
 from .sync import IDAError, operation_progress
@@ -87,10 +87,8 @@ def _record(body, count):
     if ";" in body:
         body = "struct { " + body + " }"
 
-    typ = ti.tinfo_t()
-    # IDA 9.2 returns an empty type name for valid scalars and arrays.
-    ti.parse_decl(typ, None, f"{body} item;", ti.PT_SIL | ti.PT_TYP)
-    if typ.empty():
+    typ = compat.parse_type(f"{body} item;", type_only=True)
+    if typ is None:
         raise InvalidLayout("Cannot parse metadata record")
     if count > 1:
         array = ti.tinfo_t()

@@ -1909,7 +1909,7 @@ class Inspection:
             if tif.is_udt():
                 # Hex-Rays stores an ordinal for union accesses and a byte offset for structs.
                 if tif.is_union():
-                    _, member = tif.get_udm(e.m)
+                    _, member = compat.tinfo_get_udm(tif, e.m)
                 else:
                     _, member = tif.get_udm_by_offset(e.m * 8)
                 if member and PLACEHOLDER.fullmatch(member.name):
@@ -2223,7 +2223,7 @@ class Inspection:
             if not owner.is_udt():
                 return "", None
             _, member = (
-                owner.get_udm(source.m)
+                compat.tinfo_get_udm(owner, source.m)
                 if owner.is_union()
                 else owner.get_udm_by_offset(source.m * 8)
             )
