@@ -27,7 +27,15 @@ function Get-IdaLicenseDigest([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
-$lock = [System.Threading.Mutex]::new($false, 'Local\ida-auto-mcp-license-selection')
+# Lock the actual profile. Independent test profiles use different files.
+$profilePath = (Resolve-Path -LiteralPath $primary).Path.ToUpperInvariant()
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+    $key = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($profilePath)))
+} finally {
+    $hasher.Dispose()
+}
+$lock = [System.Threading.Mutex]::new($false, "Local\ida-auto-mcp-license-$key")
 $locked = $false
 try {
     try { $locked = $lock.WaitOne(0) }
