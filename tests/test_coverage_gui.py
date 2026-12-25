@@ -166,3 +166,128 @@ def test_lexer_and_drafts(build):
         draft = c.call("review_drafts", items=findings)
         assert not draft["saved"] and draft["drafts"][0]["category"] == "library", draft
         assert c.scan(addrs=addr, kinds="placeholder_name")["findings"] == findings
+
+
+def metadata_fixture(c, wide):
+    import struct
+
+    image = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+    ea = image + 0x100000
+    ptr = ea - image if wide else ea
+    target = int(exports(c)["read_tag"], 0)
+    code = target - image if wide else target
+    c.call(
+        "segments",
+        action="create",
+        start=hex(ea),
+        end=hex(ea + 4096),
+        segment_class="DATA",
+        name="extras",
+        preview=False,
+    )
+    buf = bytearray(1024)
+
+    def put(offset, fmt, *values):
+        struct.pack_into("<" + fmt, buf, offset, *values)
+
+    put(0, "7I", 0x19930522, 2, ptr + 64, 1, ptr + 96, 1, ptr + 128)
+    put(64, "iIiI", -1, 0, 0, code)
+    put(96, "iiiII", 0, 0, 1, 1, ptr + 160)
+    put(128, "Ii", code, 0)
+    put(160, "IIiIi", 0, 0, 0, code, 0)
+    put(208, "Q" if wide else "I", ea + 256)
+    put(256, "6I", int(wide), 0, 0, ptr + 304, ptr + 352, ptr + 256)
+    put(304 + (16 if wide else 8), "14s", b".?AVExample@@\0")
+    put(352, "4I", 0, 0, 1, ptr + 384)
+    put(384, "I", ptr + 416)
+    put(416, "IIiiiI", ptr + 304, 0, 0, -1, 0, 0)
+    if wide:
+        put(480, "III", code, code + 1, ptr + 496)
+        put(496, "III", 9, code, ptr)
+        put(512, "BIII", 24, ptr + 544, ptr + 560, ptr + 576)
+        put(544, "BB", 2, 8)
+        put(560, "BBBBI", 2, 0, 0, 2, ptr + 592)
+        put(576, "BBB", 2, 0, 2)
+        put(592, "BBI", 2, 0, code)
+    c.python(f"ida_bytes.patch_bytes({ea},{bytes(buf)!r})\nassert ida_name.set_name({ea + 64},'keepThisMap')")
+    roots = [
+        dict(addr=hex(ea), kind="fh3" if wide else "x86"),
+        dict(addr=hex(ea + 256), kind="locator"),
+        dict(addr=hex(ea + 208 + (8 if wide else 4)), kind="vtable"),
+    ]
+    if wide:
+        roots.extend(
+            [dict(addr=hex(ea + 480), kind="pdata"), dict(addr=hex(ea + 512), kind="fh4", start=hex(target))]
+        )
+    return ea, roots
+
+
+def check_metadata(build, architecture):
+    wide = architecture == "x64"
+    with gui(build("decomp_coverage", architecture, optimization="/Od"), create=True) as (c, _):
+        ea, roots = metadata_fixture(c, wide)
+        initial = c.call("cpp_metadata", items=roots, materialize=True)
+        layout = {r["kind"]: r["size"] for r in initial["rows"]}
+        assert "reason" not in initial, (initial.get("reason"), layout)
+        assert layout.get("FuncInfo") == (40 if wide else 36), str(initial)[:800]
+        assert layout["UnwindMap"] == 16 and layout["TryBlockMap"] == 20
+        assert layout["HandlerMap"] == (20 if wide else 16)
+        assert layout["CompleteObjectLocator"] == (24 if wide else 20) and layout["BaseDescriptor"] == 24
+        assert len(layout) == len(initial["rows"])
+        if wide:
+            assert [
+                layout[k] for k in ("FuncInfo4", "UnwindMap4", "TryBlockMap4", "HandlerMap4", "IPtoState4")
+            ] == [13, 2, 8, 6, 3]
+        invalid = c.call(
+            "cpp_metadata",
+            items=roots + [dict(addr=hex(ea + 720), kind="locator")],
+            materialize=True,
+            preview=False,
+        )
+        assert not invalid["applied"] and invalid["reason"]
+        assert (
+            c.python(
+                f"print(ida_bytes.is_unknown(ida_bytes.get_flags({ea})),bool(ida_name.get_ea_name({ea})))"
+            )
+            == "True False"
+        )
+        if wide:
+            empty = c.call(
+                "cpp_metadata",
+                items=[dict(kind="fh4", addr=hex(ea + 720), start=roots[-1]["start"])],
+                preview=False,
+            )
+            assert not empty["applied"] and empty["reason"]
+        result = c.call("cpp_metadata", items=roots, materialize=True, preview=False)
+        assert result["applied"], str(result)[-450:]
+        assert all("record" in row for row in result["rows"]), str(result)[:800]
+        assert c.python(f"print(ida_name.get_ea_name({ea + 64}))") == "keepThisMap"
+        for row in result["rows"]:
+            assert (
+                c.python(f"print(ida_name.get_ea_name({row['addr']}),ida_bytes.get_item_size({row['addr']}))")
+                == f"{row.get('label', 'keepThisMap')} {row['size']}"
+            )
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert (
+            c.python(
+                f"print(ida_bytes.is_unknown(ida_bytes.get_flags({ea})),bool(ida_name.get_ea_name({ea})))"
+            )
+            == "True False"
+        )
+        c.python(f"assert ida_name.set_name({ea + 900},'Mcp_TryBlockMap_100060')")
+        failed = c.call("cpp_metadata", items=roots, materialize=True, preview=False)
+        assert not failed["applied"] and failed["rolled_back"], str(failed)[-400:]
+        assert (
+            c.python(
+                f"print(ida_bytes.is_unknown(ida_bytes.get_flags({ea})),bool(ida_name.get_ea_name({ea})))"
+            )
+            == "True False"
+        )
+
+
+def test_metadata32(build):
+    check_metadata(build, "x86")
+
+
+def test_metadata64(build):
+    check_metadata(build, "x64")

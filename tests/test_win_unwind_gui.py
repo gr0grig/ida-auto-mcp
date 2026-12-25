@@ -114,6 +114,15 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         row = read("seh")
         assert row["model"] == "language_handler" and "handlers" not in row
         addr = body["address"]
+        markup = client.call(
+            "cpp_metadata", items=[{"kind": "pdata", "addr": addr}], materialize=True
+        )
+        assert markup["preview"] and "reason" not in markup, markup
+        maps = {r["kind"]: r for r in markup["rows"]}
+        suffix = "4" if model == "msvc_fh4" else ""
+        assert maps["FuncInfo" + suffix]["addr"] == body["func_info"]
+        assert "TryBlockMap" + suffix in maps and "IPtoState" + suffix in maps
+        assert "HandlerMap" + suffix in maps
         assert client.call("cpp_evidence", addr=addr) == body
         page = client.call("cpp_evidence", scope="unwind", start=addr, count=1, limit=1)
         assert page["unwind"][0]["address"] == addr and page["next_start"].startswith(

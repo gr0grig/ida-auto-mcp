@@ -384,7 +384,7 @@ def parser_tables(
         raise IDAError("Expected count 1..500, nonnegative offset and max_states 1..8192")
     rows = []
     truncated = False
-    if (switch_ea and not action_addr) or (action_addr and kind!="flex"):
+    if (switch_ea and not action_addr) or (action_addr and kind != "flex"):
         raise IDAError("Expected a Flex action_addr with optional switch_ea")
     if kind == "bison":
         translate = _integers(tables, "translate", 1)
@@ -446,17 +446,18 @@ def parser_tables(
                         cls = _at(meta, cls)
         if action_addr:
             from .api_coverage import flex_tokens
-            inferred=flex_tokens(action_addr,switch_ea)
-            for key,record in rules.items():
-                action=inferred.get(key)
+
+            inferred = flex_tokens(action_addr, switch_ea)
+            for key, record in rules.items():
+                action = inferred.get(key)
                 if not action:
-                    record["unresolved"]=True
+                    record["unresolved"] = True
                     continue
-                record["action"]=action
+                record["action"] = action
                 if record["token"] is None:
-                    record["token"]=action["token"]
-                elif record["token"]!=action["token"]:
-                    record["conflict"]=True
+                    record["token"] = action["token"]
+                elif record["token"] != action["token"]:
+                    record["conflict"] = True
         rows = [rules[k] for k in sorted(rules)]
     else:
         raise IDAError("Expected flex or bison")
@@ -566,3 +567,19 @@ def embedded_images(
                 row["stored_name"] = ida_name.get_ea_name(ea)
 
     return _undoable(result, apply)
+
+
+@tool
+@idasync
+def cpp_metadata(
+    items: Annotated[
+        list[dict],
+        "Up to 64 roots with kind and addr. Use x86 for 32-bit FuncInfo, pdata for an AMD64 runtime entry, fh3 or fh4 for x64 FuncInfo (fh4 also needs function start in start), locator for a Complete Object Locator or vtable for its first slot.",
+    ],
+    preview: bool = True,
+    materialize: bool = False,
+) -> dict:
+    """Preview or label validated MSVC EH maps and RTTI in one undoable edit. Enable materialize for fixed records, arrays and exact byte spans of compressed FH4 maps. Review protected ranges and skipped fields. Malformed or overlapping roots block the batch."""
+    from .cpp_metadata import plan
+
+    return plan(items, preview, materialize)

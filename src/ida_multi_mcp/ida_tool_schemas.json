@@ -1238,6 +1238,34 @@
     }
   },
   {
+    "name": "cpp_metadata",
+    "description": "Preview or label validated MSVC EH maps and RTTI in one undoable edit. Enable materialize for fixed records, arrays and exact byte spans of compressed FH4 maps. Review protected ranges and skipped fields. Malformed or overlapping roots block the batch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Up to 64 roots with kind and addr. Use x86 for 32-bit FuncInfo, pdata for an AMD64 runtime entry, fh3 or fh4 for x64 FuncInfo (fh4 also needs function start in start), locator for a Complete Object Locator or vtable for its first slot."
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "materialize": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "data_items",
     "description": "Page defined data, including unnamed items, by address range [start,end). Includes sizes, types and bounded references. Supply output_file (simple .jsonl filename) to stream all pages to IDA_AUTO_MCP_EXPORT_DIR or ~/.ida-auto-mcp/exports without overwriting.",
     "inputSchema": {

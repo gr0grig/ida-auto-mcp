@@ -283,7 +283,11 @@ def frame_maps(parser, base, states, uw, tries, tb, ips, ip):
     return handlers, actions, ip_states
 
 
-def _fh4(parser, base, ea, start):
+def _fh4(parser, base, ea, start, *, regions=None):
+    def region(kind, begin, reader):
+        if regions is not None:
+            regions.append((begin, kind, reader.pos - begin))
+
     r = _Reader(ea)
     flags = r.take(1)
     if flags & 128:
@@ -301,6 +305,7 @@ def _fh4(parser, base, ea, start):
     ip = r.take(4)
     if flags & 1:
         result["frame_offset"] = r.packed()
+    region("FuncInfo4", ea, r)
     actions, handlers, ip_states = [], [], []
     if uw:
         r = _Reader(base + uw)
@@ -327,13 +332,15 @@ def _fh4(parser, base, ea, start):
             if kind in (1, 2):
                 row["object_offset"] = r.packed()
             actions.append(row)
+        region("UnwindMap4", base + uw, r)
     if tb:
         r = _Reader(base + tb)
         for i in range(_count(r.packed())):
             low, high, last = (r.packed() for _ in range(3))
             if not low <= high <= last:
                 raise InvalidLayout("Invalid FH4 try states")
-            hr = _Reader(base + r.take(4))
+            array = base + r.take(4)
+            hr = _Reader(array)
             n = hr.packed()
             if not n or len(handlers) + n > 4096:
                 raise InvalidLayout("Invalid FH4 handler count")
@@ -365,19 +372,24 @@ def _fh4(parser, base, ea, start):
                         **_catch(parser, base, td, adj, target, obj),
                     )
                 )
+            region("HandlerMap4", array, hr)
+        region("TryBlockMap4", base + tb, r)
     if ip and flags & 2:
+        directory = base + ip
         r = _Reader(base + ip)
         ip = 0
         for _ in range(_count(r.packed())):
             entry, table = r.take(4), r.take(4)
             if base + entry == start:
                 ip = table
+        region("SeparatedIP4", directory, r)
     if ip:
         r = _Reader(base + ip)
         pc = start
         for _ in range(_count(r.packed())):
             pc += r.packed()
             ip_states.append(dict(address=hex(_mapped(pc, True)), state=r.packed() - 1))
+        region("IPtoState4", base + ip, r)
     return result, handlers, actions, ip_states
 
 
