@@ -23,6 +23,21 @@ skip:
 
 #if defined(_M_IX86)
 #define NAKED __declspec(dllexport) __declspec(naked) int __cdecl
+NAKED cc_constant(int k) {
+    __asm {
+        mov eax,0CCCCCCCCh
+        add eax,[esp+4]
+        ret
+    }
+}
+NAKED data_base(int k) {
+    __asm {
+        mov eax, 10000000h
+        mov edx,[esp+4]
+        mov eax,[eax+edx*4+100008h]
+        ret
+    }
+}
 NAKED branch_base(int k) {
     __asm {
         mov eax, 10000000h

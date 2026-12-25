@@ -13,13 +13,23 @@ import ida_ua
 def _offset_context(base, target):
     head = ida_bytes.get_item_head(target)
     exact = ida_name.get_ea_name(head)
-    prev = ida_bytes.prev_head(target, max(0, target - 0x10000))
-    if not exact and prev < target and ida_bytes.is_data(ida_bytes.get_flags(prev)):
-        head, exact = prev, ida_name.get_ea_name(prev)
+    # Keep the actual item even when it is unnamed. Nearby names are hints only.
+    nearest = None
+    cursor = head
+    for _ in range(256):
+        flags = ida_bytes.get_flags(cursor)
+        if ida_bytes.is_data(flags) and ida_bytes.has_name(flags):
+            nearest = dict(addr=hex(cursor), name=ida_name.get_ea_name(cursor), delta=target - cursor)
+            break
+        prev = ida_bytes.prev_head(cursor, max(0, target - 0x10000))
+        if prev >= cursor:
+            break
+        cursor = prev
     return dict(
         base_name=ida_name.get_ea_name(base),
         target_head=hex(head),
         target_name=exact,
+        nearest_named_data=nearest,
         target_delta=target - head,
         target_size=ida_bytes.get_item_size(head),
     )

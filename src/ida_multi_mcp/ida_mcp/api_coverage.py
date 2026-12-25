@@ -37,22 +37,29 @@ def interior_evidence(entry):
         if not x86:
             continue
         cursor = lo
-        tail = b""
+        run = None
         while cursor < hi:
             end = min(hi, cursor + 65536)
             body = ida_bytes.get_bytes(cursor, end - cursor)
-            if body:
-                data = tail + body
-                for m in re.finditer(rb"\xcc{2,}(?=[^\xcc])", data):
-                    ea = cursor - len(tail) + m.start()
-                    if ea > lo and ida_bytes.get_byte(ea - 1) != 0xCC:
-                        yield (
-                            ea,
-                            f"Run of {len(m[0])} INT3 bytes before {ea + len(m[0]):#x} inside a function chunk",
-                        )
-                tail = data[-len(data) + len(data.rstrip(b"\xcc")) :] if data.endswith(b"\xcc") else b""
+            if not body:
+                run = None
             else:
-                tail = b""
+                for m in re.finditer(rb"\xcc+|[^\xcc]+", body):
+                    if body[m.start()] == 0xCC:
+                        if run is None:
+                            run = cursor + m.start()
+                    elif run is not None:
+                        # An immediate such as mov eax, 0xCCCCCCCC is not a trap run.
+                        stop = cursor + m.start()
+                        head = ida_bytes.get_item_head(run)
+                        if head < run and ida_bytes.is_code(ida_bytes.get_flags(head)):
+                            run = ida_bytes.get_item_end(head)
+                        if run > lo and stop - run >= 2:
+                            yield (
+                                run,
+                                f"Run of {stop - run} INT3 bytes before {stop:#x} inside a function chunk",
+                            )
+                        run = None
             cursor = end
 
 

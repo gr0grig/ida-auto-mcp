@@ -41,6 +41,8 @@ def test_boundaries_and_alignment(build):
         rows = c.scan(addrs=ea, kinds="function_boundary")["findings"]
         assert any("Data reference" in r["evidence"] for r in rows), rows
         assert any("INT3" in r["evidence"] for r in rows), rows
+        false_hits = c.scan(addrs=a["cc_constant"], kinds="function_boundary")["findings"]
+        assert not any("INT3" in r["evidence"] for r in false_hits), false_hits
 
 
 def test_export_and_custom_records(build, tmp_path, monkeypatch):
@@ -83,6 +85,21 @@ def test_branches_and_arguments(build):
             (hit, miss)
         )
         assert hit["image_offsets"][0]["target_head"] == "0x10001000"
+        c.call(
+            "segments",
+            action="create",
+            start="0x10100000",
+            end="0x10101000",
+            segment_class="DATA",
+            name="dataTable",
+            preview=False,
+        )
+        c.python(
+            "for ea in range(0x10100000,0x1010000c,4): assert ida_bytes.create_dword(ea,4)\nassert ida_name.set_name(0x10100000,'tableAnchor')"
+        )
+        row = c.call("register_evidence", addrs=a["data_base"])["rows"][0]["image_offsets"][0]
+        assert row["target_head"] == "0x10100008" and row["target_delta"] == 0, row
+        assert row["nearest_named_data"] == dict(addr="0x10100000", name="tableAnchor", delta=8), row
         item = dict(addr=a["two_kills"], indices=[1])
         refused = c.call(
             "remove_unused_arguments",
