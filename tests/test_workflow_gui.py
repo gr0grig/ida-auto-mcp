@@ -250,3 +250,62 @@ def test_parser_and_vtable_guard(build):
         assert "Protected" in row["error"] and "replace_cppobj" in row["error"]
         row, = c.call("declare_type", decls="typedef int ValidInput;\nstruct BrokenInput { MissingType value; };")
         assert row["suspect_declarations"][0]["line"] == 2, row
+
+
+def test_pe_metadata(build):
+    with gui(build("decomp_workflow","x64",optimization="/Od"), create=True) as (c, path):
+        page = c.call("pe_metadata", count=1)
+        assert page["rows"][0]["coverage"] == "entry" and page["next_start"], str(page)
+        second = c.call("pe_metadata", start=page["next_start"])
+        assert second["rows"][0]["addr"] == page["next_start"]
+        # 9.5 can already have loader-assigned labels. Remove one in this fixture only.
+        first = page["rows"][0]["addr"]
+        c.python(f"assert ida_name.set_name({first}, '', ida_name.SN_NOWARN)")
+        changed = c.call("pe_metadata", preview=False, materialize=True)
+        assert changed["applied"], str(changed)[:650]
+        assert "$pdata$" in c.python(f"print(ida_name.get_ea_name({first}))")
+        assert c.call("undo_annotations", undo_token=changed["undo_token"])["rolled_back"]
+        assert c.call("pe_metadata", directory="exports")["rows"][0]["names"] >= 5
+
+
+def test_record_definition(build):
+    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+        addr = c.python("print(hex(idc.get_name_ea_simple('order')))")
+        c.declare("struct Duo { unsigned char a,b; };")
+        args = dict(addr=addr, ty="Duo", count=5)
+        row = c.call("define_records", **args)
+        assert row["size"] == 10 and not row["blockers"], row
+        result = c.call("define_records", **args, preview=False)
+        assert result["applied"], str(result)
+        assert c.python(f"print(ida_bytes.get_item_size({addr}))") == "10"
+
+
+def test_parser_tables_and_embedded_image(build):
+    import struct
+    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+        addr = int(c.python("print(idc.get_name_ea_simple('fixture_data'))"))
+        def install(data):
+            c.python(f"ida_bytes.patch_bytes({addr},{data!r})")
+        buf = bytearray(256)
+        buf[65] = 1
+        tables = {"ec":dict(addr=hex(addr),count=256)}
+        for name, vec in dict(base=[0,0,2], nxt=[0,2,0,0], chk=[1,1,2,2], accept=[0,0,5],
+                              translate=[0,2,7], r1=[0,1], r2=[0,2], **{"def":[0,0,0]}).items():
+            tables[name] = dict(addr=hex(addr+len(buf)),width=2,count=len(vec))
+            buf.extend(struct.pack("<"+"H"*len(vec), *vec))
+        install(bytes(buf))
+        res = c.call("parser_tables",tables=tables,tokens={"5":42})
+        assert res["rows"][0]["example"] == "A" and res["rows"][0]["token"] == 42
+        assert c.call("parser_tables",tables=tables,kind="bison")["rows"][-1]["length"] == 2
+        data = bytearray(256)
+        struct.pack_into("<8I",data,0,0xfeedfacf,0x1000007,3,2,2,96,0,0)
+        struct.pack_into("<II16s4Q4I",data,32,25,72,b"__TEXT",0x1000,256,0,256,7,5,0,0)
+        struct.pack_into("<6I",data,104,2,24,128,1,144,16)
+        struct.pack_into("<IBBHQ",data,128,1,15,1,0,0x10c0)
+        data[145:149] = b"_run"
+        install(bytes(data))
+        args = dict(start=hex(addr),end=hex(addr+256))
+        result = c.call("embedded_images",**args)
+        assert result["rows"][0]["addr"] == hex(addr+192) and result["rows"][0]["symbol"] == "_run"
+        assert not result["rows"][0]["eligible"]
+        assert not c.call("embedded_images",start=hex(addr),end=hex(addr+160))["images"]

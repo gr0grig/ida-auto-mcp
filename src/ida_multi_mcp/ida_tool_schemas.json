@@ -1872,6 +1872,48 @@
     }
   },
   {
+    "name": "define_records",
+    "description": "Preview a fixed data array including possible false functions. Apply only with an exact function list, no external code edges, protected metadata or outbound references. Verify the materialized item size and IDB type, including in XTRN.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "ty": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "remove_functions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exact entries of reviewed false functions inside the range"
+        }
+      },
+      "required": [
+        "addr",
+        "ty"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "delete_stack",
     "description": "Delete stack vars",
     "inputSchema": {
@@ -2101,6 +2143,40 @@
       "required": [
         "addr",
         "action"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "embedded_images",
+    "description": "Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. No code creation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "prefix": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ]
     },
     "outputSchema": {
@@ -3826,6 +3902,56 @@
     }
   },
   {
+    "name": "parser_tables",
+    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. Optional tokens maps rule numbers to lexer token IDs. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tables": {
+          "type": "object",
+          "description": "Each table has addr, count, optional width (1/2/4/8) and signed. Little endian."
+        },
+        "kind": {
+          "type": "string"
+        },
+        "start_state": {
+          "type": "integer"
+        },
+        "jam": {
+          "type": "integer"
+        },
+        "meta_threshold": {
+          "type": "integer"
+        },
+        "tokens": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_states": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tables"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "patch",
     "description": "Patch bytes at memory addresses with hex data",
     "inputSchema": {
@@ -3961,6 +4087,34 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "pe_metadata",
+    "description": "Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines eligible fixed record headers, preserving existing references. Page with next_start.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "materialize": {
+          "type": "boolean"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {

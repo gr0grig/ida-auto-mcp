@@ -1,0 +1,551 @@
+"""Bounded format readers and reviewed, reversible data definitions."""
+
+import struct
+import uuid
+from typing import Annotated
+
+import ida_bytes
+import ida_funcs
+import ida_idaapi
+import ida_name
+import ida_nalt
+import ida_segment
+import ida_typeinf as ti
+import idautils
+
+from . import api_recovery, api_types
+from .rpc import tool
+from .sync import IDAError, idasync, operation_progress
+from .utils import get_type_by_name, parse_address
+
+
+def _bytes(ea, size):
+    if not 0 < size <= 0x1000000:
+        raise IDAError("Expected a mapped range of 1 byte to 16 MiB")
+    seg = ida_segment.getseg(ea)
+    if not seg or ea + size > seg.end_ea:
+        raise IDAError(f"Range crosses a segment boundary at {ea:#x}")
+    data = ida_bytes.get_bytes(ea, size)
+    if not data or len(data) != size:
+        raise IDAError(f"Unavailable range at {ea:#x}")
+    return data
+
+
+def _undoable(result, apply):
+    import ida_undo
+
+    token = "ida-auto-mcp-" + uuid.uuid4().hex
+    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+        raise IDAError("Undo unavailable")
+    try:
+        apply()
+        api_types._invalidate_type_users()
+        return dict(result, applied=True, undo_token=token)
+    except BaseException as exc:
+        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        if isinstance(exc, (ValueError, RuntimeError, IDAError)):
+            return dict(result, applied=False, reason=str(exc), rolled_back=rolled_back)
+        raise
+
+
+@tool
+@idasync
+def define_records(
+    addr: str,
+    ty: str,
+    count: int = 1,
+    preview: bool = True,
+    remove_functions: Annotated[
+        list[str] | None, "Exact entries of reviewed false functions inside the range"
+    ] = None,
+) -> dict:
+    """Preview a fixed data array including possible false functions. Apply only with an exact function list, no external code edges, protected metadata or outbound references. Verify the materialized item size and IDB type, including in XTRN."""
+    ea = parse_address(addr)
+    typ = get_type_by_name(ty)
+    if not 1 <= count <= 65536 or not 1 <= typ.get_size() <= 1048576 // count or typ.is_func():
+        raise IDAError("Expected 1..65536 fixed records in at most 1 MiB")
+    end = ea + typ.get_size() * count
+    if count > 1:
+        array = ti.tinfo_t()
+        if not array.create_array(typ, count):
+            raise IDAError("Invalid array")
+        typ = array
+    seg = ida_segment.getseg(ea)
+    if (
+        not seg
+        or end > seg.end_ea
+        or ida_bytes.get_item_head(ea) != ea
+        or ida_bytes.get_item_end(end - 1) > end
+    ):
+        raise IDAError("Range cuts a segment or an existing item")
+    obstacles, functions = [], {}
+    for head in idautils.Heads(ea, end):
+        flags = ida_bytes.get_flags(head)
+        func = ida_funcs.get_func(head)
+        if func and func.start_ea not in functions:
+            functions[func.start_ea] = ida_name.get_ea_name(func.start_ea)
+            if any(lo < ea or hi > end for lo, hi in idautils.Chunks(func.start_ea)):
+                obstacles.append((hex(head), "outside chunk"))
+        if ida_bytes.is_code(flags):
+            if not func:
+                obstacles.append((hex(head), "unowned code"))
+            if any(not ea <= source < end for source in idautils.CodeRefsTo(head, True)):
+                obstacles.append((hex(head), "external code reference"))
+        if (
+            ida_nalt.is_userti(head)
+            or (head != ea and (ida_bytes.has_user_name(flags) or ida_bytes.has_cmt(flags)))
+            or next(idautils.DataRefsFrom(head), None) is not None
+        ):
+            obstacles.append((hex(head), "protected metadata or outbound reference"))
+    result = dict(
+        addr=hex(ea),
+        size=end - ea,
+        type=str(typ),
+        preview=preview,
+        applied=False,
+        functions={hex(k): v for k, v in functions.items()},
+        blockers=obstacles[:50],
+        blocked_count=len(obstacles),
+    )
+    if preview or obstacles:
+        return result
+    if {parse_address(s) for s in remove_functions or []} != set(functions):
+        raise IDAError("Review and explicitly select every overlapping function")
+
+    def apply():
+        for entry in functions:
+            if not ida_funcs.del_func(entry):
+                raise IDAError("Cannot remove selected function")
+        if not ida_bytes.del_items(ea, ida_bytes.DELIT_SIMPLE, end - ea):
+            raise IDAError("IDA rejected the selected item range")
+        if not ti.apply_tinfo(ea, typ, ti.TINFO_DEFINITE):
+            raise IDAError("Type rejected")
+        if not ida_bytes.is_data(ida_bytes.get_flags(ea)) or ida_bytes.get_item_size(ea) != end - ea:
+            element = typ.get_array_element() if typ.is_array() else typ
+            if (
+                not element.is_udt()
+                or element.get_tid() == ida_idaapi.BADADDR
+                or not ida_bytes.create_struct(ea, end - ea, element.get_tid())
+                or not ida_nalt.set_tinfo(ea, typ)
+            ):
+                raise IDAError("IDA stored only a type annotation")
+        fresh = ti.tinfo_t()
+        if (
+            not ida_bytes.is_data(ida_bytes.get_flags(ea))
+            or ida_bytes.get_item_size(ea) != end - ea
+            or not ida_nalt.get_tinfo(fresh, ea)
+            or not fresh.equals_to(typ)
+        ):
+            raise IDAError("Data item failed readback")
+
+    return _undoable(result, apply)
+
+
+_PE = {
+    0: (
+        "exports",
+        40,
+        "unsigned int flags,time; unsigned short major,minor; unsigned int name,base,functions,names,addresses,strings,ordinals;",
+    ),
+    1: ("imports", 20, "unsigned int lookup,time,forwarder,name,iat;"),
+    3: ("pdata", 12, "unsigned int begin_rva,end_rva,unwind_rva;"),
+    5: ("reloc", 8, "unsigned int page_rva,block_size;"),
+}
+
+
+def _directories():
+    import ida_netnode
+
+    base = ida_nalt.get_imagebase()
+    data = ida_netnode.netnode("$ PE header").valobj() or b""
+    if not data.startswith(b"PE\0\0"):
+        offset = struct.unpack_from("<I", _bytes(base, 64), 60)[0]
+        data = _bytes(base + offset, 168)
+        if not data.startswith(b"PE\0\0"):
+            raise IDAError("No PE header")
+        if data[24:26] == b"\x0b\x02":
+            data = _bytes(base + offset, 184)
+            data = data[:116] + data[132:]
+    if len(data) < 120 or data[24:26] not in (b"\x0b\x02", b"\x0b\x01"):
+        raise IDAError("Invalid PE optional header")
+    rows = {}
+    for idx, (name, width, _) in _PE.items():
+        if idx >= min((len(data) - 120) // 8, struct.unpack_from("<I", data, 116)[0]):
+            continue
+        if idx == 3 and data[4:6] != b"\x64\x86":
+            continue
+        rva, size = struct.unpack_from("<II", data, 120 + 8 * idx)
+        if rva and size >= width:
+            seg = ida_segment.getseg(base + rva)
+            rows[name] = dict(
+                addr=hex(base + rva), size=size, mapped=bool(seg and base + rva + size <= seg.end_ea)
+            )
+    return rows
+
+
+def _pe_edit(ea, name, width, body, label, materialize):
+    if ida_bytes.get_item_head(ea) != ea or ida_funcs.get_func(ea):
+        return dict(skipped="not an independent data head")
+    flags = ida_bytes.get_flags(ea)
+    change = {}
+    if label and not ida_bytes.has_user_name(flags):
+        change["label"] = label
+    if materialize and body:
+        heads = list(idautils.Heads(ea, ea + width))
+        if ida_bytes.get_item_end(ea + width - 1) <= ea + width and all(
+            not (
+                ida_bytes.is_code(ida_bytes.get_flags(h))
+                or ida_nalt.is_userti(h)
+                or (h != ea and (ida_name.get_ea_name(h) or ida_bytes.has_cmt(ida_bytes.get_flags(h))))
+                or next(idautils.DataRefsFrom(h), None) is not None
+            )
+            for h in heads
+        ):
+            change["record"] = "McpPe_" + name
+        else:
+            change["protected_range"] = True
+    return change
+
+
+@tool
+@idasync
+def pe_metadata(
+    directory: str = "pdata",
+    start: str = "",
+    count: int = 100,
+    preview: bool = True,
+    materialize: bool = False,
+) -> dict:
+    """Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines eligible fixed record headers, preserving existing references. Page with next_start."""
+    from . import cpp_win_eh as eh
+    from .cpp_rtti import InvalidLayout
+
+    directories = _directories()
+    if directory not in {v[0] for v in _PE.values()} or not 1 <= count <= 500:
+        raise IDAError("Select exports, imports, pdata or reloc and count 1..500")
+    result = dict(directories=directories, preview=preview, applied=False, rows=[], next_start=None)
+    info = directories.get(directory)
+    if not info or not info["mapped"]:
+        return dict(result, reason="Directory absent or not fully mapped")
+    lo = int(info["addr"], 0)
+    hi = lo + info["size"]
+    _, width, body = next(v for v in _PE.values() if v[0] == directory)
+    ea = parse_address(start) if start else lo
+    if (
+        not lo <= ea < hi
+        or (directory != "reloc" and (ea - lo) % width)
+        or (directory == "exports" and ea != lo)
+    ):
+        raise IDAError("Invalid directory cursor")
+    if directory == "reloc":
+        cursor = lo
+        while cursor < ea:
+            stride = struct.unpack("<II", _bytes(cursor, 8))[1]
+            if stride < 8 or stride % 2:
+                break
+            cursor += stride
+        if cursor != ea:
+            raise IDAError("Invalid relocation cursor")
+    base = ida_nalt.get_imagebase()
+    actions = {}
+    while ea + width <= hi and len(result["rows"]) < count:
+        operation_progress(ea)
+        raw = _bytes(ea, width)
+        row = dict(addr=hex(ea))
+        result["rows"].append(row)
+        stride = width
+        extra = []
+        label = f"McpPe_{directory}_{ea - lo:X}"
+        if directory == "pdata":
+            try:
+                meta, _ = eh._row(ea, base)
+                row.update(meta)
+                entry = int(meta["range_start"], 0)
+                f = ida_funcs.get_func(entry)
+                row["coverage"] = "missing" if not f else "entry" if f.start_ea == entry else "interior"
+                if f:
+                    row["owner"] = hex(f.start_ea)
+                name = ida_name.get_ea_name(entry) or f"rva_{entry - base:X}"
+                label = "$pdata$" + name
+                if "prolog_size" in meta:
+                    extra.append((int(meta["unwind_info"], 0), "$unwind$" + name))
+                if "func_info" in meta:
+                    extra.append((int(meta["func_info"], 0), "$cppxdata$" + name))
+            except InvalidLayout as exc:
+                row.update(reason=str(exc))
+                ea += stride
+                continue
+        elif directory == "exports":
+            fields = struct.unpack("<IIHH7I", raw)
+            row.update(
+                functions=fields[6],
+                names=fields[7],
+                eat=hex(base + fields[8]),
+                name_table=hex(base + fields[9]),
+                ordinals=hex(base + fields[10]),
+            )
+            stride = hi - ea
+        elif directory == "imports":
+            lookup, _, _, dll, iat = struct.unpack("<5I", raw)
+            if not any(raw):
+                row.update(terminator=True)
+                ea = hi
+                break
+            if not all(x and ida_bytes.is_mapped(base + x) for x in (dll, iat)):
+                row.update(reason="Unmapped DLL name or IAT")
+                ea += stride
+                continue
+            row.update(iat=hex(base + iat), dll_name=hex(base + dll), lookup=hex(base + (lookup or iat)))
+        else:
+            page, stride = struct.unpack("<II", raw)
+            if stride < 8 or stride % 2 or ea + stride > hi:
+                row.update(reason="Invalid relocation block size")
+                ea = hi
+                break
+            row.update(page=hex(base + page), entries=(stride - 8) // 2)
+        for target, proposed in [(ea, label), *extra]:
+            if target not in actions:
+                plan = _pe_edit(target, directory, width, body if target == ea else "", proposed, materialize)
+                actions[target] = plan
+                row.setdefault("plan", {})[hex(target)] = plan
+        ea += stride
+    if ea + width <= hi:
+        result["next_start"] = hex(ea)
+    elif ea != hi:
+        result["trailing_bytes"] = hi - ea
+    if preview or not any("label" in plan or "record" in plan for plan in actions.values()):
+        return result
+
+    def apply():
+        for addr, plan in actions.items():
+            if "record" in plan:
+                name = plan["record"]
+                typ, check = ti.tinfo_t(), ti.tinfo_t()
+                if (
+                    not ti.parse_decl(check, None, "struct { " + body + " } m;", ti.PT_SIL | ti.PT_TYP)
+                    or check.get_size() != width
+                ):
+                    raise IDAError("Invalid PE layout")
+                if not typ.get_named_type(name):
+                    if check.set_named_type(None, name) != ti.TERR_OK or not typ.get_named_type(name):
+                        raise IDAError("Cannot declare PE record")
+                if (
+                    not typ.equals_to(check)
+                    or not ti.apply_tinfo(addr, typ, ti.TINFO_DEFINITE)
+                    or ida_bytes.get_item_size(addr) != width
+                ):
+                    raise IDAError(f"PE record conflict at {addr:#x}")
+            if "label" in plan:
+                label = plan["label"]
+                if not ida_name.set_name(addr, label, ida_name.SN_NOWARN | ida_name.SN_NOCHECK):
+                    raise IDAError(f"PE label conflict at {addr:#x}")
+                plan["stored_name"] = ida_name.get_ea_name(addr)
+
+    return _undoable(result, apply)
+
+
+def _integers(spec, key, default_width=2):
+    item = spec[key]
+    width, length = item.get("width", default_width), item["count"]
+    if width not in (1, 2, 4, 8) or not 1 <= length <= 262144:
+        raise IDAError(f"Bad width or count for {key}")
+    fmt = "bhiq"[(1, 2, 4, 8).index(width)]
+    data = _bytes(parse_address(item["addr"]), width * length)
+    return struct.unpack("<" + str(length) + (fmt if item.get("signed") else fmt.upper()), data)
+
+
+def _at(values, index):
+    if not 0 <= index < len(values):
+        raise IDAError(f"Table index {index} outside 0..{len(values) - 1}")
+    return values[index]
+
+
+@tool
+@idasync
+def parser_tables(
+    tables: Annotated[
+        dict, "Each table has addr, count, optional width (1/2/4/8) and signed. Little endian."
+    ],
+    kind: str = "flex",
+    start_state: int = 1,
+    jam: int = 0,
+    meta_threshold: int = -1,
+    tokens: dict | None = None,
+    max_states: int = 2048,
+    offset: int = 0,
+    count: int = 100,
+) -> dict:
+    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. Optional tokens maps rule numbers to lexer token IDs. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
+    from collections import deque
+
+    if not 1 <= count <= 500 or offset < 0 or not 1 <= max_states <= 8192:
+        raise IDAError("Expected count 1..500, nonnegative offset and max_states 1..8192")
+    rows = []
+    truncated = False
+    if kind == "bison":
+        translate = _integers(tables, "translate", 1)
+        rows = [dict(token=i, symbol=x) for i, x in enumerate(translate)]
+        if "r1" in tables or "r2" in tables:
+            left, right = _integers(tables, "r1"), _integers(tables, "r2", 1)
+            if len(left) != len(right):
+                raise IDAError("Mismatched production tables")
+            rows += [dict(rule=i, lhs=x, length=right[i]) for i, x in enumerate(left)]
+    elif kind == "flex":
+        ec = _integers(tables, "ec", 1)
+        base, nxt, chk, fallback, accept = (
+            _integers(tables, k) for k in ("base", "nxt", "chk", "def", "accept")
+        )
+        meta = _integers(tables, "meta", 1) if "meta" in tables else ()
+        if len(ec) < 256 or len(nxt) != len(chk) or (meta and meta_threshold < 0):
+            raise IDAError("Expected 256 classes, paired nxt/chk and a meta threshold when using meta")
+        representatives = {}
+        for byte in sorted(range(1, 256), key=lambda x: not 32 <= x <= 126):
+            representatives.setdefault(ec[byte], byte)
+        seen = {start_state}
+        queue = deque([(start_state, b"")])
+        rules = {}
+        steps = 0
+        while queue:
+            state, sample = queue.popleft()
+            rule = _at(accept, state)
+            if rule and rule not in rules:
+                rules[rule] = dict(
+                    rule=rule,
+                    state=state,
+                    example=sample.decode("latin1"),
+                    hex=sample.hex(),
+                    token=(tokens or {}).get(str(rule)),
+                )
+            if len(sample) >= 128:
+                truncated = True
+                continue
+            for cls, byte in representatives.items():
+                current = state
+                visited = set()
+                while current != jam:
+                    steps += 1
+                    if steps > 3000000 or current in visited:
+                        raise IDAError("Cyclic default chain or traversal limit")
+                    visited.add(current)
+                    index = _at(base, current) + cls
+                    if _at(chk, index) == current:
+                        target = _at(nxt, index)
+                        if target != jam and target not in seen:
+                            if len(seen) == max_states:
+                                truncated = True
+                            else:
+                                seen.add(target)
+                                queue.append((target, sample + bytes([byte])))
+                        break
+                    current = _at(fallback, current)
+                    if meta and current >= meta_threshold:
+                        cls = _at(meta, cls)
+        rows = [rules[k] for k in sorted(rules)]
+    else:
+        raise IDAError("Expected flex or bison")
+    return dict(
+        rows=rows[offset : offset + count],
+        total=len(rows),
+        truncated=truncated,
+        next_offset=offset + count if offset + count < len(rows) else None,
+    )
+
+
+def _mach(data, start):
+    magic = data[start : start + 4]
+    endian = "<" if magic[0] in (0xCE, 0xCF) else ">"
+    wide = 0xCF in magic
+    head = start + (32 if wide else 28)
+    ncmds, size = struct.unpack_from(endian + "II", data, start + 16)
+    if not 1 <= ncmds <= 4096 or head + size > len(data):
+        raise ValueError("Invalid load commands")
+    cursor, segments, symbols = head, [], None
+    for _ in range(ncmds):
+        tag, length = struct.unpack_from(endian + "II", data, cursor)
+        if length < 8 or cursor + length > head + size:
+            raise ValueError("Truncated load command")
+        if tag in (1, 25) and length >= (72 if tag == 25 else 56):
+            vm, _, fileoff, filesize = struct.unpack_from(
+                endian + ("4Q" if tag == 25 else "4I"), data, cursor + 24
+            )
+            prot = struct.unpack_from(endian + "I", data, cursor + (60 if tag == 25 else 44))[0]
+            if start + fileoff + filesize > len(data):
+                raise ValueError("Segment outside supplied range")
+            if prot & 4 and filesize:
+                segments.append((vm, fileoff, filesize))
+        elif tag == 2 and length >= 24:
+            symbols = struct.unpack_from(endian + "4I", data, cursor + 8)
+        cursor += length
+    if cursor != head + size or not segments:
+        raise ValueError("No complete executable segments")
+    if not symbols:
+        return [], wide
+    sym, n, strings, size = symbols
+    stride = 16 if wide else 12
+    if n > 262144 or start + sym + n * stride > len(data) or start + strings + size > len(data):
+        raise ValueError("Invalid symbol table")
+    rows = []
+    for i in range(n):
+        pos, kind, section, _, va = struct.unpack_from(
+            endian + ("IBBHQ" if wide else "IBBHI"), data, start + sym + i * stride
+        )
+        if kind & 0xEE != 0x0E or not section or not 0 < pos < size:
+            continue
+        namepos = start + strings + pos
+        end = data.find(b"\0", namepos, min(start + strings + size, namepos + 512))
+        if end <= namepos:
+            continue
+        for vm, off, length in segments:
+            if vm <= va < vm + length:
+                rows.append((start + off + va - vm, data[namepos:end].decode("utf-8", "replace")))
+                break
+    return rows, wide
+
+
+@tool
+@idasync
+def embedded_images(
+    start: str, end: str, offset: int = 0, count: int = 100, preview: bool = True, prefix: str = "embedded"
+) -> dict:
+    """Inspect thin 32/64-bit Mach-O images in a mapped file range up to 16 MiB. Map section symbols in executable segments through file offsets. Apply labels only to existing unnamed function entries in the selected page. No code creation."""
+    import re
+
+    lo = parse_address(start)
+    data = _bytes(lo, parse_address(end) - lo)
+    if offset < 0 or not 1 <= count <= 500 or not re.fullmatch(r"[a-zA-Z_]\w{0,62}", prefix):
+        raise IDAError("Invalid prefix or page")
+    images, rows = [], []
+    for i, m in enumerate(re.finditer(rb"[\xce\xcf]\xfa\xed\xfe|\xfe\xed\xfa[\xce\xcf]", data)):
+        if i >= 128:
+            raise IDAError("Narrow the range to at most 128 candidate images")
+        try:
+            symbols, wide = _mach(data, m.start())
+        except (ValueError, struct.error):
+            continue
+        images.append(dict(addr=hex(lo + m.start()), bits=64 if wide else 32, symbols=len(symbols)))
+        for pos, name in symbols:
+            ea = lo + pos
+            f = ida_funcs.get_func(ea)
+            eligible = bool(f and f.start_ea == ea and not ida_bytes.has_user_name(ida_bytes.get_flags(ea)))
+            rows.append(
+                dict(addr=hex(ea), symbol=name, eligible=eligible, proposed=f"{prefix}_{m.start():x}_{name}")
+            )
+    result = dict(
+        images=images,
+        total=len(rows),
+        rows=rows[offset : offset + count],
+        preview=preview,
+        next_offset=offset + count if offset + count < len(rows) else None,
+    )
+    if preview or not any(row["eligible"] for row in result["rows"]):
+        return result
+
+    def apply():
+        for row in result["rows"]:
+            if row["eligible"]:
+                ea = int(row["addr"], 0)
+                if not ida_name.set_name(ea, row["proposed"], ida_name.SN_NOWARN | ida_name.SN_NOCHECK):
+                    raise IDAError("Symbol name conflict")
+                row["stored_name"] = ida_name.get_ea_name(ea)
+
+    return _undoable(result, apply)

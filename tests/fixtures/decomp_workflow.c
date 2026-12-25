@@ -24,3 +24,6 @@ API int dispatch_id(int k, int v) {
     default: return -1;
     }
 }
+
+
+__declspec(dllexport) unsigned char fixture_data[1024] = {1};
