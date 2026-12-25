@@ -48,22 +48,26 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 - `register_evidence` reports reaching loads, exact targets, nearby labels and argument liveness. `remove_unused_arguments` checks selected register arguments again before an edit.
 - `review_drafts(items=[...])` rechecks findings and returns proposed notes. It never saves reviews.
 
+The [extended recovery guide](recovery-workflows.md#extended-recovery) covers sequential metadata, alias tracking, secondary receivers, ABI corrections, register spoils, literal runs and `reconstruct_stack_store`. All stack-store repairs are documented as comments that retain the original instruction address.
+
 ### Scan coverage
 
-By default, `recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Use `whole=true` for bounded aggregation across pages, with `resume` for incomplete summaries. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 240 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
+By default, `recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Use `whole=true` for bounded aggregation across pages, with `resume` for incomplete summaries. With the default selection and no address filter this runs seven passes. Set `extended=false` for just functions, global names and unowned code. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 240 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
 
 | Selection | Coverage |
 | --- | --- |
 | `all` | Standard per-function rules. Generated names include numbered `unknown_libname_*` and names containing a `sub_<hex>` component. |
 | `audit` | Optional per-function checks for placeholder names, aggregate overlaps, interior call and data targets, internal x86 INT3 runs, shared stack ranges, overlapping reference intervals, unused arguments or call results, declared versus effective signatures and possible image-relative offsets. Select `offset_without_load` for image-base annotations without a unique proven load. |
+| `raw_code_pointer` | Page native-width, aligned pointers with `global_start`. Reports possible targets inside functions when there is no corresponding data reference. |
+| `calling_convention`, `table_argument` | Compare effective and declared calls, check Win64 stack widths and flag short strings passed as possible tables. Included in `audit`. |
 | `data_audit` | Pages defined item heads across segments. Use `alignment_content` to inspect unexpected bytes in alignment items. Select `item_size_mismatch` or `global_auto_name` separately to inspect size differences or referenced generated names including string labels. |
 | `hidden_function` | Pages 1 KiB executable windows. Looks for referenced data heads and selected x86 frame or x64 leaf patterns and short x86-family return sequences after padding. Complements `unowned_code`. Does not define instructions. |
 
-Treat extra checks as review candidates. A hit can be intentional, and a clean scan cannot establish full recovery. `review_batch(items)` accepts 1–100 current findings with a `note` on each. It rechecks each function once and writes all decisions together. New reviews ignore changes to pseudocode formatting alone. Reopened findings identify changed evidence, entity or reference hashes in `changed_components`. Existing reviews retain their original comparison method.
+Treat extra checks as review candidates. A hit can be intentional, and a clean scan cannot establish full recovery. `review_batch(items)` accepts 1–100 current findings with a `note` on each. It rechecks each function once and writes all decisions together. New reviews ignore changes to pseudocode formatting alone. Guessed prototypes produced by the first decompilation are separated from explicit declarations. Effective types, references and bytes remain part of the evidence. Reopened findings identify changed evidence, entity or reference hashes in `changed_components`. Existing reviews retain their original comparison method.
 
-On 2026-12-25, the IDA Pro 9.5 run passed 25 selected checks. These covered GUI save and exit, scoped edits, operation control, type and table readback, headless cancellation and review persistence. This run used disposable MSVC fixtures and did not repeat the historical cross-compiler matrix. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
+On 2026-12-25 the headless checks exercised all 142 tool names on both IDA releases. Three GUI tools were checked only for refusal. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
 
-The [GUI regression suite](../tests/test_recovery_tools_gui.py) uses fresh 32-bit and 64-bit MSVC fixtures and private registries on Windows. Set `IDA_GUI` and `MSVC_X86_BIN` and run `python -m pytest -q tests/test_recovery_tools_gui.py tests/test_gui_exit.py`. The [headless regression](../tests/test_recovery_wishlist.py) also checks status, cancellation and a subsequent evaluation in the same IDALib session.
+Use headless workers for all test databases. Set `IDA_HEADLESS=1`, `IDADIR`, `MSVC_X86_BIN` and a private registry. Leave `IDA_GUI` unset. See the [regression evidence](recovery-workflows.md#regression-evidence-on-2026-12-25) for platform exclusions. The [headless regression](../tests/test_recovery_wishlist.py) also checks status, cancellation and a subsequent evaluation in the same IDALib session.
 
 Implementation and tests are in [database management](../src/ida_multi_mcp/tools/database.py), [operation tracking](../src/ida_multi_mcp/ida_mcp/sync.py), [GUI controls](../src/ida_multi_mcp/ida_mcp/api_core.py), [recovery edits](../src/ida_multi_mcp/ida_mcp/api_recovery.py), [types](../src/ida_multi_mcp/ida_mcp/api_types.py), [scanner](../src/ida_multi_mcp/ida_mcp/api_decomp_scan.py), [reviews](../src/ida_multi_mcp/ida_mcp/api_reviews.py) and [disposable GUI regressions](../tests/test_recovery_tools_gui.py).
 
@@ -204,7 +208,7 @@ Across the three comparisons, 571 previously missed pairs entered the top five a
 
 The SoD 3.2 EN → Heroes3.exe retail comparison returned suggestions for 2,673 of 2,756 unresolved functions (previously 1,849). No linker-map accuracy was measured for this pair.
 
-To repeat the comparison, run `python bench/similarity/harness/run_transfer.py SRC DST --maps SOURCE.map TARGET.map` with the GUI instance IDs. Add `--review` for manual shortlist metrics and sampled live inspections. Omit the maps to collect coverage and timing only. [Matcher](../src/ida_multi_mcp/tools/build_match.py) · [Evaluation harness](../bench/similarity/harness/run_transfer.py)
+To repeat the comparison, run `python bench/similarity/harness/run_transfer.py SRC DST --maps SOURCE.map TARGET.map` with the instance IDs of headless test copies. Add `--review` for manual shortlist metrics and sampled live inspections. Omit the maps to collect coverage and timing only. [Matcher](../src/ida_multi_mcp/tools/build_match.py) · [Evaluation harness](../bench/similarity/harness/run_transfer.py)
 
 ## Call analysis
 
@@ -226,13 +230,15 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ## Python Execution
 
-### py_eval(instance_id, code, context_id="", save_as="", data=None, timeout_sec=15)
+### py_eval(instance_id, code, context_id="", save_as="", data=None, checkpoint="", batch_size=100, timeout_sec=15)
 
 Pass an object or array as `data` and access it as `mcp_data`. Imports include `json` and `re`. Built-in `print` output is captured per evaluation. Direct IDA console output is separate. The supported `set_name` wrappers automatically add `SN_NOWARN` during evaluation. Inspect their return value. Choose a timeout of 1–240 seconds.
 
 For trusted local scripts, set `IDA_AUTO_MCP_SCRIPT_DIR` to an absolute directory on the central server before launch. The server then advertises `script_file` instead of inline `code` and `data_file` instead of inline `data`. Pass filenames only. A UTF-8 `.py` and an optional UTF-8 `.json` object or array are limited to 1 MiB each. The server passes their contents through the same [Python evaluator](../src/ida_multi_mcp/ida_mcp/api_python.py). The feature is off by default. See [server](../src/ida_multi_mcp/server.py) and [tests](../tests/test_static_tool_schemas.py).
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
+
+For resumable evaluation pass a list as `data`, a persistent context and a `checkpoint` identifier. Use `mcp_item` and zero-based `mcp_index` in the code. Each successful item advances `next_index`. Repeat the same code and data with the same checkpoint until `complete` is true. Choose a `batch_size` from 1 to 1,000. Do not combine with `save_as`. A context can hold 32 checkpoints. Inspect the cursor after interruption and verify partial side effects before retrying an item. Reset discards all checkpoints.
 
 Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a Python error in `stderr` without opening a dialog.
 
@@ -381,7 +387,7 @@ Run `python -m pytest -q tests/test_recovery_wishlist.py tests/test_decomp_scan_
 
 With the headless test environment configured, run `python -m pytest -q tests/test_recovery_annotations.py` for instruction intrinsics, operand-specific enum labels, physical prototypes and saved finding reviews. The tests check preview rollback, persistence after reopening, changes to related code and types, and pagination of reviewed global findings. Run `python -m pytest -q tests/test_decomp_scan_gui.py -k "switch or comparison"` for switch and comparison-chain diagnostics. [Annotation tests](../tests/test_recovery_annotations.py)
 
-The live recovery suite was tested on **IDA Pro 9.2** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
+The live recovery suite was tested on **IDA Pro 9.2 and 9.5** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
 
 If a call-site type fails verification after decompilation, the error includes the requested signature and the effective signature or the number of matching calls. Explicit register locations and spoil lists help explain differences. A failed edit restores the previous operand types for the group. On 32-bit x86, previews and failures during application or verification also report `ida_sp_delta` for each call instruction. This signed byte count is IDA's recorded stack change at the end of the instruction before the edit. Zero means IDA recorded no change. When one call retrieves a function pointer and a second call uses it, compare both values with the arguments each callee actually removes.
 

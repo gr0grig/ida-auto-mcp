@@ -1,5 +1,15 @@
 # C++ compiler test matrix
 
+Last updated: 2026-12-25
+
+## Headless checks on IDA Pro 9.2 and 9.5
+
+The compiler suite contains 604 tests across 14 modules. All 604 passed on 9.2. The first 9.5 pass had 586 successes and 18 failures. All 18 passed on targeted reruns after the fixes. These comprised four Turbo C++ memory models, six Windows coroutine cases and eight snapshot reopenings across CodeWarrior, GCC, Open64, EGCS and Watcom fixtures. See [current results](recovery-workflows.md#regression-evidence-on-2026-12-25) for the test groups, exclusions and reruns. The [shared type checks](../tests/cpp_recovery_checks.py) compare callback width and argument width separately. In the [Turbo C++ tests](../tests/test_legacy_cpp_gui.py), small, medium, compact and large memory models exercise all four 16-bit near and far code/data pointer combinations. The [9.5 adapter](../src/ida_multi_mcp/ida_sdk.py) constructs explicit function-pointer widths for standalone segmented callback typedefs on 16-bit x86. Verify the resulting type after reopening. This does not select a compiler or change its memory model.
+
+For Windows clang-cl coroutines, the [frame reader](../src/ida_multi_mcp/ida_mcp/cpp_coroutine_pe.py) accepts the cleaned CodeView type names seen on 9.2 and decorated names with the original suffix seen on 9.5. The [PE tests](../tests/test_win_coroutine_gui.py) compare the resume and destroy helpers with a native witness, including folded helpers and a saved IDB.
+
+## Historical baseline
+
 Tests ran on December 4, 2026 with IDA Pro 9.2 and Hex-Rays 9.2.0.250908 on Windows. The headless suite opens each disposable database in an IDA Library worker and routes requests through the MCP server to that specific instance. Earlier runs also exercised the installed GUI plugin. Each synthetic target below includes a saved-IDB check in a fresh IDA process.
 
 On Windows, **1,251 tests passed**. Three Unix process-health tests passed under Ubuntu WSL, covering all **1,254 distinct tests** in the collection. The final headless run used five disjoint groups. The combined JUnit reports matched every collected test ID. The compiler and C++ artifact modules contributed 604 passing tests, including the clang-cl x86 feature-macro check. The three MSVC recovery modules contributed 68 more. The remaining 579 passed in the server and other test modules. The offline catalogue matched all **72** schemas served by a fresh IDA worker.
@@ -237,7 +247,7 @@ clang-cl 23.1.6 omits `__cpp_impl_coroutine` for the 32-bit Microsoft ABI. The i
 
 ## Reproducing the checks
 
-Use a local Windows temporary directory for the registry lock and DOSBox fixtures. Set `IDA_HEADLESS=1`, point `IDADIR` at IDA Pro and run pytest with a Python interpreter that can import the SDK's `idapro` package. Each worker opens one database. The close regression sets a comment, closes the session and reads the comment from the resulting IDB in a fresh worker. For a GUI run, clear `IDA_HEADLESS` and set `IDA_GUI` to the IDA executable with the plugin installed. Set `MSVC_X86_BIN` for the MSVC recovery suite and `CPP_WSL_DISTRO` for Linux targets. Each compiler-specific test names the remaining required variables in its skip message. They point to existing compiler roots, drivers, emulators or sysroots. `CPP_LLVM_BIN` supplies the Windows LLVM tools. Use `LM_LICENSE_FILE` for an installed CodeWarrior license where required. The Cfront i386 translator must use an i386 target size/alignment table. LLVM, IBM and other cross drivers must compile **and** link for the selected target.
+Use a local Windows temporary directory for the registry lock and DOSBox fixtures. Set `IDA_HEADLESS=1`, point `IDADIR` at IDA Pro and run pytest with a Python interpreter that can import the SDK's `idapro` package. Each worker opens one database. The close regression sets a comment, closes the session and reads the comment from the resulting IDB in a fresh worker. Leave `IDA_GUI` unset. Set a private `IDA_MULTI_MCP_REGISTRY_PATH` for each process running tests. Set `MSVC_X86_BIN` for the MSVC recovery suite and `CPP_WSL_DISTRO` for Linux targets. Each compiler-specific test names the remaining required variables in its skip message. They point to existing compiler roots, drivers, emulators or sysroots. `CPP_LLVM_BIN` supplies the Windows LLVM tools. Use `LM_LICENSE_FILE` for an installed CodeWarrior license where required. The Cfront i386 translator must use an i386 target size/alignment table. LLVM, IBM and other cross drivers must compile **and** link for the selected target.
 
 | Build environment | Extra test settings |
 | --- | --- |
