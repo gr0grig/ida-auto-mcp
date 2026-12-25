@@ -345,3 +345,26 @@ def test_gui_bindings_follow_the_worker(load, monkeypatch, release, package):
     for module in ("PyQt5", "PySide6"):
         monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(QtWidgets=module))
     assert sdk.qt_widgets() == package
+
+
+def test_ida90_enum_errors_and_indexed_rollback(load):
+    sdk = load(kernel_version="9.0").SDK
+    sdk.types.TERR_OK = 0
+    typ = MagicMock()
+    typ.calc_enum_mask.return_value = 0xFFFF
+    typ.add_edm.return_value = -3
+    with pytest.raises(ValueError, match="SDK status -3"):
+        sdk.add_enum_member(typ, "Retry", -2)
+    item, = typ.add_edm.call_args.args
+    assert (item.name, item.value) == ("Retry", 65534)
+
+    sdk.types.enum_type_data_t.return_value = [
+        types.SimpleNamespace(name="Other"), types.SimpleNamespace(name="Retry")
+    ]
+    typ.get_enum_details.return_value = True
+    typ.del_edm.return_value = 0
+    sdk.remove_enum_member(typ, "Retry")
+    typ.del_edm.assert_called_once_with(1)
+    with pytest.raises(ValueError, match="Cannot roll back"):
+        sdk.remove_enum_member(typ, "Missing")
+    typ.del_edm.assert_called_once_with(1)

@@ -50,6 +50,12 @@ class SdkAdapter:
     def enum_member(self, typ, name):
         return typ.get_edm(name)
 
+    def add_enum_member(self, typ, name, value):
+        typ.add_edm(name, value)
+
+    def remove_enum_member(self, typ, name):
+        typ.del_edm(name)
+
     def parse_type(self, declaration, *, library=None, type_only=False):
         """Return a populated tinfo_t or None. A successful parse may have no name."""
         t = self.types
@@ -257,6 +263,20 @@ class Ida90(Ida91):
                     result.swap(member)
                     return i, result
         return -1, None
+
+    def add_enum_member(self, typ, name, value):
+        # IDA 9.0 SP0 exposes only the edm_t overload and a raw status code.
+        item = self.types.edm_t()
+        item.name = name
+        item.value = value & typ.calc_enum_mask()
+        status = typ.add_edm(item)
+        if status != self.types.TERR_OK:
+            raise ValueError(f"Cannot add enumerator {name} (SDK status {status})")
+
+    def remove_enum_member(self, typ, name):
+        index, _ = self.enum_member(typ, name)
+        if index < 0 or typ.del_edm(index) != self.types.TERR_OK:
+            raise ValueError(f"Cannot roll back enumerator {name}")
 
     def install_helpers(self, funcs, nalt):
         t = self.types

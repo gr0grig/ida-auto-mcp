@@ -1643,6 +1643,10 @@ def enum_upsert(
                     enum_type = ida_typeinf.tinfo_t()
                     if not enum_type.get_type_by_tid(enum_id):
                         raise ValueError(f"Could not read enum {enum_name}")
+                    # The SDK truncates new members even when it reports success.
+                    mask = enum_type.calc_enum_mask()
+                    if not -((mask + 1) // 2) <= value <= mask:
+                        raise ValueError(f"Value conflict: {value} exceeds {mask.bit_length()} bits")
                 except Exception as exc:
                     member_results.append({"name": member_name, "error": str(exc)})
                     conflict_count += 1
@@ -1652,10 +1656,7 @@ def enum_upsert(
                 if existing_mid != idc.BADADDR:
                     existing_enum = idc.get_enum_member_enum(existing_mid)
                     existing_value = idc.get_enum_member_value(existing_mid)
-                    comparable_value = value
-                    mask = enum_type.calc_enum_mask()
-                    if -((mask + 1) // 2) <= value < 0:
-                        comparable_value = value & mask
+                    comparable_value = value & mask
                     if existing_enum == enum_id and existing_value == comparable_value:
                         member_results.append({"name": member_name, "value": value, "skipped": True})
                         skipped_count += 1
@@ -1683,11 +1684,11 @@ def enum_upsert(
 
                 try:
                     signed = enum_type.is_signed()
-                    enum_type.add_edm(member_name, value)
+                    compat.SDK.add_enum_member(enum_type, member_name, value)
                     if enum_type.is_signed() != signed:
                         sign = ida_typeinf.type_signed if signed else ida_typeinf.type_unsigned
                         if enum_type.set_enum_sign(sign) != ida_typeinf.TERR_OK:
-                            enum_type.del_edm(member_name)
+                            compat.SDK.remove_enum_member(enum_type, member_name)
                             raise ValueError(f"Could not preserve signedness of {enum_name}")
                 except (ValueError, OverflowError, TypeError) as exc:
                     member_results.append({"name": member_name, "value": value, "error": str(exc)})

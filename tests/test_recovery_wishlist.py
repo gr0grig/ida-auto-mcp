@@ -22,6 +22,10 @@ def test_enum_upsert_signed_retry(build):
                 name="RetryCode", members=[dict(name=name, value=value)]))
             return row["members"][0]
 
+        # A fresh name must not let IDA truncate a value to the low word.
+        for value in (-65538, 131070, 1 << 80):
+            assert "conflict" in upsert("RetryOverflow", value)["error"].lower()
+        assert c.python("print(idc.get_enum_member_by_name('RetryOverflow') == idc.BADADDR)") == "True"
         assert upsert("RetryDenorm", -2)["created"]
         for value in (-2, 65534):
             assert upsert("RetryDenorm", value)["skipped"]
