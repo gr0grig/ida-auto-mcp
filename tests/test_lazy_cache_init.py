@@ -385,3 +385,22 @@ def test_only_dismiss_current_known_warning(ida_mcp_modules, monkeypatch):
     assert core._modal_dialogs(row["token"])["dismissed"] == row["token"]
     ok.click.assert_called_once()
     cancel.click.assert_not_called()
+
+
+def test_discard_after_reply_only(exit_session):
+    import os
+    from pathlib import Path
+    core,server,path,reply,dbg,pro=exit_session
+    Path(path).write_bytes(b"IDA2")
+    flags=set()
+    core.ida_loader.is_database_flag.side_effect=flags.__contains__
+    core.ida_loader.set_database_flag.side_effect=lambda flag,on=True: flags.add(flag) if on else flags.discard(flag)
+    r=core._save_and_schedule_exit(path,server,reply,False,os.getpid())
+    assert r["mode"]=="discard"
+    core.ida_loader.save_database.assert_not_called()
+    callback,=core.ida_kernwin.execute_ui_requests.call_args.args[0]
+    assert callback() and not flags
+    reply.set_result(None)
+    pro.qexit.side_effect=lambda code: flags.remove(core.ida_loader.DBFL_KILL)
+    assert not callback() and not flags
+    pro.qexit.assert_called_once_with(0)

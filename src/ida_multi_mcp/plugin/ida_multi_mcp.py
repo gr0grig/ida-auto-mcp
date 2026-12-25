@@ -152,6 +152,15 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
             )
             self.mcp_server = mcp_server
 
+            def heartbeat():
+                if self.mcp_server is not mcp_server or not mcp_server._running:
+                    return -1
+                mcp_server.thread_heartbeat()
+                return 250
+
+            if ida_kernwin.is_idaq():
+                ida_kernwin.register_timer(250, heartbeat)
+
             # Get the actual port assigned by the OS
             if self.mcp_server._http_server:
                 self.server_port = self.mcp_server._http_server.server_address[1]

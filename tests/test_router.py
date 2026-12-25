@@ -238,3 +238,21 @@ class TestSendRequest:
                 {"host": "127.0.0.1", "port": 7000}, "tools/call", {})
         assert resp == {"ok": True}
         mock_conn.close.assert_called_once()
+
+
+def test_discard_missing_metadata(router_env,tmp_path):
+    reg,router,_=router_env
+    path=str(tmp_path/"discard.i64")
+    iid=reg.register(pid=44,port=7002,idb_path=path,binary_name="unknown",type="gui")
+    kw=dict(instance_id=iid,expected_path=path,expected_pid=44,save=False)
+    def route(**changes):
+        return router.route_request("tools/call",dict(name="ida_close",arguments=dict(kw,**changes)))
+    with patch.object(router,"_send_request",return_value={"sent":True}):
+        assert route()["sent"]
+        assert route(save=True)["reason"]=="registration_missing_identity"
+        assert "error" in route(expected_pid=45)
+        assert "error" in route(expected_path=path+"x")
+        with patch.object(router,"_identity_error",return_value="loaded_identity_missing"):
+            assert route()["sent"]
+        with patch.object(router,"_identity_error",return_value="identity_mismatch"):
+            assert route()["reason"]=="identity_mismatch"

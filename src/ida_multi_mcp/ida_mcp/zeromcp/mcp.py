@@ -325,6 +325,7 @@ class McpServer:
         self._http_server: HTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._running = False
+        self.main_thread_seen = None
         self._sse_connections: dict[str, _McpSseConnection] = {}
         self._sse_lock = threading.Lock()
         self._protocol_version = threading.local()
@@ -378,8 +379,12 @@ class McpServer:
         self._foreground.put((request, self._enabled_extensions.data, self._protocol_version.data, reply))
         return reply.result()
 
+    def thread_heartbeat(self):
+        self.main_thread_seen = time.monotonic()
+
     def _dispatch_foreground(self):
         while self._running:
+            self.thread_heartbeat()
             try:
                 request, extensions, version, reply = self._foreground.get(timeout=.05)
             except queue.Empty:

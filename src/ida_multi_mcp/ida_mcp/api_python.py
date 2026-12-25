@@ -184,6 +184,16 @@ def _silent_type_declarations():
 
     patched = []
 
+    def suppress(name,fn):
+        def blocked(*args,**kwargs):
+            if threading.get_ident()!=owner:
+                return fn(*args,**kwargs)
+            if name in ("warning","info","messagen"):
+                _capture_print("Suppressed IDA "+name+":", *args)
+                return None
+            raise RuntimeError("Interactive IDA request suppressed: "+name)
+        return blocked
+
     def silent(fn):
         def set_name(ea, name, flags=0):
             if threading.get_ident() == owner:
@@ -192,17 +202,103 @@ def _silent_type_declarations():
         return set_name
 
     try:
-        for module in (ida_name, idc, idaapi):
+        timer=None
+        if ida_kernwin.is_idaq():
+            from .api_core import _modal_dialogs
+            def dismiss_known():
+                for dialog in _modal_dialogs("").get("dialogs",[]):
+                    if dialog["dismissible"]:
+                        _modal_dialogs(dialog["token"])
+                return 100
+            timer=ida_kernwin.register_timer(100,dismiss_known)
+        for module in (ida_name, idc, idaapi,ida_kernwin):
+            for name in dir(module):
+                if not (name.startswith("ask_") or name in ("warning","info","messagen")):
+                    continue
+                fn=getattr(module,name)
+                if callable(fn):
+                    patched.append((module,name,fn))
+                    setattr(module,name,suppress(name,fn))
             fn = getattr(module, "set_name", None)
             if callable(fn):
-                patched.append((module, fn))
+                patched.append((module, "set_name",fn))
                 module.set_name = silent(fn)
         cls.__init__ = initialize
         yield
     finally:
         cls.__init__ = original
-        for module, fn in reversed(patched):
-            module.set_name = fn
+        for module, name,fn in reversed(patched):
+            setattr(module,name,fn)
+        if timer is not None:
+            ida_kernwin.unregister_timer(timer)
+
+
+def _checkpoint_script(code, namespace):
+    """Suspend ordinary Python iteration in memory, retaining the actual iterator."""
+    import symtable
+
+    tree = ast.parse(code)
+    symbols = symtable.symtable(code, "<py_eval>", "exec")
+    names = [s.get_name() for s in symbols.get_symbols() if s.is_assigned() or s.is_imported()]
+    if any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.With, ast.Try, ast.TryStar,
+                          ast.AsyncWith, ast.Global, ast.AnnAssign)) for n in ast.walk(tree)):
+        raise ValueError("Script checkpoints require simple loops without with/try/yield, annotations or global declarations")
+
+    class Pause(ast.NodeTransformer):
+        loops = 0
+
+        def visit_FunctionDef(self, node):
+            return node
+
+        visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
+
+        def visit_For(self, node):
+            self.loops += 1
+            self.generic_visit(node)
+            node.body.append(ast.Expr(ast.Yield(ast.Constant(None))))
+            return node
+
+        visit_While = visit_For
+
+        def visit_Continue(self, node):
+            return [ast.Expr(ast.Yield(ast.Constant(None))), node]
+
+    pause = Pause()
+    pause.visit(tree)
+    if not pause.loops:
+        raise ValueError("A script checkpoint requires a for or while loop")
+    if isinstance(tree.body[-1], ast.Expr):
+        tree.body[-1] = ast.Return(tree.body[-1].value)
+    wrapper = ast.parse("def _run_script(): pass")
+    wrapper.body[0].body = ([ast.Global(names)] if names else []) + tree.body
+    ast.fix_missing_locations(wrapper)
+    local = {}
+    exec(compile(wrapper, "<py_eval>", "exec"), namespace, local)
+    return local["_run_script"]()
+
+
+def _resume_script(job, code, namespace, batch_size, deadline):
+    if job.get("failed"):
+        raise ValueError("Interrupted script cannot resume. Inspect side effects and start a new checkpoint")
+    if job["total"] is not None:
+        return ""
+    if "iterator" not in job:
+        job["iterator"] = _checkpoint_script(code, namespace)
+    for _ in range(batch_size):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            next(job["iterator"])
+        except StopIteration as stop:
+            del job["iterator"]
+            job["total"] = job["next_index"]
+            return "" if stop.value is None else str(stop.value)
+        except BaseException:
+            job["failed"] = True
+            job.pop("iterator", None)
+            raise
+        job["next_index"] += 1
+    return ""
 
 
 def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False, raw: bool = False):
@@ -286,7 +382,7 @@ def py_eval(
     context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",
     save_as: Annotated[str, "Store the result under this context variable and return a bounded summary"] = "",
     data: Annotated[dict | list | None, "Structured JSON input available as mcp_data for this evaluation"] = None,
-    checkpoint: Annotated[str, "Named resumable list job in this context. Run code per mcp_item and mcp_index. Repeat identical code and data to continue."] = "",
+    checkpoint: Annotated[str, "Context job name. With list data run code per mcp_item and mcp_index. Without data resume ordinary for/while loops in memory. Repeat identical input to continue."] = "",
     batch_size: Annotated[int, "Checkpoint items per call (1..1000)"] = 100,
     timeout_sec: Annotated[int, "Optional per-call timeout in seconds (1..240), otherwise the server default"] = 15,
 ) -> dict:
@@ -294,13 +390,18 @@ def py_eval(
     Returns dict with result/stdout/stderr.
     Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.
     Use save_as with a context to retain the native result and return a bounded summary.
-    For a checkpoint supply context_id and a list in data. Only completed
+    For a checkpoint supply context_id. Without data the script pauses at
+    loop boundaries before timeout or after batch_size iterations. Repeat until
+    complete. Native calls cannot pause midway. An interrupted generator cannot
+    resume. Avoid holding native objects across database edits. With list data only completed
     items advance the cursor. Check py_context(inspect) after cancellation.
     An interrupted item may already have side effects. Reset clears all jobs.
     Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;
     pass a py_context(create) ID to reuse variables, functions and IDA imports.
     Each context belongs to this IDB and is cleared on database close/switch.
     Prebound IDA helpers and restricted builtins are refreshed on every call.
+    Suppresses warning/info prompts and rejects interactive ask_* calls.
+    In GUI mode only known safe native warnings are auto-dismissed.
     Invalid C declarations passed to tinfo_t raise a Python error silently.
     Errors/cancellation can leave partial Python and IDB changes; reset the
     context explicitly when needed. Contexts are in memory, not disk snapshots.
@@ -440,17 +541,20 @@ def py_eval(
         if checkpoint:
             import json, hashlib
             if (not context or not checkpoint.isidentifier() or len(checkpoint)>80 or save_as
-                    or not isinstance(data,list) or not 1<=batch_size<=1000):
-                raise ValueError("A checkpoint needs a context, identifier, list data and batch_size 1..1000, without save_as")
+                    or (data is not None and not isinstance(data,list)) or not 1<=batch_size<=1000):
+                raise ValueError("A checkpoint needs a context, identifier, optional list data and batch_size 1..1000, without save_as")
             jobs = context.setdefault("checkpoints", {})
             stamp = hashlib.sha256(json.dumps([code,data],sort_keys=True,allow_nan=False).encode()).hexdigest()
             if checkpoint not in jobs and len(jobs)>=32:
                 raise ValueError("Reset this context before creating additional checkpoints")
             if checkpoint in jobs and jobs[checkpoint]["stamp"]!=stamp:
                 raise ValueError("Checkpoint code or data changed. Use a new checkpoint name")
-            job = jobs.setdefault(checkpoint,dict(stamp=stamp,next_index=0,total=len(data)))
+            job = jobs.setdefault(checkpoint,dict(stamp=stamp,next_index=0,total=len(data) if data is not None else None))
         with _silent_type_declarations():
-            if job:
+            if job and data is None:
+                start = job["next_index"]
+                result_value = _resume_script(job,code,exec_globals,batch_size,deadline)
+            elif job:
                 start = job["next_index"]
                 result_value = ""
                 prior = {k:exec_globals[k] for k in ("mcp_index","mcp_item","mcp_data") if k in exec_globals}

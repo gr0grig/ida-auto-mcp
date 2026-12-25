@@ -159,3 +159,100 @@ def test_embedded(build):
 for ea,name in {expected!r}.items():
     f=ida_funcs.get_func(ea)
     assert f.start_ea==ea and f.end_ea==ea+6 and ida_name.get_name(ea)==name""")
+
+
+def test_resume_ctree(build):
+    with sample(build, fixture="scenarios") as c:
+        addresses = [int(c.exports[f"action_{i}"], 0) for i in range(60)]
+        ctx = c.call("py_context", action="create")["context_id"]
+        script = f"""import ida_hexrays as h
+seen=[]
+for ea in {addresses}:
+    cf=h.decompile(ea,None,h.DECOMP_NO_CACHE)
+    cf.get_pseudocode()
+    seen.append((ea,len(cf.treeitems)))
+print(len(seen))"""
+        kw = dict(context_id=ctx, code=script, checkpoint="traversal", batch_size=17, timeout_sec=15)
+        for expected in [17, 34, 51, 60]:
+            r = c.call("py_eval", **kw)
+            assert not r["stderr"] and r["next_index"] == expected, r
+        assert r["complete"] and r["stdout"].strip() == "60"
+        assert (
+            c.call("py_eval", context_id=ctx, code=f"assert [a for a,n in seen if n>0]=={addresses}")[
+                "stderr"
+            ]
+            == ""
+        )
+        assert c.call("py_eval", **kw)["processed"] == 0
+
+
+def test_silent_prompts(build):
+    with sample(build) as c:
+        out = c.python("""import ida_kernwin as k
+k.warning('Decompilation failure')
+for ask in (k.ask_yn,idaapi.ask_yn,k.ask_str):
+    try:
+        ask()
+    except RuntimeError as err:
+        print(err)""")
+        assert "Suppressed IDA warning" in out and out.count("request suppressed") == 3, out
+
+
+def test_busy_and_cancel(build):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    with sample(build) as c, ThreadPoolExecutor(1) as pool:
+        assert c.call("operation_status")["main_thread"]["state"] == "responding"
+        f = pool.submit(
+            c.server.router.route_request,
+            "tools/call",
+            dict(
+                name="py_eval",
+                arguments=dict(
+                    instance_id=c.instance, code="for i in range(2**64-1):\n    n=i", timeout_sec=10
+                ),
+            ),
+        )
+        try:
+            for _ in range(50):
+                status = c.call("operation_status")
+                if status["main_thread"]["state"] == "no_response":
+                    break
+                time.sleep(0.05)
+            (op,) = [o for o in status["operations"] if o["tool"] == "py_eval"]
+            assert status["main_thread"]["seconds_since_response"] >= 1, status
+        finally:
+            for op in c.call("operation_status")["operations"]:
+                if op["tool"] == "py_eval":
+                    assert c.call("cancel_operation", operation_id=op["operation_id"])["cancel_requested"]
+        assert f.result(timeout=5)["isError"]
+        assert c.python("print(1)") == "1"
+        assert c.call("operation_status")["main_thread"]["state"] == "responding"
+
+
+def test_discard(build):
+    import subprocess
+    import sys
+
+    with database(build("decomp_extended"), create=True) as (c, path):
+        ea = exports(c)["read_index"]
+        assert c.call("idb_save")["ok"]
+    before = path.read_bytes()
+    script = f"""
+import idapro,os
+assert not idapro.open_database({str(path)!r},run_auto_analysis=True)
+from ida_multi_mcp.ida_mcp import api_core
+import ida_bytes,ida_kernwin
+assert not ida_kernwin.is_idaq()
+api_core._discard_target({str(path)!r},os.getpid())
+assert ida_bytes.set_cmt({ea},"discard me",0)
+print("before discard",flush=True)
+api_core._exit_process(True)
+raise AssertionError("qexit returned")
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", script], timeout=30, capture_output=True)
+    assert proc.returncode == 0 and b"before discard" in proc.stdout, (proc.stdout, proc.stderr)
+    assert path.read_bytes() == before
+    with database(path) as (c, _):
+        assert c.python(f"print(ida_bytes.get_cmt({ea},0))") != "discard me"

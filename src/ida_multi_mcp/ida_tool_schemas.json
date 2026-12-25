@@ -3100,13 +3100,21 @@
   },
   {
     "name": "ida_close",
-    "description": "Save the current IDB in place and request normal GUI exit without dialogs.\n    Requires an explicit instance_id and matching expected_path. A failed save\n    leaves IDA open. close_scheduled means exit is pending. Verify the PID has\n    exited before reopening the file. Use idalib_close for managed sessions.",
+    "description": "Save the current IDB in place and request normal GUI exit without dialogs.\n    Requires an explicit instance_id and matching expected_path. To discard\n    changes in a damaged session use save=false and expected_pid. This is\n    irreversible and requires an existing packed IDB. A failed save\n    leaves IDA open. close_scheduled means exit is pending. Verify the PID has\n    exited before reopening the file. Use idalib_close for managed sessions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "expected_path": {
           "type": "string",
-          "description": "Exact absolute idb_path returned by server_health for this GUI instance"
+          "description": "Exact absolute idb_path for this GUI instance"
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Set false only to explicitly discard unsaved changes in an existing packed database"
+        },
+        "expected_pid": {
+          "type": "integer",
+          "description": "Exact process ID from list_instances, required to discard"
         }
       },
       "required": [
@@ -4146,7 +4154,7 @@
   },
   {
     "name": "operation_status",
-    "description": "List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. A long interval alone does not prove a hang.",
+    "description": "List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. No response for a second can indicate a busy native call or a modal dialog and does not prove a hang.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -4558,7 +4566,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id and a list in data. Only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id. Without data the script pauses at\n    loop boundaries before timeout or after batch_size iterations. Repeat until\n    complete. Native calls cannot pause midway. An interrupted generator cannot\n    resume. Avoid holding native objects across database edits. With list data only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Suppresses warning/info prompts and rejects interactive ask_* calls.\n    In GUI mode only known safe native warnings are auto-dismissed.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4590,7 +4598,7 @@
         },
         "checkpoint": {
           "type": "string",
-          "description": "Named resumable list job in this context. Run code per mcp_item and mcp_index. Repeat identical code and data to continue."
+          "description": "Context job name. With list data run code per mcp_item and mcp_index. Without data resume ordinary for/while loops in memory. Repeat identical input to continue."
         },
         "batch_size": {
           "type": "integer",

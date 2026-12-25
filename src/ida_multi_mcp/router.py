@@ -94,6 +94,15 @@ class InstanceRouter:
         control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation", "instance_dialogs"}
                    and instance_info.get("type", "gui") in ("gui", "idalib"))
         problem = self._identity_error(instance_id, instance_info, control=control)
+        args = params.get("arguments", {})
+        if closing and args.get("save") is False:
+            path = args.get("expected_path")
+            if (not path or not isinstance(path,str) or not os.path.isabs(path)
+                    or os.path.normcase(path)!=os.path.normcase(instance_info.get("idb_path") or "")
+                    or not args.get("expected_pid") or args["expected_pid"]!=instance_info.get("pid")):
+                return {"error": "Discard requires a matching PID and absolute registered database path."}
+            if problem in {"loaded_identity_missing", "registration_missing_identity"}:
+                problem = None
         if problem:
             hints = {
                 "registration_missing_identity": "Wait for IDA startup or re-register the database with a stored input digest.",

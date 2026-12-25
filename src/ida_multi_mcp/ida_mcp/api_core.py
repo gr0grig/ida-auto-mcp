@@ -870,10 +870,14 @@ def _save_database(path: str) -> dict:
 @tool
 @unsafe
 def ida_close(
-    expected_path: Annotated[str, "Exact absolute idb_path returned by server_health for this GUI instance"],
+    expected_path: Annotated[str, "Exact absolute idb_path for this GUI instance"],
+    save: Annotated[bool,"Set false only to explicitly discard unsaved changes in an existing packed database"] = True,
+    expected_pid: Annotated[int,"Exact process ID from list_instances, required to discard"] = 0,
 ) -> dict:
     """Save the current IDB in place and request normal GUI exit without dialogs.
-    Requires an explicit instance_id and matching expected_path. A failed save
+    Requires an explicit instance_id and matching expected_path. To discard
+    changes in a damaged session use save=false and expected_pid. This is
+    irreversible and requires an existing packed IDB. A failed save
     leaves IDA open. close_scheduled means exit is pending. Verify the PID has
     exited before reopening the file. Use idalib_close for managed sessions."""
     from concurrent.futures import Future
@@ -884,7 +888,7 @@ def ida_close(
         raise IDAError("ida_close requires the MCP HTTP request transport")
     reply = Future()
     try:
-        result = _save_and_schedule_exit(expected_path, handler.server, reply)
+        result = _save_and_schedule_exit(expected_path, handler.server, reply, save, expected_pid)
     except BaseException:
         # A cancellation can arrive after IDA accepted the UI request.
         reply.cancel()
@@ -893,11 +897,35 @@ def ida_close(
     return result
 
 
+def _discard_target(expected_path, expected_pid):
+    if (expected_pid != os.getpid() or not os.path.isfile(expected_path)
+            or not expected_path.lower().endswith((".idb", ".i64"))):
+        raise IDAError("Discard requires the exact process ID and an existing packed IDB")
+    with open(expected_path, "rb") as stream:
+        if stream.read(4) not in (b"IDA0", b"IDA1", b"IDA2"):
+            raise IDAError("Invalid packed IDB")
+        st=os.fstat(stream.fileno())
+        return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+
+
+def _exit_process(discard):
+    import ida_pro
+    if not discard:
+        return ida_pro.qexit(0)
+    original=ida_loader.is_database_flag(ida_loader.DBFL_KILL)
+    ida_loader.set_database_flag(ida_loader.DBFL_KILL)
+    try:
+        if not ida_loader.is_database_flag(ida_loader.DBFL_KILL):
+            raise IDAError("Cannot discard changes")
+        ida_pro.qexit(0)
+    finally:
+        ida_loader.set_database_flag(ida_loader.DBFL_KILL, original)
+
+
 @idasync
 @tool_timeout(240.0)
-def _save_and_schedule_exit(expected_path, server, reply):
+def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pid=0):
     import ida_dbg
-    import ida_pro
     from .rpc import MCP_SERVER
 
     def same_database():
@@ -914,7 +942,10 @@ def _save_and_schedule_exit(expected_path, server, reply):
     if ida_loader.is_database_flag(ida_loader.DBFL_TEMP):
         raise IDAError("Cannot close a temporary database. Save a separate snapshot with idb_save.")
 
-    saved = _save_database("")
+    if type(save) is not bool or expected_pid and expected_pid != os.getpid():
+        raise IDAError("Invalid save option or process ID")
+    identity = None if save else _discard_target(expected_path, expected_pid)
+    saved = _save_database("") if save else dict(ok=True,path=expected_path,mode="discard")
     if not saved["ok"]:
         raise IDAError(f"Save failed. IDA remains open. {saved['error']}")
 
@@ -928,20 +959,28 @@ def _save_and_schedule_exit(expected_path, server, reply):
         if not reply.done():
             return True
         if not reply.cancelled() and same_database() and not ida_dbg.is_debugger_on():
-            ida_pro.qexit(0)
+            if save or (not ida_loader.is_database_flag(ida_loader.DBFL_TEMP)
+                        and _discard_target(expected_path, expected_pid)==identity):
+                _exit_process(not save)
         return False
 
     if not ida_kernwin.execute_ui_requests([exit_after_reply]):
-        raise IDAError("IDB saved but IDA could not schedule exit")
+        raise IDAError("IDA could not schedule exit")
     return {**saved, "pid": os.getpid(), "close_scheduled": True}
 
 
 
 @tool
 def operation_status() -> dict:
-    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. A long interval alone does not prove a hang."""
+    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. No response for a second can indicate a busy native call or a modal dialog and does not prove a hang."""
     from .sync import operations_snapshot
-    return operations_snapshot()
+    from .rpc import MCP_SERVER
+    status=operations_snapshot()
+    last=MCP_SERVER.main_thread_seen
+    age=None if last is None else round(time.monotonic()-last,3)
+    status["main_thread"]=dict(seconds_since_response=age,
+        state="unknown" if age is None else "responding" if age<1 else "no_response")
+    return status
 
 
 @tool
