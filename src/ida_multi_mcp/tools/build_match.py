@@ -203,8 +203,8 @@ def transfer(args, call):
     pairs = args.get("pairs")
     if pairs is None:
         return _transfer_pair(plan, action, args, call)
-    if not isinstance(pairs, list) or not 1 <= len(pairs) <= 50:
-        raise ValueError("Expected 1..50 explicit pairs")
+    if not isinstance(pairs, list) or not 1 <= len(pairs) <= 500:
+        raise ValueError("Expected 1..500 explicit pairs")
     if "source_addr" in args or "target_addr" in args:
         raise ValueError("Use either pairs or one source_addr/target_addr pair")
     result = []
@@ -286,7 +286,7 @@ _METADATA = {"type": "object", "description": "Optional extended metadata. Set g
 
 SCHEMA = {
     "name": "transfer_functions",
-    "description": "Match functions across related builds at shifted addresses. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Use metadata to merge prototypes, named types, global names/types and saved local names/types. Use action=review with plan_id and source_addr for read-only partial candidates, alternatives and paired byte windows. Add target_addr to review up to 1536 normalized instructions per side and return aligned address ranges. Verify operands before applying individual edits. Use pairs for up to 50 reviewed transfers.",
+    "description": "Match functions across related builds at shifted addresses. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Use metadata to merge prototypes, named types, global names/types and saved local names/types. Use action=review with plan_id and source_addr for read-only partial candidates, alternatives and paired byte windows. Add target_addr to review up to 1536 normalized instructions per side and return aligned address ranges. Verify operands before applying individual edits. Use pairs for up to 500 reviewed transfers.",
     "outputSchema": {"type": "object", "additionalProperties": True},
     "inputSchema": {"type": "object", "properties": {
         "action": {"enum": ["match", "page", "review", "preview", "apply"], "type": "string"},
@@ -294,7 +294,7 @@ SCHEMA = {
         "metadata": _METADATA,
         "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "partial", "ambiguous", "unmatched"],
                  "description": "Optional result filter applied before pagination. Use the same filter on each page."},
-        "pairs": {"type": "array", "minItems": 1, "maxItems": 50,
+        "pairs": {"type": "array", "minItems": 1, "maxItems": 500,
                   "description": "Explicit reviewed pairs for preview or apply. Each reports its own outcome.",
                   "items": {"type": "object", "required": ["source_addr", "target_addr"],
                             "properties": {"source_addr": {"type": "string"}, "target_addr": {"type": "string"}, "metadata": _METADATA}}},

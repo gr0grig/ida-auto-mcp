@@ -36,6 +36,7 @@ from . import api_survey
 from . import api_composite
 from . import api_similarity
 from . import api_recovery
+from . import api_workflow
 
 # Re-export key components for external use
 from .sync import idasync, IDAError, IDASyncError, CancelledError

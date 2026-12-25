@@ -3228,6 +3228,62 @@
     }
   },
   {
+    "name": "name_library",
+    "description": "Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Install referenced types first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "export, preview or import. Import requires the token from preview for this page."
+        },
+        "library": {
+          "type": "string",
+          "description": "Portable library name under IDA_AUTO_MCP_LIBRARY_DIR or ~/.ida-auto-mcp/libraries"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "normalized": {
+          "type": "boolean",
+          "description": "Allow reviewed instruction-shape matches in addition to exact bytes"
+        },
+        "token": {
+          "type": "string"
+        },
+        "prototypes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "library"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "operand_offset",
     "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Preview restores the previous operand format and checks the original references.",
     "inputSchema": {
