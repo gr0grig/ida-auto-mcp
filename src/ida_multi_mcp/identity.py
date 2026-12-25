@@ -13,6 +13,8 @@ import stat
 
 # Private startup status. No HTTP listener or save handler was installed.
 EMPTY_SNAPSHOT_EXIT = 74
+# Independent 9.4/9.5 launches can all miss the root during the same second.
+EMPTY_SNAPSHOT_BACKOFF = 1.2
 
 
 def snapshot_stamp(path):

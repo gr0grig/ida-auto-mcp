@@ -86,20 +86,23 @@ def test_download_base_url_is_set_before_serving(
 
 
 @pytest.mark.parametrize("suffix", [".i64", ".IDB"])
-def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suffix):
-    from ida_multi_mcp.idalib_worker import _open_verified
+def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suffix, monkeypatch):
+    from ida_multi_mcp import idalib_worker
+    waits = []
+    monkeypatch.setattr(idalib_worker, "time", types.SimpleNamespace(sleep=waits.append))
 
     path = tmp_path / ("copy" + suffix)
     path.write_bytes(b"fixture")
     loader, nalt = sys.modules["idapro"], sys.modules["ida_nalt"]
     nalt.get_root_filename.side_effect = [None, "original.dll"]
     nalt.retrieve_input_file_sha256.side_effect = [None, bytes(range(32))]
-    _open_verified(loader, path)
+    idalib_worker._open_verified(loader, path)
+    assert waits == [idalib_worker.EMPTY_SNAPSHOT_BACKOFF]
     opened = call.open_database(str(path), run_auto_analysis=True)
     assert loader.mock_calls == [opened, call.close_database(save=False), opened]
 
 
-@pytest.mark.parametrize("case", ["changed", "partial", "binary", "exhausted", "exception"])
+@pytest.mark.parametrize("case", ["changed", "during_wait", "partial", "binary", "exhausted", "exception"])
 def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, monkeypatch, case):
     from ida_multi_mcp import idalib_worker
 
@@ -108,6 +111,12 @@ def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, m
     loader, nalt = sys.modules["idapro"], sys.modules["ida_nalt"]
     nalt.get_root_filename.return_value = "sample.bin" if case == "partial" else None
     nalt.retrieve_input_file_sha256.return_value = None
+
+    def sleep(_):
+        if case == "during_wait":
+            path.write_bytes(b"replacement")
+
+    monkeypatch.setattr(idalib_worker, "time", types.SimpleNamespace(sleep=sleep))
     if case == "changed":
         loader.close_database.side_effect = lambda **kw: path.write_bytes(b"replacement")
     if case == "exception":
