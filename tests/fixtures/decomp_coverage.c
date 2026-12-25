@@ -5,6 +5,9 @@ API int read_tag(u8 *p) { return *(int *)(p+8) + p[1]; }
 API int read_short(u8 *p) { return *(short *)(p+8); }
 API void write_tag(u8 *p, int value) { *(int *)(p+8)=value; }
 __declspec(dllexport) u8 scratch[8192]={1};
+__declspec(dllexport) u8 *record_ptr = scratch;
+API void increment_global(void) { ++record_ptr[5]; }
+API void increment_arg(u8 *p) { ++p[5]; }
 #if defined(_M_IX86)
 __declspec(dllexport) __declspec(naked) int padded(int n) {
     __asm {

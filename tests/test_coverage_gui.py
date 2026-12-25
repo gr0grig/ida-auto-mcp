@@ -12,6 +12,14 @@ def test_infer_record(build):
         rows = c.call("infer_record", name="Header", sources=src, names={"8": "tag"}, preview=False)
         assert rows["applied"] and rows["offsets"]["tag"] == 8, str(rows)
         assert rows["accesses"][-1]["count"] == 2 and rows["accesses"][-1]["writes"] == 1
+        local = next(v for v in c.call("list_locals", addr=a["increment_arg"])["locals"] if v["argument"])
+        sites = [
+            dict(addr=a["increment_arg"], local=local["local_id"]),
+            dict(addr=a["increment_global"], global_addr=a["record_ptr"]),
+        ]
+        report = c.call("infer_record", name="Counter", sources=sites)
+        (counter,) = report["accesses"]
+        assert counter["offset"] == 5 and counter["writes"] == counter["reads"] == 2, report
         src.append(dict(addr=a["read_short"], argument=0))
         result = c.call("infer_record", name="Conflict", sources=src, preview=False)
         assert not result["applied"] and result["conflicts"][0]["offset"] == 8
@@ -135,6 +143,11 @@ def test_companion_vtable(build):
         )
         report = c.call("audit_vtables", tables=[dict(name="Derived_vtbl", base="Container_vtbl")])
         assert report["findings"][0]["suggested"] == "get"
+        ambiguous = c.call(
+            "audit_vtables",
+            tables=[dict(name="Derived_vtbl", base="Container_vtbl", expected={"0": "another"})],
+        )
+        assert ambiguous["findings"][0]["conflict"] and ambiguous["findings"][0]["suggested"] is None
         (out,) = c.call(
             "declare_type",
             decls="struct __cppobj Container { int tag; int more; }; struct Container_vtbl { int (*lost)(int); };",

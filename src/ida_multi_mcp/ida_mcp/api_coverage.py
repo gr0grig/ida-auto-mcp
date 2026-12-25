@@ -131,7 +131,7 @@ def leaf_entries(start, end):
                 break
 
 
-def _access(cf, expr):
+def _access(expr):
     if expr.op in (hx.cot_ptr, hx.cot_idx):
         p = _address(expr.x if expr.op == hx.cot_ptr else expr)
         if p:
@@ -187,12 +187,12 @@ def infer_record(
             if not item.is_expr():
                 continue
             e = item.cexpr
-            access = _access(cf, e)
+            access = _access(e)
             if not access or access[0] != root:
                 continue
             offset = access[1]
             parent = parents.get(e.index)
-            write = bool(parent is not None and hx.is_assignment(parent.op) and parent.x.index == e.index)
+            role = workflow._access_role(e, parent)
             buckets[offset].append(
                 dict(
                     function=hex(cf.entry_ea),
@@ -200,7 +200,8 @@ def infer_record(
                     width=e.type.get_size(),
                     ty=str(e.type),
                     expression=_text(e, cf),
-                    write=write,
+                    access=role,
+                    write=role in ("write", "read_write"),
                 )
             )
     fields, conflicts, metrics = [], [], []
@@ -208,7 +209,14 @@ def infer_record(
     for offset, uses in sorted(buckets.items()):
         choices = {(u["width"], u["ty"]) for u in uses}
         metrics.append(
-            dict(offset=offset, count=len(uses), writes=sum(r["write"] for r in uses), examples=uses[:6])
+            dict(
+                offset=offset,
+                count=len(uses),
+                reads=sum(r["access"] in ("read", "read_write", "call") for r in uses),
+                writes=sum(r["write"] for r in uses),
+                address_taken=sum(r["access"] == "address" for r in uses),
+                examples=uses[:6],
+            )
         )
         if len(choices) != 1 or offset < last or not 0 < uses[0]["width"] <= 1048576:
             conflicts.append(dict(offset=offset, choices=sorted(choices), previous_end=last))

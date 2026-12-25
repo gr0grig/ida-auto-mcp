@@ -574,7 +574,9 @@ def _member(expr):
         owner = owner.get_ptrarr_object()
     if not owner.is_udt():
         return None
-    _, member = compat.tinfo_get_udm(owner, expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
+    _, member = (
+        compat.tinfo_get_udm(owner, expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
+    )
     if member is not None:
         return (
             str(owner.get_final_type_name() or owner),
@@ -596,6 +598,20 @@ def _anchor(expr, parents):
     while expr.ea == BAD and expr.index in parents:
         expr = parents[expr.index]
     return hex(expr.ea) if expr.ea != BAD else None
+
+
+def _access_role(expr, parent):
+    if parent is None:
+        return "read"
+    if hx.is_assignment(parent.op) and parent.x.index == expr.index:
+        return "write" if parent.op == hx.cot_asg else "read_write"
+    if parent.op in (hx.cot_preinc, hx.cot_predec, hx.cot_postinc, hx.cot_postdec):
+        return "read_write"
+    if parent.op == hx.cot_ref:
+        return "address"
+    if parent.op == hx.cot_call and parent.x.index == expr.index:
+        return "call"
+    return "read"
 
 
 @tool
@@ -649,17 +665,9 @@ def field_accesses(
                 if argument >= 0 and row.get("argument") != argument:
                     continue
                 parent = parents.get(expr.index)
-                role = "read"
-                if parent is not None:
-                    if hx.is_assignment(parent.op) and parent.x.index == expr.index:
-                        role = "write" if parent.op == hx.cot_asg else "read_write"
-                        row["value"] = _text(parent.y, cf)
-                    elif parent.op in (hx.cot_preinc, hx.cot_predec, hx.cot_postinc, hx.cot_postdec):
-                        role = "read_write"
-                    elif parent.op == hx.cot_ref:
-                        role = "address"
-                    elif parent.op == hx.cot_call and parent.x.index == expr.index:
-                        role = "call"
+                role = _access_role(expr, parent)
+                if role in ("write", "read_write") and hx.is_assignment(parent.op):
+                    row["value"] = _text(parent.y, cf)
                 if not writes_only or role in ("write", "read_write"):
                     rows.append(
                         dict(
