@@ -994,6 +994,9 @@ def _modal_dialogs(dismiss):
 def instance_dialogs(dismiss: Annotated[str, "Exact token of a listed, dismissible warning"] = "") -> dict:
     """List visible modal dialogs in this IDA GUI. Use an explicit token to acknowledge known rename, data-reference or decompiler warnings or answer No to the invalid-digit text search prompt. Never confirm questions, saves or destructive actions."""
     import threading
+    import sys
+    if "idapro" in sys.modules and not ida_kernwin.is_idaq():
+        return {"error": "Requires an IDA GUI"}
     done = threading.Event()
     reply = {}
     deadline = time.monotonic() + 2

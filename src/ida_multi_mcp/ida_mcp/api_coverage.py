@@ -105,9 +105,11 @@ def leaf_entries(start, end):
     raw = ida_bytes.get_bytes(lo, min(seg.end_ea, end + 1) - lo)
     if not raw:
         return
-    for m in re.finditer(rb"(?<=[\x90\xcc][\x90\xcc])[^\x00\xff\xcc\x90]", raw):
+    for m in re.finditer(rb"(?:(?<=[\x90\xcc][\x90\xcc])|(?<=\xc3)|(?<=\0\0))[^\x00\xff\xcc\x90]", raw):
         ea = lo + m.start()
         if not start <= ea < end:
+            continue
+        if raw[m.start()-1] == 0 and ea % 4:
             continue
         pos = ea
         for i in range(32):

@@ -821,6 +821,12 @@ def _set_callsite_group(edits):
             results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
                             "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),
                             "expression": calls[0].dstr()})
+            if edit.get("verify_narrow"):
+                from .recovery_extended import call_analysis
+                wide = {r["index"] for r in call_analysis(cf,calls[0]).get("stack_slots",[])}
+                for i in edit["verify_narrow"]:
+                    if i>=len(calls[0].a) or i in wide or calls[0].a[i].type.get_size()!=requested.get_nth_arg(i).get_size():
+                        raise ValueError(f"Wide stack read remains at {ea:#x} argument {i}")
             for index, argument in enumerate(calls[0].a):
                 if index >= requested.get_nargs():
                     break

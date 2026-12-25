@@ -1,0 +1,399 @@
+"""Supplementary read-only evidence and verified recovery operations."""
+
+import ida_bytes
+import ida_funcs
+import ida_hexrays as hx
+import ida_ida
+import ida_idaapi
+import ida_nalt
+import ida_segment
+import ida_typeinf as ti
+import ida_ua
+import idautils
+
+from .api_decomp_scan import Finding, _bare, _text
+
+BAD = ida_idaapi.BADADDR
+
+
+def pointer_windows(start):
+    seg = ida_segment.getseg(start) or ida_segment.get_next_seg(start)
+    while seg:
+        if seg.type not in (ida_segment.SEG_BSS, ida_segment.SEG_XTRN):
+            for ea in range(max(start, seg.start_ea), seg.end_ea, 4096):
+                yield ea, min(ea + 4096, seg.end_ea)
+        seg = ida_segment.get_next_seg(seg.start_ea)
+
+
+def interior_pointers(start, end):
+    width = 8 if ida_ida.inf_is_64bit() else 4 if ida_ida.inf_is_32bit_exactly() else 2
+    byteorder = "big" if ida_ida.inf_is_be() else "little"
+    lo, hi = ida_ida.inf_get_min_ea(), ida_ida.inf_get_max_ea()
+    seg = ida_segment.getseg(start)
+    if not seg:
+        return
+    stop = min(seg.end_ea, end + width - 1)
+    data = ida_bytes.get_bytes(start, stop - start, ida_bytes.GMB_READALL)
+    if not data:
+        return
+    for pos in range((-start) % width, min(end - start, len(data) - width + 1), width):
+        target = int.from_bytes(data[pos : pos + width], byteorder)
+        if not lo <= target < hi:
+            continue
+        ea = start + pos
+        func = ida_funcs.get_func(target)
+        if not func or func.start_ea == target or not ida_bytes.is_head(ida_bytes.get_flags(target)):
+            continue
+        if ida_bytes.is_code(
+            ida_bytes.get_flags(ida_bytes.get_item_head(ea))
+        ) or target in idautils.DataRefsFrom(ea):
+            continue
+        if all(ida_bytes.is_loaded(ea + j) for j in range(width)):
+            yield Finding(
+                rule="raw_code_pointer",
+                status="review",
+                function=None,
+                ea=hex(ea),
+                end_ea=hex(ea + width),
+                global_ea=hex(ea),
+                evidence=f"Unreferenced {width}-byte pointer to {target:#x} inside {func.start_ea:#x}",
+            )
+
+
+def table_overlap(ea):
+    # Reject ordinary routines with callers or public entry points.
+    if next(iter(idautils.CodeRefsTo(ea, False)), None) is not None:
+        return
+    seg = ida_segment.getseg(ea)
+    func = ida_funcs.get_func(ea)
+    if not seg or not func or func.end_ea - ea > 128 or ida_bytes.has_user_name(ida_bytes.get_flags(ea)):
+        return
+    left = ida_bytes.prev_head(ea, seg.start_ea)
+    right = ida_bytes.next_head(func.end_ea - 1, seg.end_ea)
+    if left == BAD or right != func.end_ea or ida_bytes.get_item_end(left) != ea:
+        return
+    if not all(ida_bytes.is_data(ida_bytes.get_flags(p)) for p in (left, right)):
+        return
+    stride = ida_bytes.get_item_size(left)
+    if (
+        stride in (2, 4, 8, 16, 32, 64)
+        and (func.end_ea - ea) % stride == 0
+        and all(
+            ida_bytes.is_data(ida_bytes.get_flags(p))
+            and ida_bytes.get_item_head(p) == p
+            and ida_bytes.get_item_size(p) == stride
+            for p in (left - stride, right, right + stride)
+        )
+    ):
+        return f"Uncalled entry interrupts a sequence of {stride}-byte data items at {left:#x} and {right:#x}"
+
+
+def table_arguments(scan, call):
+    args = list(call.a)
+    for i, arg in enumerate(args):
+        base = _bare(arg)
+        if base.op == hx.cot_ref:
+            base = _bare(base.x)
+        if base.op != hx.cot_obj or not ida_bytes.is_strlit(ida_bytes.get_flags(base.obj_ea)):
+            continue
+        ea = base.obj_ea
+        size = ida_bytes.get_item_size(ea)
+        if size > 32:
+            continue
+        # Prefer an explicit record pointer, otherwise require count + stride
+        # in adjacent parameters and a fully mapped span larger than the string.
+        details = ti.func_type_data_t()
+        typed = (
+            call.a.functype.get_func_details(details)
+            and i < len(details)
+            and details[i].type.is_ptr()
+            and details[i].type.get_pointed_object().is_udt()
+        )
+        span = 0
+        if i + 2 < len(args):
+            count, stride = map(_bare, args[i + 1 : i + 3])
+            if (
+                count.op == stride.op == hx.cot_num
+                and 2 <= count.numval() <= 65536
+                and 2 <= stride.numval() <= 1024
+            ):
+                span = count.numval() * stride.numval()
+        if typed or (span > size and span <= ida_segment.getseg(ea).end_ea - ea):
+            scan.add(
+                "table_argument",
+                scan.anchor(call),
+                f"Short string at {ea:#x} ({size} bytes) used as argument {i} of {_text(call, scan.cf)}. "
+                + ("Signature expects a record pointer" if typed else f"Candidate table extent {span} bytes"),
+                subject=hex(ea),
+            )
+
+
+def function_type(typ):
+    t = typ.get_pointed_object() if typ.is_funcptr() else typ
+    return t if t.is_func() else None
+
+
+def call_source(expr):
+    """Retain the typed source behind a cast, array index or typed dereference."""
+    from .api_workflow import _member
+
+    node = _bare(expr)
+    for _ in range(10):
+        member = _member(node)
+        if member:
+            typ = member[3]
+            for _ in range(5):
+                if typ.is_funcptr():
+                    return typ, member[0] + "." + member[1]
+                if not typ.is_ptr_or_array():
+                    break
+                typ = typ.get_ptrarr_object()
+        if node.op not in (hx.cot_idx, hx.cot_ptr, hx.cot_ref):
+            break
+        node = _bare(node.x)
+    return None, None
+
+
+def call_analysis(cf, call):
+    from . import compat
+
+    source, origin = call_source(call.x)
+    declared = function_type(source if source is not None else _bare(call.x).type)
+    effective = call.a.functype
+    original, current = ti.func_type_data_t(), ti.func_type_data_t()
+    if declared is None or not declared.get_func_details(original) or not effective.get_func_details(current):
+        return {}
+    cc = compat.SDK.calling_convention
+    choices = {
+        getattr(ti, "CM_CC_" + name.upper(), -1): name
+        for name in ("cdecl", "stdcall", "fastcall", "thiscall", "pascal")
+    }
+    reasons = []
+    a, b = cc(original), cc(current)
+    if a in choices and b in choices and a != b:
+        reasons.append(f"declared {choices[a]}, effective {choices[b]}")
+    if not original.is_vararg_cc() and len(call.a) != len(original):
+        hidden = [i for i, p in enumerate(original) if p.flags & ti.FAI_HIDDEN]
+        if len(original) - len(hidden) != len(call.a):
+            reasons.append(f"{len(original)} declared vs {len(call.a)} passed, hidden={hidden}")
+    win64 = (
+        ida_ida.inf_is_64bit()
+        and ida_ida.inf_get_procname() == "metapc"
+        and ida_ida.inf_get_filetype() == ida_ida.f_PE
+    )
+    if win64 and origin and a == ti.CM_CC_STDCALL and (reasons or call.x.op == hx.cot_cast):
+        reasons.append("Check the Win64 field declaration against the x64 ABI")
+    slots = []
+    for i, arg in enumerate(call.a):
+        if not win64 or i < 4:
+            continue
+        base = _bare(arg)
+        if base.op != hx.cot_ptr:
+            continue
+        address = _bare(base.x)
+        if address.op != hx.cot_ref:
+            continue
+        var = _bare(address.x)
+        if var.op != hx.cot_var:
+            continue
+        local = cf.get_lvars()[var.v.idx]
+        if (
+            not local.is_stk_var()
+            or not local.type().is_integral()
+            or not 0 < local.width < base.type.get_size()
+        ):
+            continue
+        slots.append(
+            dict(
+                index=i,
+                name=local.name,
+                ty=str(local.type()),
+                width=local.width,
+                read=base.type.get_size(),
+                trusted=bool(local.has_user_type),
+            )
+        )
+    return dict(
+        declared=str(declared),
+        effective=str(effective),
+        origin=origin,
+        declared_cc=choices.get(a, str(a)),
+        effective_cc=choices.get(b, str(b)),
+        reasons=reasons,
+        stack_slots=slots,
+    )
+
+
+def convention_findings(scan, call):
+    info = call_analysis(scan.cf, call)
+    if info and (info["reasons"] or info["stack_slots"]):
+        scan.add(
+            "calling_convention",
+            scan.anchor(call),
+            f"{info['origin'] or _text(call.x, scan.cf)} declared {info['declared']}, effective {info['effective']}. "
+            f"{', '.join(info['reasons'])} Wide stack reads: {info['stack_slots']}",
+        )
+
+
+def corrected_pointer(cf, call, ptr, cc, stack):
+    typ = function_type(ptr)
+    details = ti.func_type_data_t()
+    if (
+        not typ
+        or not typ.get_func_details(details, ti.GTD_NO_ARGLOCS)
+        or details.is_vararg_cc()
+        or details.is_user_cc()
+    ):
+        raise ValueError("A fixed standard calling convention is required")
+    if cc:
+        if ida_ida.inf_get_procname() != "metapc" or cc not in ("cdecl", "fastcall", "stdcall", "thiscall"):
+            raise ValueError("Select cdecl, fastcall, stdcall or thiscall on x86/x64")
+        details.set_cc(getattr(ti, "CM_CC_" + cc.upper()))
+    changes = []
+    if stack:
+        from .utils import get_type_by_name
+
+        for slot in call_analysis(cf, call).get("stack_slots", []):
+            i = slot["index"]
+            if not slot["trusted"] or i >= len(details) or not details[i].type.is_integral():
+                continue
+            if details[i].type.get_size() not in (slot["width"], slot["read"]):
+                continue
+            details[i].type = get_type_by_name(slot["ty"])
+            changes.append(i)
+    fn, ptr = ti.tinfo_t(), ti.tinfo_t()
+    if not fn.create_func(details) or not ptr.create_ptr(fn):
+        raise ValueError("Cannot construct corrected pointer")
+    return str(ptr), changes
+
+
+def spoils_plan(entries, preview):
+    from . import api_workflow as w, compat, api_formats
+    from .sync import IDAError
+    from .recovery_evidence import machine, located
+    import ida_idp
+
+    plans = []
+    result = dict(preview=preview, rows=[])
+    for ea in entries:
+        func = ida_funcs.get_func(ea)
+        old = ti.tinfo_t()
+        if not func or not ida_nalt.get_tinfo(old, ea) or not old.is_func() or old.is_user_cc():
+            raise IDAError("Expected an explicit ordinary function signature")
+        details = located(old)
+        report = machine(func, details)
+        if not report["leaf_complete"] or details is None or details.flags & ti.FTI_SPOILED:
+            raise IDAError("Select a fully decoded leaf with no existing spoil declaration")
+        regs = set(report["written"])
+        width = 8 if ida_ida.inf_is_64bit() else 4
+        returns = False
+        for site in idautils.FuncItems(ea):
+            ins = ida_ua.insn_t()
+            if not ida_ua.decode_insn(ins, site):
+                raise IDAError("Incomplete instruction")
+            if ins.get_canon_mnem() in ("ret", "retn", "retf"):
+                returns = True
+            elif (
+                ins.get_canon_feature() & ida_idp.CF_JUMP
+                or ins.get_canon_mnem().startswith("j")
+                and (ins.ops[0].type != ida_ua.o_near or not ida_funcs.func_contains(func, ins.ops[0].addr))
+            ):
+                raise IDAError("Unresolved branch or tail transfer")
+            # Refuse SIMD, x87 and other non-GP writes instead of claiming they are preserved.
+            accesses = ida_idp.reg_accesses_t()
+            if ida_idp.ph_get_reg_accesses(accesses, ins, 0) > 0:
+                for a in accesses:
+                    if not a.access_type & ida_idp.WRITE_ACCESS:
+                        continue
+                    name = (ida_idp.get_reg_name(a.regnum, width) or "").lower()
+                    if a.range.bitsize() > 64 or name.startswith(("xmm", "ymm", "zmm", "mm", "st")):
+                        raise IDAError("Non-GP writes require manual review")
+        if not returns:
+            raise IDAError("No verified return")
+        clause = "__spoils<" + ",".join(sorted(regs)) + ">"
+        dummy = compat.function_signature(f"void {clause} __cdecl checked(void);")
+        sample = located(dummy)
+        if sample is None or not sample.flags & ti.FTI_SPOILED:
+            raise IDAError("SDK did not accept the register list")
+        details.spoiled = sample.spoiled
+        details.flags |= ti.FTI_SPOILED
+        updated = ti.tinfo_t()
+        if not updated.create_func(details) or "__spoils" not in str(updated):
+            raise IDAError("Spoil annotation was not retained")
+        plans.append((ea, updated))
+        result["rows"].append(dict(addr=hex(ea), before=str(old), after=str(updated), written=sorted(regs)))
+
+    def commit():
+        for ea, typ in plans:
+            stored = ti.tinfo_t()
+            if (
+                not ti.apply_tinfo(ea, typ, ti.TINFO_DEFINITE)
+                or not ida_nalt.get_tinfo(stored, ea)
+                or str(stored) != str(typ)
+            ):
+                raise IDAError("Spoil annotation failed readback")
+            hx.mark_cfunc_dirty(ea)
+            w._tree(ea)
+
+    return result if preview else api_formats._undoable(result, commit)
+
+
+def store_position(cf, left):
+    from .api_decomp_scan import _number
+    from .utils import local_id
+
+    pos = left.m if left.op == hx.cot_memptr else 0
+    base = left.x
+    if left.op == hx.cot_idx:
+        index = _number(left.y)
+        if index is None:
+            return {}
+        pos += index * left.type.get_size()
+    node = _bare(base)
+    if node.op == hx.cot_add:
+        n = _number(node.y)
+        if n is None:
+            return {}
+        scale = node.x.type.get_ptrarr_objsize() if node.x.type.is_ptr_or_array() else 1
+        if not 0 < scale <= 1048576:
+            return {}
+        pos += n * scale
+        node = _bare(node.x)
+    if node.op != hx.cot_var:
+        return {}
+    return dict(base=local_id(cf.entry_ea, cf.get_lvars()[node.v.idx]), offset=pos)
+
+
+def store_runs(rows, decoder):
+    """Combine adjacent stores only when both addresses and code are contiguous."""
+    groups = []
+    for row in rows:
+        if not row.get("base"):
+            groups.append([])
+            continue
+        prev = groups[-1][-1] if groups and groups[-1] else None
+        if not (
+            prev
+            and prev["base"] == row["base"]
+            and prev["offset"] + len(prev["data"]) // 2 == row["offset"]
+            and ida_bytes.get_item_end(int(prev["addr"], 0)) == int(row["addr"], 0)
+            and not ida_bytes.has_xref(ida_bytes.get_flags(int(row["addr"], 0)))
+        ):
+            groups.append([])
+        groups[-1].append(row)
+    result = []
+    for run in groups:
+        if len(run) < 2:
+            continue
+        data = bytes.fromhex("".join(r["data"] for r in run))
+        combined = dict(
+            base=run[0]["base"], offset=run[0]["offset"], sites=[r["addr"] for r in run], data=data.hex()
+        )
+        if decoder:
+            decoded = list(decoder.disasm_lite(data, 0))
+            combined.update(
+                instructions=[f"{mn} {operands}".rstrip() for _, _, mn, operands in decoded],
+                undecoded=len(data) - sum(n for _, n, _, _ in decoded),
+            )
+        result.append(combined)
+    return result

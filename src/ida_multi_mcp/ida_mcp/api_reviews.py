@@ -186,7 +186,7 @@ def _record_many(items, records, *, persist=True):
                 raise IDAError(f"No containing function for item {i}")
             entry = func.start_ea
             grouped.setdefault(entry, set()).add(rule)
-        elif function or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code"}:
+        elif function or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code", "raw_code_pointer"}:
             raise IDAError(f"Unknown or incompatible rule for item {i}")
         related = sorted({parse_address(a) for a in item.get("related_addrs") or ()})
         if any(not ida_bytes.is_mapped(a) for a in related):
@@ -211,6 +211,9 @@ def _record_many(items, records, *, persist=True):
         elif rule == "global_name":
             obj = _unnamed_global(ea)
             rows = [_global_row(*obj)] if obj else []
+        elif rule == "raw_code_pointer":
+            from .recovery_extended import interior_pointers
+            rows = interior_pointers(ea,ea+1)
         elif rule == "hidden_function":
             rows = _hidden_rows(ea, ea + 1)
         else:

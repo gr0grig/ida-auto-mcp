@@ -96,14 +96,14 @@ X87_UNTRACKED = {
 }
 RULES = {rule for rules in GROUPS.values() for rule in rules}
 DEFAULT_RULES = RULES.copy()
-GROUPS["audit"] = ("placeholder_name", "function_inside_data", "function_boundary",
+GROUPS["audit"] = ("placeholder_name", "function_inside_data", "function_boundary", "table_argument", "calling_convention",
                    "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
                    "unused_argument", "prototype_mismatch", "image_base_offset","offset_without_load")
 RULES.update(GROUPS["audit"])
 DATA_AUDIT = {"global_auto_name", "item_size_mismatch", "alignment_content"}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
-) + ". The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start)."
+) + ". The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start). raw_code_pointer scans aligned pointers without xrefs by global_start."
 
 
 class CallbackStub(TypedDict):
@@ -1120,6 +1120,11 @@ class Inspection:
             owner = enclosing_named_aggregate(self.ea)
             if owner:
                 self.add("function_inside_data", self.ea, f"Entry overlaps {owner[1]} at {hex(owner[0])}")
+            else:
+                from .recovery_extended import table_overlap
+                clue = table_overlap(self.ea)
+                if clue:
+                    self.add("function_inside_data",self.ea,clue)
         if "function_boundary" in self.selected:
             from .api_coverage import interior_evidence
             for site, reason in interior_evidence(self.ea):
@@ -1365,6 +1370,14 @@ class Inspection:
                 typ = _declared_type(e.x.obj_ea)
                 if typ.is_func() and e.x.type.is_funcptr() and not _callback_signature(typ).equals_to(_callback_signature(e.x.type)):
                     self.add("prototype_mismatch", self.anchor(e), f"Target {typ}, effective {e.x.type}")
+        if self.selected.intersection({"table_argument","calling_convention"}):
+            from .recovery_extended import table_arguments, convention_findings
+            for expr in exprs:
+                if expr.op==hx.cot_call:
+                    if "table_argument" in self.selected:
+                        table_arguments(self,expr)
+                    if "calling_convention" in self.selected:
+                        convention_findings(self,expr)
         if "unused_return" in self.selected:
             for item in self.cf.treeitems:
                 if item.op == hx.cit_expr:
@@ -2398,12 +2411,15 @@ class Inspection:
                 if (hidden and len(visible)==len(e.a) and
                         all(a.equals_to(b.type) for a,b in zip(visible,e.a))):
                     return
+                from .recovery_extended import call_analysis
+                abi=call_analysis(self.cf,e)
                 actual = ", ".join(str(a.type) for a in e.a)
                 self.add(
                     "call_signature",
                     self.anchor(e),
                     f"Declared {len(details)} arguments, ctree passes {len(e.a)}. Target {tif}. "
-                    f"Effective arguments ({actual}), hidden indices {hidden}. Call: {_text(e,self.cf)}",
+                    f"Effective arguments ({actual}), hidden indices {hidden}. Call: {_text(e,self.cf)}. "
+                    f"Effective type {e.a.functype}, member {abi.get('origin')}, ABI evidence {abi.get('reasons')}, stack {abi.get('stack_slots')}",
                 )
         elif target.op != hx.cot_obj:
             self.add(
@@ -2589,6 +2605,11 @@ def decomp_scan(
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
     selectors = {s.strip() for s in (kinds.split(",") if isinstance(kinds, str) else kinds)}
+    if "raw_code_pointer" in selectors:
+        if len(selectors)!=1 or offset or code_start or addrs:
+            raise IDAError("Use raw_code_pointer alone with global_start")
+        return _audit_page(parse_address(global_start) if global_start else ida_ida.inf_get_min_ea(),
+                           count,finding_offset,limit,reviews,selectors)
     if selectors & (DATA_AUDIT | {"data_audit", "hidden_function"}):
         hidden = selectors == {"hidden_function"}
         if (offset or addrs != "" or (global_start if hidden else code_start)
@@ -2756,17 +2777,23 @@ def _audit_page(start, count, offset, limit, reviews, rules):
     hidden = rules == {"hidden_function"}
     windows = (_hidden_windows(start) if hidden else
                ((ea, ea + 1) for ea in idautils.Heads(start, ida_ida.inf_get_max_ea())))
+    raw = rules == {"raw_code_pointer"}
+    if raw:
+        from .recovery_extended import pointer_windows, interior_pointers
+        windows = pointer_windows(start)
     rows = []
     scanned = 0
     for ea, end in islice(windows, count):
         operation_progress(ea)
         scanned += 1
-        found = _hidden_rows(ea, end) if hidden else _data_audit_rows(ea, rules)
+        found = interior_pointers(ea,end) if raw else _hidden_rows(ea, end) if hidden else _data_audit_rows(ea, rules)
         rows.extend(r for r in found if reviews.visible(r))
     following = next(windows, None)
     cursor = hex(following[0]) if following else None
     coverage = (dict(code_spans_scanned=scanned, next_code_start=cursor) if hidden
                 else dict(data_items_scanned=scanned, next_global_start=cursor))
+    if raw:
+        coverage = dict(code_spans_scanned=scanned,next_global_start=cursor)
     return ScanPage(functions_total=0, functions_scanned=0, errors=[], next_offset=None,
                     findings=rows[offset:offset + limit], counts=dict(Counter(r["rule"] for r in rows)),
                     findings_total=len(rows), reviewed_omitted=reviews.omitted,
@@ -2781,7 +2808,7 @@ def recovery_stats(
     addrs: Annotated[str | list[str], "Optional functions"] = "",
     offset: int = 0, count: int = 100, global_start: str = "", code_start: str = "",
     timeout_sec: int = 120, use_cache: bool = False,
-    whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the three audit passes."] = False,
+    whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the extra audit passes."] = False,
     extended: Annotated[bool, "Include audit, data_audit and hidden_function in a whole database summary"] = True,
     resume: Annotated[dict | None, "Continuation returned by a whole scan. Counts cover only the new portion."] = None,
     examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
@@ -2825,7 +2852,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
     if kinds == "all" and not addrs:
         scopes.extend(["globals", "unowned_code"])
         if extended:
-            scopes.extend(["audit", "data_audit", "hidden_function"])
+            scopes.extend(["audit", "data_audit", "hidden_function", "raw_code_pointer"])
     stamp = hashlib.sha256(json.dumps([read_input_digest("sha256"), ida_funcs.get_func_qty(), scopes,
                                        addrs, use_cache]).encode()).hexdigest()
     if resume and resume.get("selection") != stamp:

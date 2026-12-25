@@ -3,7 +3,7 @@
 # ruff: noqa: F401, F811  (shared pytest fixtures)
 import shutil
 
-from test_gui_exit import gui, build, pytestmark
+from test_gui_exit import database, build, pytestmark
 from test_recovery_tools_gui import exports
 
 
@@ -12,7 +12,7 @@ def test_sequential_library(build, tmp_path, monkeypatch):
     first = build("decomp_callsite")
     other = tmp_path / "second.dll"
     shutil.copyfile(first, other)
-    with gui(first, create=True) as (c, path):
+    with database(first, create=True) as (c, path):
         addr = exports(c)["one_value"]
         args = dict(addrs=addr, library="sample")
         assert c.call(
@@ -22,7 +22,7 @@ def test_sequential_library(build, tmp_path, monkeypatch):
             on_conflict="overwrite",
         )["ok"]
         assert c.call("name_library", action="export", **args)["exported"] == 1
-    with gui(other, create=True) as (c, path):
+    with database(other, create=True) as (c, path):
         c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_3')")
         preview = c.call("name_library", action="preview", **args)
         assert preview["candidates"][0]["item"]["name"] == "read_record"
@@ -35,12 +35,13 @@ def test_sequential_library(build, tmp_path, monkeypatch):
 
 
 def test_stats_and_reconfirm(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         addr = exports(c)["one_value"]
         c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
         page = c.call("recovery_stats", whole=True, count=3, examples=4)
-        assert page["complete"] and len(page["coverage"]) == 6 and page["pages"] > 3, page
-        functions, data, code, audit, data_audit, hidden = page["coverage"]
+        assert page["complete"] and len(page["coverage"]) == 7 and page["pages"] > 3, page
+        functions, data, code, audit, data_audit, hidden, pointers = page["coverage"]
+        assert pointers["kinds"]=="raw_code_pointer" and pointers["code_spans_scanned"]
         assert [x["kinds"] for x in (audit, data_audit, hidden)] == ["audit", "data_audit", "hidden_function"]
         assert audit["functions_scanned"] and data_audit["data_items_scanned"] and hidden["code_spans_scanned"]
         assert len(c.call("recovery_stats", whole=True, extended=False)["coverage"]) == 3
@@ -62,7 +63,7 @@ def test_guarded_file_edits(build, monkeypatch, tmp_path):
     import json
 
     monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(tmp_path))
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         addr = symbols["one_value"]
         old = c.python(f"print(ida_name.get_ea_name({addr}))")
@@ -94,7 +95,7 @@ def test_guarded_file_edits(build, monkeypatch, tmp_path):
 
 
 def test_selections_and_tables(build, tmp_path):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         caller = symbols["separate_caller"]
         selected = c.call("select_functions", roots=[caller], depth=1)
@@ -120,7 +121,7 @@ def test_selections_and_tables(build, tmp_path):
 
 
 def test_struct_and_header(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         args = dict(
             name="FixtureSparse",
@@ -149,7 +150,7 @@ def test_struct_and_header(build):
 
 
 def test_apply_switch(build):
-    with gui(build("decomp_switch_labels", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_switch_labels", optimization="/Od"), create=True) as (c, path):
         addr = exports(c)["integer_codes"]
         c.declare("enum SelectedCases { ExampleCase=65, CaseB=66 };")
         site = c.python(
@@ -163,7 +164,7 @@ def test_apply_switch(build):
 
 
 def test_fields_and_propagation(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare("struct Record { int count; int limit; };")
         c.types(
@@ -184,7 +185,7 @@ def test_fields_and_propagation(build):
 
 
 def test_merge_frame_and_restore(build):
-    with gui(build("decomp_stack_lifetimes"), create=True) as (c, path):
+    with database(build("decomp_stack_lifetimes"), create=True) as (c, path):
         addr = exports(c)["reused"]
         args = dict(addr=addr, offset=0, name="record", ty="int[2]")
         rows = c.call("list_locals", addr=addr)["locals"]
@@ -203,7 +204,7 @@ def test_merge_frame_and_restore(build):
 
 
 def test_derived_table_and_preserve(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         s = exports(c)
         c.declare(
             "struct Base { int tag; };",
@@ -233,9 +234,13 @@ def test_derived_table_and_preserve(build):
 
 
 def test_reregister(build):
+    from test_decomp_scan_gui import HEADLESS
+    if HEADLESS:
+        import pytest
+        pytest.skip("GUI listener registration only")
     from ida_multi_mcp.registry import InstanceRegistry
 
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         reg = InstanceRegistry()
         info = reg.get_instance(c.instance)
         register = c.server.server.registry.methods["tools/call"]
@@ -288,7 +293,7 @@ def test_reconnect_worker(build):
 def test_switch_metadata(build):
     import json
 
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         funcs = exports(c)
         args = json.loads(
             c.python(
@@ -307,7 +312,7 @@ def test_switch_metadata(build):
 
 
 def test_constants(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = exports(c)["flip"]
         c.declare("enum Samples { LetterA=65, Answer=700, Other=933 };")
         args = dict(addrs=addr, enum_name="Samples")
@@ -322,7 +327,7 @@ def test_constants(build):
 
 
 def test_parser_and_vtable_guard(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.declare("struct Protected { int tag; };", "struct Protected_vtbl { void (*call)(void); };")
         (row,) = c.call("declare_type", decls="struct __cppobj Protected { int changed; };")
         assert "Protected" in row["error"] and "replace_cppobj" in row["error"]
@@ -333,7 +338,7 @@ def test_parser_and_vtable_guard(build):
 
 
 def test_pe_metadata(build):
-    with gui(build("decomp_workflow", "x64", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", "x64", optimization="/Od"), create=True) as (c, path):
         page = c.call("pe_metadata", count=1)
         assert page["rows"][0]["coverage"] == "entry" and page["next_start"], str(page)
         second = c.call("pe_metadata", start=page["next_start"])
@@ -349,7 +354,7 @@ def test_pe_metadata(build):
 
 
 def test_record_definition(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = c.python("print(hex(idc.get_name_ea_simple('order')))")
         c.declare("struct Duo { unsigned char a,b; };")
         args = dict(addr=addr, ty="Duo", count=5)
@@ -363,7 +368,7 @@ def test_record_definition(build):
 def test_parser_tables_and_embedded_image(build):
     import struct
 
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = int(c.python("print(idc.get_name_ea_simple('fixture_data'))"))
 
         def install(data):
@@ -403,7 +408,7 @@ def test_parser_tables_and_embedded_image(build):
 
 
 def test_machine_evidence(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.types(no_result="int __cdecl no_result(void)")
         names = ["via_base", "via_field", "no_result", "reader"]
@@ -429,7 +434,7 @@ def test_machine_evidence(build):
 
 
 def test_narrow_and_stores(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare(
             "struct Record { int count; int limit; int extra; };",
@@ -449,7 +454,7 @@ def test_narrow_and_stores(build):
 
 
 def test_method_and_selector(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare(
             "struct Table { int (__cdecl *callback)(int arg); };",
@@ -470,7 +475,7 @@ def test_method_and_selector(build):
 
 
 def test_guarded_propagation(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare("struct Record { int count; int limit; };")
         c.types(limit_value="int __cdecl limit_value(Record *record)")
@@ -481,7 +486,7 @@ def test_guarded_propagation(build):
 
 
 def test_flag_types(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare("enum Modes { Slow=1, Fast=64 };")
         c.types(masked_flags="int __cdecl masked_flags(Modes k)")
@@ -498,7 +503,7 @@ def test_flag_types(build):
 
 
 def test_external_records(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.declare("struct Entry { int tag; int index; };")
         addr = "0x50000000"
         c.call(
@@ -519,7 +524,7 @@ def test_external_records(build):
 
 
 def test_narrow_virtual_receiver(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         c.exports = s = exports(c)
         c.declare(
             "struct Owner; struct BaseObject; struct BadBase;",

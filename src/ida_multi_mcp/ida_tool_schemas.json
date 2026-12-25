@@ -615,6 +615,14 @@
               "type": "null"
             }
           ]
+        },
+        "convention": {
+          "type": "string",
+          "description": "Explicit cdecl, stdcall, thiscall or fastcall at reviewed sites"
+        },
+        "repair_stack": {
+          "type": "boolean",
+          "description": "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
         }
       },
       "required": [
@@ -1152,7 +1160,7 @@
   },
   {
     "name": "constant_stores",
-    "description": "Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Optionally disassemble each store independently with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits.",
+    "description": "Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Set combine=true to report contiguous writes to one base as runs. Optionally disassemble each store and run with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1174,6 +1182,9 @@
         },
         "bits": {
           "type": "integer"
+        },
+        "combine": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1475,7 +1486,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset, offset_without_load. The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start)."
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, table_argument, calling_convention, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset, offset_without_load. The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start). raw_code_pointer scans aligned pointers without xrefs by global_start."
         },
         "addrs": {
           "anyOf": [
@@ -4659,7 +4670,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset, offset_without_load. The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start)."
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, table_argument, calling_convention, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset, offset_without_load. The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start). raw_code_pointer scans aligned pointers without xrefs by global_start."
         },
         "addrs": {
           "anyOf": [
@@ -4695,7 +4706,7 @@
         },
         "whole": {
           "type": "boolean",
-          "description": "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the three audit passes."
+          "description": "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the extra audit passes."
         },
         "extended": {
           "type": "boolean",
@@ -4756,6 +4767,10 @@
         },
         "offsets": {
           "type": "string"
+        },
+        "spoils": {
+          "type": "string",
+          "description": "preview or apply explicit __spoils for verified typed x86/x64 leaves, separately from offsets"
         },
         "sites": {
           "anyOf": [

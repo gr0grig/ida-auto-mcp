@@ -1,12 +1,12 @@
 """Synthetic recovery regression cases in isolated IDA processes."""
 
 # ruff: noqa: F401, F811
-from test_gui_exit import gui, build, pytestmark
+from test_gui_exit import database, build, pytestmark
 from test_recovery_tools_gui import exports
 
 
 def test_checkpoint(build):
-    with gui(build("decomp_callsite"), create=True) as (c, _):
+    with database(build("decomp_callsite"), create=True) as (c, _):
         ctx = c.call("py_context", action="create")["context_id"]
         c.call("py_eval", context_id=ctx, code="done=[]")
         kw = dict(
@@ -27,7 +27,7 @@ def test_checkpoint(build):
 
 
 def test_preserved_plan(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, _):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, _):
         a = exports(c)
         addr = a["reader"]
         v = next(r for r in c.call("list_locals", addr=addr)["locals"] if not r["argument"] and r["name"])
@@ -70,7 +70,7 @@ def test_library_metadata(build, tmp_path, monkeypatch):
     binary = build("decomp_extended", optimization="/Od")
     other = tmp_path / "other.dll"
     shutil.copyfile(binary, other)
-    with gui(binary, create=True) as (c, _):
+    with database(binary, create=True) as (c, _):
         a = exports(c)["read_index"]
         g = c.python(
             f"print(hex(next(r for i in idautils.FuncItems({a}) for r in idautils.DataRefsFrom(i) if ida_bytes.get_item_size(r)==4)))"
@@ -85,7 +85,7 @@ def test_library_metadata(build, tmp_path, monkeypatch):
         ][0]["ok"]
         kw = dict(library="snapshot", addrs=a, metadata=True)
         assert c.call("name_library", action="export", types=["Ledger", "Choice"], **kw)["exported"] == 1
-    with gui(other, create=True) as (c, _):
+    with database(other, create=True) as (c, _):
         plan = c.call("name_library", action="preview", **kw)
         changes = plan["candidates"][0]["metadata"]
         assert changes["types"]["Ledger"] == "pending" and changes["types"]["Choice"] == "pending", plan
@@ -98,3 +98,98 @@ def test_library_metadata(build, tmp_path, monkeypatch):
         assert again["token"] != plan["token"] and "pending" not in str(again["candidates"][0]["metadata"]), (
             again
         )
+
+
+def test_raw_pointer(build):
+    with database(build("decomp_coverage"), create=True) as (c, _):
+        a = exports(c)["padded"]
+        c.call("segments", action="create", start="0x50000000", end="0x50002000", name="pool", preview=False)
+        c.python(
+            f"target=list(idautils.FuncItems({a}))[-1];ida_bytes.patch_dword(0x50000020,target);ida_bytes.patch_dword(0x50000024,{a})"
+        )
+        page = c.call("decomp_scan", kinds="raw_code_pointer", global_start="0x50000000", count=1)
+        assert page["next_global_start"] == "0x50001000", page
+        (row,) = page["findings"]
+        assert row["ea"] == "0x50000020"
+        assert c.call("review_batch", items=[dict(row, note="Synthetic pointer")])["reviews"]
+        assert not c.call("decomp_scan", kinds="raw_code_pointer", global_start="0x50000000", count=1)[
+            "findings"
+        ]
+
+
+def test_spoils(build):
+    with database(build("decomp_workflow"), create=True) as (c, _):
+        addr = exports(c)["no_result"]
+        c.edit("set_type", edits=dict(addr=addr, kind="function", signature="void __cdecl empty(void)"))
+        plan = c.call("register_evidence", addrs=addr, spoils="preview")
+        assert "__spoils<ecx>" in plan["rows"][0]["after"], plan
+        r = c.call("register_evidence", addrs=addr, spoils="apply")
+        assert r["applied"] and "__spoils<ecx>" in c.python(f"print(idc.get_type({addr}))"), r
+        assert c.call("undo_annotations", undo_token=r["undo_token"])["rolled_back"]
+
+
+def test_convention(build):
+    with database(build("decomp_extended", optimization="/Od"), create=True) as (c, _):
+        a = exports(c)["dispatch"]
+        c.declare(
+            "struct Record { int count; int limit; };", "struct Ops { int (__cdecl *jump)(Record *p); };"
+        )
+        c.edit(
+            "set_type",
+            edits=dict(addr=a, kind="function", signature="int __cdecl dispatch(Ops **ops, Record *p)"),
+        )
+        site = c.call("call_arguments", addr=a, mode="outgoing")["calls"][0]["site"]
+        r = c.call("apply_call_types", addrs=a, sites=[site], convention="cdecl")
+        assert r["evidence"] and r["evidence"][0]["origin"] == "Ops.jump" and r["results"][0]["ok"], r
+        assert not c.scan(addrs=a, kinds="calling_convention")["errors"]
+
+
+def test_split_success(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        a = exports(c)
+        addr = a["arg_slot"]
+        v = c.call("list_locals", addr=addr)["locals"][0]["local_id"]
+        for mode, delta in [("argument_home", 0x12), ("constructor", 0x19)]:
+            args = dict(addr=addr, at=hex(int(addr, 16) + delta), local=v, preview=True, boundary=mode)
+            r = c.call("split_stack_local", **args)
+            assert r["ok"] and r["new"]["local_id"] != v, r
+        assert c.call("split_stack_local", **dict(args, preview=False))["ok"]
+        addr = a["branch"]
+        site = c.python(f"""
+import ida_hexrays as h
+ea={addr}
+cf=h.decompile(ea,None,h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+x,y=[h.lvar_locator_t(v.location,v.defea) for v in cf.get_lvars() if v.name and v.is_reg1()][:2]
+u=h.lvar_uservec_t()
+h.restore_user_lvar_settings(u,ea)
+h.lvar_mapping_insert(u.lmaps,y,x)
+h.save_user_lvar_settings(ea,u)
+h.mark_cfunc_dirty(ea)
+print(hex(ida_bytes.get_item_head(y.defea)))
+""")
+
+        def regs():
+            return [
+                r for r in c.call("list_locals", addr=addr)["locals"] if ":r" in r["local_id"] and r["name"]
+            ]
+
+        before = regs()
+        assert len(before) == 1, before
+        kw = dict(local=before[0]["local_id"], addr=addr, at=site)
+        r = c.call("split_register_local", **kw)
+        assert r["ok"] and regs() == before, r
+        r = c.call("split_register_local", preview=False, **kw)
+        assert r["ok"] and len(regs()) == 2, r
+
+
+def test_combined_stores(build):
+    import os
+
+    with database(build("decomp_extended"), create=True) as (c, _):
+        a = exports(c)["store_chunks"]
+        decode = os.getenv("IDA_TEST_CAPSTONE") == "1"
+        result = c.call("constant_stores", addrs=a, combine=True, decode=decode)
+        assert len(result["runs"]) == 1 and result["runs"][0]["data"] == "669090", result
+        if decode:
+            assert not result["runs"][0]["undecoded"] and len(result["runs"][0]["instructions"]) == 2, result

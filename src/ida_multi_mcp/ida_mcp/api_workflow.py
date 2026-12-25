@@ -14,6 +14,7 @@ import ida_funcs
 import ida_hexrays as hx
 import ida_ida
 import ida_idaapi
+import ida_idp
 import ida_name
 import ida_nalt
 import ida_segment
@@ -1123,14 +1124,23 @@ def split_register_local(addr: str, local: str, at: str, preview: bool = True) -
 def _split_storage(addr, local, at, preview, mode):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
-    before = {local_id(ea, v): v for v in cf.get_lvars()}
+
+    def visible(tree):
+        indices = {i.cexpr.v.idx for i in tree.treeitems if i.op == hx.cot_var}
+        return [v for i, v in enumerate(tree.get_lvars()) if i in indices or v.is_arg_var]
+
+    before = {local_id(ea, v): v for v in visible(cf)}
     var = before.get(local)
+    if mode == "register" and var is None and any(local_id(ea, v) == local for v in cf.get_lvars()):
+        return dict(ok=False, reason="This register binding has no visible ctree uses")
     if not var or (mode == "register" and not var.is_reg1()) or (mode != "register" and not var.is_stk_var()):
         raise IDAError("Select the correct current local_id and storage class")
     if not ida_funcs.func_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(
         ida_bytes.get_flags(site)
     ):
         raise IDAError("Expected an instruction in the selected function")
+    if mode == "argument_home" and not var.is_arg_var:
+        raise IDAError("Select an argument stored on the stack")
     if mode == "constructor":
         valid = False
         for item in cf.treeitems:
@@ -1147,17 +1157,47 @@ def _split_storage(addr, local, at, preview, mode):
     hx.restore_user_lvar_settings(previous, ea)
     keep = False
     try:
+        definition = site
+        if mode == "register":
+            # 9.2 exposes the free mapping functions only. Use them on both SDKs.
+            active = hx.lvar_uservec_t()
+            hx.restore_user_lvar_settings(active, ea)
+            mapping = active.lmaps
+            it = hx.lvar_mapping_begin(mapping)
+            keys = []
+            for _ in range(mapping.size()):
+                source, dest = hx.lvar_mapping_first(it), hx.lvar_mapping_second(it)
+                if (
+                    ida_bytes.get_item_head(source.defea) == site
+                    and dest.defea == var.defea
+                    and dest.location.compare(var.location) == 0
+                    and source.location.compare(var.location) == 0
+                ):
+                    keys.append(hx.lvar_locator_t(source.location, source.defea))
+                it = hx.lvar_mapping_next(it)
+            if len(keys) > 1:
+                return dict(ok=False, reason="Ambiguous mapping at this instruction")
+            if keys:
+                definition = keys[0].defea
+                hx.lvar_mapping_erase(mapping, hx.lvar_mapping_find(mapping, keys[0]))
+                hx.save_user_lvar_settings(ea, active)
+            elif ida_bytes.get_item_end(site) > site + 1:
+                # Hex-Rays often records a call result at the first operand byte.
+                ins = ida_ua.insn_t()
+                if ida_ua.decode_insn(ins, site) and ida_idp.is_call_insn(ins):
+                    definition = site + 1
         entry = hx.lvar_saved_info_t()
-        entry.ll = hx.lvar_locator_t(var.location, site)
+        entry.ll = hx.lvar_locator_t(var.location, definition)
         if mode == "register":
             entry.set_nomap_lvar()
         else:
             entry.set_split_lvar()
         if not hx.modify_user_lvar_info(ea, hx.MLI_SET_FLAGS, entry):
             return dict(ok=False, reason="SDK rejected this lifetime boundary")
+        hx.mark_cfunc_dirty(ea)
         fresh = _tree(ea)
-        shared = [v for v in fresh.get_lvars() if v.location.compare(var.location) == 0]
-        added = [v for v in shared if v.defea == site and local_id(ea, v) not in before]
+        shared = [v for v in visible(fresh) if v.location.compare(var.location) == 0]
+        added = [v for v in shared if v.defea == definition and local_id(ea, v) not in before]
         if len(added) != 1 or not any(local_id(ea, v) == local for v in shared):
             return dict(
                 ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored."
@@ -1180,11 +1220,19 @@ def apply_call_types(
     callee: str = "",
     preview: bool = True,
     sites: list[str] | None = None,
+    convention: Annotated[str, "Explicit cdecl, stdcall, thiscall or fastcall at reviewed sites"] = "",
+    repair_stack: Annotated[
+        bool, "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
+    ] = False,
 ) -> dict:
     """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
     entries, more = _entries(addrs, 0, 100)
     if more or arg_index < 0 or bool(by_value) != bool(callee):
         raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
+    from .recovery_extended import call_analysis, call_source, corrected_pointer
+
+    if (repair_stack or convention) and (not sites or by_value):
+        raise IDAError("Select explicit sites without a selector map for ABI corrections")
     allowed = {parse_address(s) for s in sites} if sites is not None else None
     target = parse_address(callee) if callee else None
     mapping = {int(k, 0): v for k, v in (by_value or {}).items()}
@@ -1205,24 +1253,34 @@ def apply_call_types(
                 ty = mapping[selector.numval()]
                 origin = str(selector.numval())
             else:
-                member = _member(fn)
-                if not member or not member[3].is_funcptr():
+                ptr, origin = call_source(fn)
+                if ptr is None and (convention or repair_stack) and fn.type.is_funcptr():
+                    ptr, origin = fn.type, "typed indirect target"
+                if ptr is None:
                     continue
-                ty = str(member[3])
-                origin = member[0] + "." + member[1]
+                ty = str(ptr)
+            fixed = []
+            if convention or repair_stack:
+                ty, fixed = corrected_pointer(cf, expr, ptr, convention, repair_stack)
+                if repair_stack and not fixed and not convention:
+                    continue
             current = ti.tinfo_t()
             stored = ida_nalt.get_op_tinfo(current, item.ea, 0)
             evidence.append(
                 dict(
                     site=hex(item.ea),
                     origin=origin,
+                    diagnosis=call_analysis(cf, expr),
+                    corrected_arguments=fixed,
                     type=ty,
                     current=str(current) if stored else None,
                     expression=_text(expr, cf),
                 )
             )
             if not stored:
-                edits.append(dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview))
+                edits.append(
+                    dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview, verify_narrow=fixed)
+                )
     if len(edits) > 100:
         raise IDAError("Narrow the selection to at most 100 call sites")
     return dict(
@@ -1539,6 +1597,9 @@ def apply_constants(
 def register_evidence(
     addrs: list[str] | str,
     offsets: str = "inspect",
+    spoils: Annotated[
+        str, "preview or apply explicit __spoils for verified typed x86/x64 leaves, separately from offsets"
+    ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
 ) -> dict:
     """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
@@ -1548,6 +1609,12 @@ def register_evidence(
     entries, more = _entries(addrs, 0, 100)
     if more or offsets not in ("inspect", "preview", "apply") or (offsets != "inspect" and not sites):
         raise IDAError("Select 1..100 functions. Provide exact sites before preview or apply.")
+    if spoils:
+        from .recovery_extended import spoils_plan
+
+        if spoils not in ("preview", "apply") or offsets != "inspect" or sites or not entries:
+            raise IDAError("Use spoils=preview or apply separately from offset edits")
+        return spoils_plan(entries, spoils == "preview")
     rows, changes = [], []
     selected = {parse_address(s) for s in sites or []}
     for ea in entries:
@@ -1737,8 +1804,10 @@ def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) 
 
 @tool
 @idasync
-def constant_stores(addrs: str | list[str], decode: bool = False, bits: int = 0) -> dict:
-    """Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Optionally disassemble each store independently with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits."""
+def constant_stores(
+    addrs: str | list[str], decode: bool = False, bits: int = 0, combine: bool = False
+) -> dict:
+    """Read x86 ctree literal stores to pointer destinations, including little-endian bytes and source expressions. Set combine=true to report contiguous writes to one base as runs. Optionally disassemble each store and run with local Capstone in 16, 32 or 64 bit mode. No execution, control-flow reconstruction or database edits."""
     entries, more = _entries(addrs, 0, 100)
     if more or bits not in (0, 16, 32, 64):
         raise IDAError("Select up to 100 functions and 16, 32 or 64 bits")
@@ -1768,6 +1837,10 @@ def constant_stores(addrs: str | list[str], decode: bool = False, bits: int = 0)
                 width, "big" if ida_ida.inf_is_be() else "little"
             )
             row = dict(function=hex(ea), addr=hex(item.ea), expr=_text(expr, cf), data=data.hex())
+            if combine:
+                from .recovery_extended import store_position
+
+                row.update(store_position(cf, left))
             if disassembler:
                 decoded = list(disassembler.disasm_lite(data, 0))
                 row.update(
@@ -1776,5 +1849,12 @@ def constant_stores(addrs: str | list[str], decode: bool = False, bits: int = 0)
                 )
             rows.append(row)
             if len(rows) >= 1000:
-                return dict(rows=rows, truncated=True)
-    return dict(rows=rows, truncated=False)
+                break
+        if len(rows) >= 1000:
+            break
+    result = dict(rows=rows, truncated=len(rows) >= 1000)
+    if combine:
+        from .recovery_extended import store_runs
+
+        result["runs"] = store_runs(rows, disassembler)
+    return result
