@@ -79,11 +79,21 @@ def name_library(
     ] = False,
     token: str = "",
     prototypes: bool = True,
+    metadata: Annotated[
+        bool,
+        "Include referenced globals, user locals and dependent types. Use the same option when exporting and previewing.",
+    ] = False,
+    types: Annotated[list[str] | None, "Additional named structures or enums for metadata export"] = None,
 ) -> dict:
-    """Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Install referenced types first."""
+    """Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Enable metadata on export and preview to include type definitions and unambiguous variable matches. Inspect field conflicts before importing with the same options."""
     import sqlite3
     from .api_similarity import _arch
-    from .transfer_metadata import _type_at, _decl
+    from .transfer_metadata import _type_at, _decl, transfer_metadata
+
+    if types and (not metadata or action != "export" or len(types) > 100):
+        raise IDAError("Use types with metadata export only, at most 100 named types")
+    opts = dict(prototype=prototypes, globals=True, locals=True, types=types or [])
+    bundles = {}
     from ..identity import read_input_digest
 
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", library) or action not in ("export", "preview", "import"):
@@ -112,6 +122,12 @@ def name_library(
             )
             for column in ("raw", "shape"):
                 db.execute(f"CREATE INDEX IF NOT EXISTS symbols_{column} ON symbols_v1(arch,{column})")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(symbols_v1)")}
+        if exporting and "metadata" not in columns:
+            db.execute("ALTER TABLE symbols_v1 ADD COLUMN metadata TEXT")
+        if metadata and not exporting and "metadata" not in columns:
+            raise IDAError("Re-export with metadata=true before requesting metadata")
+        projection = "metadata" if metadata else "NULL"
         for ea in entries:
             operation_progress(ea)
             addr = hex(ea)
@@ -128,9 +144,15 @@ def name_library(
                 continue
             raw, shape = _library_key(ea)
             if exporting:
+                encoded = None
+                if metadata:
+                    packet = transfer_metadata(ea, opts, None, False)["metadata"]
+                    encoded = json.dumps(packet, sort_keys=True)
+                    if len(encoded) > 4 * 1024 * 1024:
+                        raise IDAError(f"Metadata exceeds 4 MiB at {addr}")
                 db.execute(
-                    "INSERT OR REPLACE INTO symbols_v1 VALUES(?,?,?,?,?,?,?)",
-                    (arch, source, addr, raw, shape, name, prototype if prototypes else None),
+                    "INSERT OR REPLACE INTO symbols_v1(arch,source,addr,raw,shape,name,prototype,metadata) VALUES(?,?,?,?,?,?,?,?)",
+                    (arch, source, addr, raw, shape, name, prototype if prototypes else None, encoded),
                 )
                 continue
             state.append((addr, raw, name, prototype))
@@ -139,7 +161,7 @@ def name_library(
                 if not value:
                     continue
                 matches = db.execute(
-                    f"SELECT DISTINCT name,prototype FROM symbols_v1 WHERE arch=? AND {key}=? ORDER BY name,prototype",
+                    f"SELECT DISTINCT name,prototype,{projection} FROM symbols_v1 WHERE arch=? AND {key}=? ORDER BY name,prototype",
                     (arch, value),
                 ).fetchall()
                 if matches:
@@ -148,8 +170,8 @@ def name_library(
                 skipped.append(addr)
                 continue
             names = {m[0] for m in matches}
-            types = {m[1] for m in matches if m[1] and prototypes}
-            if len(names) != 1 or len(types) > 1:
+            signatures = {m[1] for m in matches if m[1] and prototypes}
+            if len(names) != 1 or len(signatures) > 1:
                 conflicts.append(dict(addr=addr, reason="ambiguous source", names=sorted(names)))
                 continue
             wanted = names.pop()
@@ -161,10 +183,25 @@ def name_library(
                     conflicts.append(dict(addr=addr, reason="protected or occupied name", name=wanted))
                     continue
                 item["name"] = wanted
-            if types and not prototype:
-                item["signature"] = types.pop()
-            if "name" in item or "signature" in item:
-                pending.append(dict(match=key, item=item))
+            row = dict(match=key, item=item)
+            if metadata:
+                packets = {m[2] for m in matches}
+                if len(packets) != 1 or None in packets:
+                    conflicts.append(dict(addr=addr, reason="Missing or ambiguous source metadata"))
+                    continue
+                packet = json.loads(packets.pop())
+                if not prototypes:
+                    packet.pop("prototype", None)
+                plan = transfer_metadata(ea, opts, packet, False)["metadata"]
+                if plan.get("blocked"):
+                    conflicts.append(dict(addr=addr, reason=plan["blocked"], types=plan["types"]))
+                    continue
+                row.update(metadata=plan, source_digest=_digest(packet))
+                bundles[addr] = packet
+            elif signatures and not prototype:
+                item["signature"] = signatures.pop()
+            if metadata or "name" in item or "signature" in item:
+                pending.append(row)
         if exporting:
             return dict(result, exported=len(entries) - len(skipped), skipped=skipped)
     duplicates = Counter(r["item"].get("name") for r in pending)
@@ -174,13 +211,26 @@ def name_library(
             conflicts.append(dict(addr=item["addr"], reason="ambiguous target"))
         else:
             candidates.append(row)
-    guard = _digest([source, arch, library, state, candidates])
+    guard = _digest([source, arch, library, normalized, metadata, prototypes, state, candidates])
     if action == "import" and (not token or token != guard):
         raise IDAError("Preview missing or stale. Preview the same page before importing.")
     reserved = set()
     for row in candidates:
         try:
-            row["result"] = api_recovery._annotation(row["item"], action != "import", "overwrite", reserved)
+            item = row["item"]
+            addr = item["addr"]
+            if metadata and action == "import":
+                ea = parse_address(addr)
+                # Revalidate after any earlier rows that share types or globals.
+                row["metadata"] = transfer_metadata(ea, opts, bundles[addr], True)["metadata"]
+                if row["metadata"].get("blocked"):
+                    row["result"] = dict(ok=False, error=row["metadata"]["blocked"])
+                    continue
+            row["result"] = (
+                api_recovery._annotation(item, action != "import", "overwrite", reserved)
+                if "name" in item or "signature" in item
+                else dict(ok=True, applied=[])
+            )
         except (ValueError, KeyError, IDAError) as exc:
             row["result"] = dict(ok=False, error=str(exc))
     return dict(result, token=guard, candidates=candidates, conflicts=conflicts, skipped=skipped)

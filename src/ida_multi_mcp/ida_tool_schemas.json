@@ -3927,7 +3927,7 @@
   },
   {
     "name": "name_library",
-    "description": "Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Install referenced types first.",
+    "description": "Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Enable metadata on export and preview to include type definitions and unambiguous variable matches. Inspect field conflicts before importing with the same options.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3970,6 +3970,24 @@
         },
         "prototypes": {
           "type": "boolean"
+        },
+        "metadata": {
+          "type": "boolean",
+          "description": "Include referenced globals, user locals and dependent types. Use the same option when exporting and previewing."
+        },
+        "types": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Additional named structures or enums for metadata export"
         }
       },
       "required": [
