@@ -204,8 +204,10 @@ def test_virtual_resolution_and_status_isolation(build, tmp_path):
     dll = assemble(
         tmp_path,
         """.code
-useSlot proc
+useSlot proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   mov rax,[rcx+8]
   mov rcx,[rax]
   mov rax,[rcx]

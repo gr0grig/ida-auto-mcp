@@ -63,8 +63,10 @@ def test_table(build, tmp_path):
     dll = assemble(
         tmp_path,
         """.code
-useApi proc
+useApi proc frame
     sub rsp,28h
+    .allocstack 28h
+    .endprolog
     mov rax,rcx
     mov ecx,edx
     mov rdx,r8
@@ -542,6 +544,8 @@ def assemble(tmp_path, body, names):
 
     tools = Path(os.environ["MSVC_X86_BIN"]).parent / "x64"
     src = tmp_path / "generated.asm"
+    # Keep FRAME directives on non-leaf routines. ml64 emits the PE64
+    # exception directory needed by the GUI when reopening these databases.
     src.write_text("option casemap:none\n" + body + "\nend\n", encoding="ascii")
     subprocess.run([tools / "ml64.exe", "/nologo", "/c", src], cwd=tmp_path, check=True)
     subprocess.run(
@@ -573,15 +577,19 @@ missingResult proc
   mov r9d,1
   ret
 missingResult endp
-noRead proc
+noRead proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   call missingResult
   xor eax,eax
   add rsp,28h
   ret
 noRead endp
-indirectRead proc
+indirectRead proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   call qword ptr [slot]
   add eax,4
   add rsp,28h
@@ -612,8 +620,10 @@ worker proc
   mov r10d,3
   ret
 worker endp
-wrapper proc
+wrapper proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   call worker
   mov ecx,4
   add rsp,28h
@@ -697,8 +707,10 @@ consume proc
   mov eax,dword ptr [rcx]
   ret
 consume endp
-getinfo proc
+getinfo proc frame
   sub rsp,48h
+  .allocstack 48h
+  .endprolog
   mov dword ptr [rsp+20h],19
   mov qword ptr [rsp+24h],1
   mov dword ptr [rsp+2ch],8
@@ -776,8 +788,10 @@ tell proc
   mov eax,42
   ret
 tell endp
-reuse proc
+reuse proc frame
   sub rsp,48h
+  .allocstack 48h
+  .endprolog
   mov [rsp+50h],rcx
   lea rcx,[rsp+50h]
   call observe
@@ -788,8 +802,10 @@ reuse proc
   add rsp,48h
   ret
 reuse endp
-ctor proc
+ctor proc frame
   sub rsp,38h
+  .allocstack 38h
+  .endprolog
   mov qword ptr [rsp+20h],rcx
   mov qword ptr [rsp+28h],rdx
   lea rcx,[rsp+20h]
@@ -853,8 +869,10 @@ consume proc
   mov eax,dword ptr [rdx]
   ret
 consume endp
-dual proc
+dual proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   mov rdx,qword ptr [rcx]
   mov eax,[rdx]
   add [rdx+4],eax
@@ -911,8 +929,10 @@ def test_virtual_array(build, tmp_path):
     dll = assemble(
         tmp_path,
         """.code
-useSlot proc
+useSlot proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   mov rax,[rcx+8]
   mov rcx,[rax]
   mov rax,[rcx]
@@ -963,8 +983,10 @@ wide proc
   add eax,r8d
   ret
 wide endp
-callPair proc
+callPair proc frame
   sub rsp,48h
+  .allocstack 48h
+  .endprolog
   mov dword ptr [rsp+38h],8
   mov dword ptr [rsp+30h],7
   mov dword ptr [rsp+28h],6
@@ -986,8 +1008,10 @@ callPair proc
   add rsp,48h
   ret
 callPair endp
-callStack proc
+callStack proc frame
   sub rsp,38h
+  .allocstack 38h
+  .endprolog
   mov rax,rcx
   mov dword ptr [rsp+20h],edx
   mov dword ptr [rsp+28h],r8d
@@ -1103,9 +1127,15 @@ def test_missing_identity_refresh(build, tmp_path, monkeypatch):
             )
 
         assert read()["reason"] == "registration_missing_identity"
+        for owner in (None, pid):
+            incomplete = db._ready(registry, path, owner)
+            assert not incomplete["ok"] and incomplete["pid"] == pid
+            assert incomplete["reason"] == "registration_missing_identity"
+            assert "before saving" in incomplete["error"]
         out = db.dispatch(router, "instance_register", dict(pid=pid, port=port))
         assert out["refreshed"] and out["instance_id"] == iid, out
         assert registry.get_instance(iid)["input_fingerprint"] == active["input_fingerprint"]
+        assert db._ready(registry, path, pid)["ok"]
         assert read()["structuredContent"]["idb_path"] == str(path)
 
 

@@ -7,6 +7,8 @@ The [tool guide](tools.md#recovery-tools) covers basic operation. The examples b
 
 Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.5](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
 
+If `gui_open` returns `registration_missing_identity`, the GUI process registered its database path without a usable input name or digest. The [router](../src/ida_multi_mcp/tools/database.py) returns the PID and path and leaves that process alone. Check `instance_register` against the same PID. Verify the packed file with `idb_verify` on a disposable copy before saving from an uncertain session. Do not force a second open of a live IDB. The [identity test](../tests/test_original_cases.py) checks this response and recovery after a successful metadata refresh.
+
 ## Coverage by task
 
 | Task | Workflow | Verification and limits |

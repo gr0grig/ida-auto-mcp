@@ -79,6 +79,15 @@ def _ready(registry, path, pid=None):
         if info.get("type", "gui") != "gui":
             raise ValueError("The IDB is already managed by idalib")
         fingerprint = normalize_fingerprint(info.get("input_fingerprint"))
+        if not fingerprint and info.get("binary_name") in ("", "unknown", None):
+            # Some 9.4/9.5 packed IDBs register with no root metadata.
+            # Do not reuse, save or relaunch this process on the user's behalf.
+            return {
+                "ok": False, "pid": info.get("pid"), "idb_path": str(path),
+                "reason": "registration_missing_identity",
+                "error": "GUI registered without the input name and fingerprint. "
+                         "Check instance_register and verify the packed IDB before saving.",
+            }
         identity = query_binary_identity(info["host"], info["port"], timeout=1) if fingerprint else None
         if not identity or fingerprint != normalize_fingerprint(identity.get("input_fingerprint")):
             if pid is None:

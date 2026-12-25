@@ -49,8 +49,12 @@ def database(target, *, create=False, loader_batch=False):
             assert proc.poll() is None
             # Registration can precede GUI readiness during a database switch.
             info = next(((k, v) for k, v in registry.list_instances().items()
-                         if v["pid"] == proc.pid and v.get("input_fingerprint")), None)
-            if info and query_binary_identity(info[1]["host"], info[1]["port"], timeout=2):
+                         if v["pid"] == proc.pid), None)
+            if info and info[1].get("binary_name") == "unknown" and not info[1].get("input_fingerprint"):
+                pytest.fail(f"GUI opened an incomplete IDB without input identity. No save attempted. See {log}")
+            if info and info[1].get("input_fingerprint") and query_binary_identity(
+                info[1]["host"], info[1]["port"], timeout=2
+            ):
                 iid = info[0]
                 break
             time.sleep(0.2)

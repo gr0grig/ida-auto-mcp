@@ -364,16 +364,20 @@ source proc
   mov r10,rcx
   ret
 source endp
-readBack proc
+readBack proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   mov r11,sourceSlot
   call r11
   add eax,4
   add rsp,28h
   ret
 readBack endp
-overrideSlot proc
+overrideSlot proc frame
   sub rsp,28h
+  .allocstack 28h
+  .endprolog
   mov r11,mutableSlot
   mov r11,rdx
   call r11
@@ -600,9 +604,12 @@ def test_198_many_repairs(build, tmp_path):
     dll = assemble(
         tmp_path,
         """.code
-useSlots proc
+useSlots proc frame
   push rbx
+  .pushreg rbx
   sub rsp,20h
+  .allocstack 20h
+  .endprolog
   mov rbx,rcx
   cmp qword ptr [rbx],0
   jz short skip
