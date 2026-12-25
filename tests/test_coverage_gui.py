@@ -1,12 +1,12 @@
 """Disposable synthetic IDBs for follow-up coverage."""
 
 # ruff: noqa: F401, F811
-from test_gui_exit import gui, build, pytestmark
+from test_gui_exit import database, build, pytestmark
 from test_recovery_tools_gui import exports
 
 
 def test_infer_record(build):
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         a = exports(c)
         src = [dict(addr=a[n], argument=0) for n in ("read_tag", "write_tag")]
         rows = c.call("infer_record", name="Header", sources=src, names={"8": "tag"}, preview=False)
@@ -26,7 +26,7 @@ def test_infer_record(build):
 
 
 def test_boundaries_and_alignment(build):
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         a = exports(c)
         ea = a["padded"]
         c.call(
@@ -57,7 +57,7 @@ def test_export_and_custom_records(build, tmp_path, monkeypatch):
     import json
 
     monkeypatch.setenv("IDA_AUTO_MCP_EXPORT_DIR", str(tmp_path))
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         args = dict(start="0x50000000", end="0x50000100")
         c.call("segments", action="create", **args, name="records", preview=False)
         c.python(
@@ -82,7 +82,7 @@ def test_export_and_custom_records(build, tmp_path, monkeypatch):
 
 
 def test_branches_and_arguments(build):
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         c.exports = a = exports(c)
         c.types(
             two_kills="int __fastcall two_kills(int control, int dead)",
@@ -122,7 +122,7 @@ def test_branches_and_arguments(build):
 
 
 def test_offset_without_load(build):
-    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
         addr = exports(c)["via_field"]
         site = c.python(
             f"print(hex(next(e for e in idautils.FuncItems({addr}) if idc.get_operand_value(e,1)==4096)))"
@@ -135,7 +135,7 @@ def test_offset_without_load(build):
 
 
 def test_companion_vtable(build):
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         c.declare(
             "struct __cppobj Container { int tag; };",
             "struct Container_vtbl { int (__cdecl *get)(Container *self); };",
@@ -165,7 +165,7 @@ def test_companion_vtable(build):
 
 
 def test_lexer_and_drafts(build):
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
         import struct
 
         addr = exports(c)["lexer"]
@@ -254,7 +254,7 @@ def metadata_fixture(c, wide):
 
 def check_metadata(build, architecture):
     wide = architecture == "x64"
-    with gui(build("decomp_coverage", architecture, optimization="/Od"), create=True) as (c, _):
+    with database(build("decomp_coverage", architecture, optimization="/Od"), create=True) as (c, _):
         ea, roots = metadata_fixture(c, wide)
         initial = c.call("cpp_metadata", items=roots, materialize=True)
         layout = {r["kind"]: r["size"] for r in initial["rows"]}
@@ -326,7 +326,7 @@ def test_metadata64(build):
 def test_sdk_adapter(build):
     import re
 
-    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, _):
+    with database(build("decomp_coverage", optimization="/Od"), create=True) as (c, _):
         health = c.call("server_health")
         release = c.python("print(idaapi.get_kernel_version())")
         assert health["ida_version"] == release

@@ -1,6 +1,6 @@
 # AGENTS
 
-Last updated: 2026-02-17
+Last updated: 2026-12-25
 
 ## 1) Entry Rules
 - Read order: `docs/README.md` -> `docs/.ssot/PRD.md` -> `docs/.ssot/contracts/*` -> target domain docs.
@@ -15,7 +15,10 @@ Last updated: 2026-02-17
 - When changing architecture or behavior docs, include references to affected code paths.
 - Keep roadmap and PRD synchronized with repository reality.
 
-## 4) Project Profile
+## 4) Test databases
+- Use headless IDA Library workers only for tests, including synthetic IDBs and schema generation. Set `IDA_HEADLESS=1` and select the installation with `IDADIR`. Use a private registry per run. Do not start a GUI for tests. Report GUI-only coverage separately.
+
+## 5) Project Profile
 - CLI-centric project
 - No external HTTP API spec
 - No DB-backed schema docs

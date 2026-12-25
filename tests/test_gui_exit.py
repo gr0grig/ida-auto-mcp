@@ -11,17 +11,24 @@ import pytest
 
 from ida_multi_mcp.health import query_binary_identity
 from ida_multi_mcp.registry import InstanceRegistry
-from test_decomp_scan_gui import Client, build
+from test_decomp_scan_gui import Client, build, HEADLESS, live_session
 
 
 pytestmark = pytest.mark.skipif(
-    os.name != "nt" or not os.getenv("IDA_GUI") or not os.getenv("MSVC_X86_BIN"),
-    reason="requires IDA_GUI and the x86 MSVC tools",
+    os.name != "nt" or not (HEADLESS or os.getenv("IDA_GUI")) or not os.getenv("MSVC_X86_BIN"),
+    reason="requires IDA_HEADLESS=1 or IDA_GUI and the x86 MSVC tools",
 )
 
 
 @contextmanager
-def gui(target, *, create=False):
+def database(target, *, create=False):
+    if HEADLESS:
+        with live_session(target,load_exports=False) as c:
+            path=Path(c.call("server_health")["idb_path"])
+            assert path.parent==target.parent and (create or path==target)
+            assert c.python("import ida_kernwin as k\nprint(int(k.is_idaq()))")=="0"
+            yield c,path
+        return
     # Only the initial PE loader needs automatic answers. Reopen IDBs with the
     # ordinary GUI and no dialog responder, so a save/quit prompt fails the test.
     si = subprocess.STARTUPINFO()
@@ -65,16 +72,17 @@ def gui(target, *, create=False):
             proc.wait(timeout=10)
 
 
+@pytest.mark.skipif(HEADLESS, reason="GUI save and exit needs an interactive process")
 def test_gui_save_and_exit_without_dialogs(build, tmp_path):
     source = build("decomp_callsite")
     snapshot = tmp_path / "backup_тест.i64"
     checkpoint = tmp_path / "checkpoint.i64"
-    with gui(source, create=True) as (c, path):
+    with database(source, create=True) as (c, path):
         ea = c.python("import idautils\nprint(hex(next(idautils.Functions())))")
         assert c.call("idb_save")["mode"] == "gui-in-place"
     assert path.is_file()
     read = f"import idc\nprint(idc.get_cmt({ea}, 0))"
-    with gui(path) as (c, _):
+    with database(path) as (c, _):
         def annotate(text):
             c.python(f"import idc\nassert idc.set_cmt({ea}, {text!r}, 0)")
 
@@ -94,11 +102,11 @@ def test_gui_save_and_exit_without_dialogs(build, tmp_path):
         assert Path(c.call("server_health")["idb_path"]) == path
         annotate("сохранено при выходе")
 
-    with gui(path) as (main, _):
+    with database(path) as (main, _):
         assert main.python(read) == "сохранено при выходе"
-        with gui(checkpoint) as (first, _):
+        with database(checkpoint) as (first, _):
             assert first.python(read) == "first"
-        with gui(snapshot) as (copy, _):
+        with database(snapshot) as (copy, _):
             assert copy.python(read) == "копия"
         assert main.python(read) == "сохранено при выходе"
 
@@ -109,7 +117,7 @@ def test_retry_incomplete_snapshot(build, tmp_path):
     import sys
 
     snapshot = tmp_path / "копия.i64"
-    with gui(build("decomp_callsite"), create=True) as (c, _):
+    with database(build("decomp_callsite"), create=True) as (c, _):
         addr = c.python("print(hex(next(idautils.Functions())))")
         c.python(f"assert ida_name.set_name({addr}, 'marker_after_retry', ida_name.SN_NOWARN)")
         assert c.call("idb_save", path=str(snapshot))["ok"]
@@ -141,7 +149,7 @@ finally:
 """
     result = subprocess.run(
         [sys.executable, "-c", script, str(snapshot), addr], timeout=45,
-        env=dict(os.environ, IDADIR=str(Path(os.environ["IDA_GUI"]).parent)),
+        env=os.environ.copy(),
         capture_output=True, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     assert result.returncode == 0, (result.stdout + result.stderr)[-1500:]

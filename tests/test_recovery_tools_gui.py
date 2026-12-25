@@ -1,4 +1,4 @@
-"""Live GUI regressions restricted to fresh synthetic fixtures and a private registry."""
+"""Live regressions restricted to fresh synthetic fixtures and a private registry."""
 import ast
 import concurrent.futures
 from pathlib import Path
@@ -6,11 +6,15 @@ import time
 
 import pytest
 
-from test_gui_exit import gui, build, pytestmark
+from test_gui_exit import database, build, pytestmark
 
 
+from test_decomp_scan_gui import HEADLESS
+
+
+@pytest.mark.skipif(HEADLESS, reason="GUI launch and verification only")
 def test_gui_open_and_verify(build, tmp_path):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         version = c.python("print(idaapi.get_kernel_version())")
         snapshot = tmp_path / "копия.i64"
         assert c.call("idb_save", path=str(snapshot))["ok"]
@@ -40,11 +44,14 @@ def test_gui_open_and_verify(build, tmp_path):
 
 
 def test_operation_control(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         data = {"text": "проверка 42"}
         result = c.call("py_eval", code="import json, re\nprint(re.findall('[0-9]+',json.dumps(mcp_data,ensure_ascii=False)))", data=data)
         assert result["stdout"].strip() == "['42']", result
-        assert c.call("instance_dialogs") == {"dialogs": []}
+        if HEADLESS:
+            assert "Requires an IDA GUI" in str(c.call_result("instance_dialogs"))
+        else:
+            assert c.call("instance_dialogs") == {"dialogs": []}
         assert not c.call("operation_status")["operations"]
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             future = pool.submit(c.server.router.route_request, "tools/call", {
@@ -67,7 +74,7 @@ def test_operation_control(build):
 
 
 def test_audit_and_stats(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         first = c.call("decomp_scan", kinds="audit", count=100, timeout_sec=30)
         assert not first["errors"] and first["functions_scanned"], first
         stats = c.call("recovery_stats", kinds="audit", use_cache=True)
@@ -88,7 +95,7 @@ def test_audit_and_stats(build):
 
 
 def test_batch_review(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         addr = c.python("print(hex(ida_funcs.getn_func(0).start_ea))")
         assert c.python(f"print(ida_name.set_name({addr}, 'unknown_libname_999'))") == "True"
         kinds = ["placeholder_name", "function_name"]
@@ -111,7 +118,7 @@ def exports(c):
 
 
 def test_annotations_and_flags(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         addr = symbols["one_value"]
         items = [dict(addr=addr, name="fixture_value", library=True, comment="проверка",
@@ -129,7 +136,7 @@ def test_annotations_and_flags(build):
 
 
 def test_layout_tools(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         addr = exports(c)["one_value"]
         seg = dict(start="0x50000000", end="0x50001000", name="fixture_data")
         assert not c.call("segments", action="create", **seg)["applied"]
@@ -150,7 +157,7 @@ def test_layout_tools(build):
 
 
 def test_ctree_usage(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         caller = symbols["separate_caller"]
         local = c.call("list_locals", addr=caller)["locals"][0]["local_id"]
@@ -165,7 +172,7 @@ def test_ctree_usage(build):
 
 
 def test_type_readback(build):
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         symbols = exports(c)
         decl = "struct RawSlot { int tag; void *address; };"
         row, = c.call("declare_type", decls=decl, expected_layouts=dict(name="RawSlot", size=8, offsets={"address": 4}))
@@ -193,7 +200,7 @@ def test_type_readback(build):
 
 
 def test_audit_evidence(build):
-    with gui(build("decomp_callsite", "x64"), create=True) as (c, path):
+    with database(build("decomp_callsite", "x64"), create=True) as (c, path):
         target = "0x50000000"
         c.call("segments", action="create", start=target, end="0x50001000", name="fixture_code",
                permissions="rx", segment_class="CODE", preview=False)
@@ -218,7 +225,7 @@ def test_script_and_boundaries(build, tmp_path, monkeypatch):
     (folder / "test.py").write_text("print(mcp_data['label'])", encoding="utf-8")
     (folder / "data.json").write_text('{"label":"ёж"}', encoding="utf-8")
     monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(folder))
-    with gui(build("decomp_callsite"), create=True) as (c, path):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         out = c.call("py_eval", script_file="test.py", data_file="data.json")
         assert out["stdout"].strip() == "ёж"
         addr = exports(c)["one_value"]
@@ -226,7 +233,8 @@ def test_script_and_boundaries(build, tmp_path, monkeypatch):
         c.python(f"ida_name.set_name({addr}, 'bad<name>', ida_name.SN_CHECK)")
         other = exports(c)["three_values"]
         assert c.python(f"print(ida_name.set_name({addr}, ida_name.get_ea_name({other}), ida_name.SN_CHECK))") == "False"
-        assert not c.call("instance_dialogs")["dialogs"]
+        if not HEADLESS:
+            assert not c.call("instance_dialogs")["dialogs"]
         c.call("segments", action="create", start="0x50000000", end="0x50001000", name="fixture_code",
                permissions="rx", segment_class="CODE", preview=False)
         c.python("import ida_ua\nbase=0x50000000\n"

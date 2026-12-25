@@ -4,7 +4,7 @@
 import os
 import json
 import pytest
-from test_gui_exit import gui, build, pytestmark as windows_only
+from test_gui_exit import database, build, pytestmark as windows_only
 
 pytestmark = [
     windows_only,
@@ -27,7 +27,7 @@ def test_large_header_and_function(build, tmp_path, monkeypatch):
         + "mov eax,5\nret\n}\n}\n",
         encoding="ascii",
     )
-    with gui(build(str(src), optimization="/Od"), create=True) as (c, path):
+    with database(build(str(src), optimization="/Od"), create=True) as (c, path):
         c.edit(
             "declare_type",
             input_file=header.name,
@@ -51,7 +51,7 @@ def test_bulk_reviews_and_literals(build, tmp_path):
         "".join(f"__declspec(dllexport) int rec{i}(int k){{return k+12345;}}\n" for i in range(4000)),
         encoding="ascii",
     )
-    with gui(build(str(src), optimization="/Od"), create=True) as (c, path):
+    with database(build(str(src), optimization="/Od"), create=True) as (c, path):
         c.declare("enum BatchValue { BatchMarker=12345 };")
         reviewed = formatted = 0
         for start in range(0, 4000, 100):
@@ -101,7 +101,7 @@ def test_bulk_local_transfer(build, tmp_path):
     dll = build(str(src), optimization="/Od")
     target = tmp_path / "target.dll"
     shutil.copyfile(dll, target)
-    with live_session(dll, load_exports=False) as left, gui(target, create=True) as (right, db):
+    with live_session(dll, load_exports=False) as left, database(target, create=True) as (right, db):
         for start in range(0, total, 10):
             left.python(f"""import ida_hexrays as h, ida_typeinf as t
 for i in range({start},min({total},{start + 10})):
@@ -147,7 +147,7 @@ for i in range({start},min({total},{start + 10})):
                 for row in rows:
                     assert row.get("fields") == dict(name="applied", type="applied"), row
         assert right.call("idb_save")["ok"]
-    with gui(db) as (again, _):
+    with database(db) as (again, _):
         for start in range(0, total, 10):
             again.python(f"""import ida_hexrays as h, ida_typeinf as t
 ty=t.tinfo_t('unsigned int',None,t.PT_SIL)
@@ -161,12 +161,12 @@ for i in range({start},min({total},{start + 10})):
 
 
 def test_repeated_reopen(build):
-    with gui(build("decomp_callsite"), create=True) as (c, db):
+    with database(build("decomp_callsite"), create=True) as (c, db):
         addr = c.python("print(hex(idc.get_name_ea_simple('one_value')))")
         assert int(addr, 0) < 0xFFFFFFFF
         assert c.call("idb_save")["ok"]
     for cycle in range(10):
-        with gui(db) as (c, observed):
+        with database(db) as (c, observed):
             assert db == observed
             if cycle:
                 assert (
@@ -187,7 +187,7 @@ def test_repeated_reopen(build):
 @pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires idalib")
 def test_fresh_gui_snapshots(build, tmp_path):
     """Route three independent scans immediately after reopening each new snapshot."""
-    with gui(build("decomp_callsite"), create=True) as (c, db):
+    with database(build("decomp_callsite"), create=True) as (c, db):
         call = c.server.server.registry.methods["tools/call"]
         addr = c.python("print(hex(idc.get_name_ea_simple('one_value')))")
         for i in range(10):
@@ -219,20 +219,22 @@ def test_fresh_gui_snapshots(build, tmp_path):
 
 
 def test_mixed_versions(build, tmp_path, monkeypatch):
-    """Use one MCP router and two isolated GUI workers of different versions."""
+    """Use one MCP router and two isolated workers of different versions."""
     import shutil
 
-    other = os.getenv("IDA_GUI_OTHER")
+    headless = os.getenv("IDA_HEADLESS") == "1"
+    other = os.getenv("IDADIR_OTHER" if headless else "IDA_GUI_OTHER")
     if not other:
-        pytest.skip("set IDA_GUI_OTHER to another IDA executable")
+        pytest.skip("set IDADIR_OTHER (headless) or IDA_GUI_OTHER")
     dll = build("decomp_evidence")
     target = tmp_path / "destination.dll"
     shutil.copyfile(dll, target)
-    with gui(dll, create=True) as (left, _):
-        parent_dir = os.path.dirname(os.environ["IDA_GUI"])
-        monkeypatch.setenv("IDA_GUI", other)
-        monkeypatch.setenv("IDADIR", os.path.dirname(other))
-        with gui(target, create=True) as (right, db):
+    with database(dll, create=True) as (left, _):
+        parent_dir = os.environ["IDADIR"] if headless else os.path.dirname(os.environ["IDA_GUI"])
+        if not headless:
+            monkeypatch.setenv("IDA_GUI", other)
+        monkeypatch.setenv("IDADIR", other if headless else os.path.dirname(other))
+        with database(target, create=True) as (right, db):
             call = left.server.server.registry.methods["tools/call"]
 
             def health(instance):
@@ -275,6 +277,14 @@ def test_mixed_versions(build, tmp_path, monkeypatch):
                 assert row["fields"] == dict(name=expected, type=expected), result
             assert adapters == (health(left.instance), health(right.instance))
             assert right.call("idb_save")["ok"]
+        if headless:
+            with database(db) as (again, _):
+                assert health(again.instance)==adapters[1]
+                observed=argument(again)
+                assert (observed["name"],observed["type"])==("pageIndex","PageIndex")
+                assert again.python("import ida_typeinf as t\nprint(t.get_idati().get_named_type('Page').get_size())")=="8"
+            monkeypatch.setenv("IDADIR", parent_dir)
+            return
         import copy
         import time
         from ida_multi_mcp.health import is_process_alive
