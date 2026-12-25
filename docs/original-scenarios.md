@@ -27,8 +27,8 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 153 | Format composite enum masks | 9.2 + 9.5 · `test_field_masks` · ordinary, composite and inverted member masks |
 | 155 | Reconstruct generated instruction sequences | 9.2 + 9.5 · `test_generated_bytes` · parameterized emission and Capstone readback |
 | 165 | Preserve caller names or undo an unsafe change | 9.2 + 9.5 · `test_preserve_return_change` · bool to int, named slot and failed batch rollback |
-| 168/171 | Resolve different arities and narrow Win64 stack arguments | Pending |
+| 168/171 | Resolve different arities and narrow Win64 stack arguments | 9.2 + 9.5 · `test_different_arity`, `test_narrow_stack` · outgoing stores retained, 8 versus 3 arguments and two narrow Win64 slots after reopen |
 | 175/198 | Separate automatically merged register lifetimes | 9.2 + 9.5 · `test_merged_rdx` · automatic merge, scanner, typed branch and join, reopen, two layouts |
-| 179 | Recover dispatch through an array of table pointers | Pending |
+| 179 | Recover dispatch through an array of table pointers | 9.2 + 9.5 · `test_virtual_array` · derived slot through *self->current, operand override alone left a raw call |
 | 185 | Select local types by position or register | 9.2 + 9.5 · `test_selectors` |
 | 191/192 | Split argument homes and constructor lifetimes | 9.2 + 9.5 · `test_stack_lifetimes` · Win64 home and by-reference constructor, typed readback after reopen |

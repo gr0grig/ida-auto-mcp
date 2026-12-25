@@ -624,6 +624,10 @@
           "type": "boolean",
           "description": "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
         },
+        "force_abi": {
+          "type": "boolean",
+          "description": "Pin reviewed fixed Win64 call types before argument recovery when outgoing stack writes interfere. Requires sites, persistent plugin and undo for apply."
+        },
         "replace_override": {
           "type": "boolean",
           "description": "Allow replacing existing call operand types only at explicitly selected sites"
@@ -5220,6 +5224,31 @@
         "struct",
         "field",
         "name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "resolve_virtual_call",
+    "description": "Resolve a raw method call via a dereferenced receiver such as (*self->current)->vtbl. Require a matching receiver, exact constant slot offset, base table prefix and function pointer signature. Confirm in fresh pseudocode. Persists an IDB-local Hex-Rays repair and operand type, undoable as one edit.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "site": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "site",
+        "table"
       ]
     },
     "outputSchema": {

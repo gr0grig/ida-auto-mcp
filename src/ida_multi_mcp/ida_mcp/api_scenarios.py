@@ -148,3 +148,39 @@ def join_string_items(start: str, end: str, preview: bool = True, require_refs: 
                 raise IDAError("Unexpected string extent")
 
     return api_formats._undoable(result, commit)
+
+
+@tool
+@idasync
+def resolve_virtual_call(site: str, table: str, preview: bool = True) -> dict:
+    """Resolve a raw method call via a dereferenced receiver such as (*self->current)->vtbl. Require a matching receiver, exact constant slot offset, base table prefix and function pointer signature. Confirm in fresh pseudocode. Persists an IDB-local Hex-Rays repair and operand type, undoable as one edit."""
+    import ida_hexrays as h
+    from . import api_workflow as w, api_types, ctree_repairs
+
+    address = parse_address(site)
+    cf = w._tree(address)
+    found = [i.cexpr for i in cf.treeitems if i.op == h.cot_call and i.ea == address]
+    row = ctree_repairs.virtual_slot(found[0], table) if len(found) == 1 else None
+    if not row:
+        return dict(applied=False, reason="No unambiguous matching virtual slot")
+    result = dict(row, preview=preview, applied=False, before=found[0].dstr())
+    if preview:
+        return result
+
+    def commit():
+        edit = dict(kind="callsite", addr=site, ty=row["ty"])
+        r = api_types.set_type.__wrapped__(edit)[0]
+        if not r.get("ok"):
+            raise IDAError(r.get("error", "Operand readback failed"))
+        ctree_repairs.save(cf.entry_ea, "virtual", [row])
+        after = w._tree(cf.entry_ea)
+        calls = [i.cexpr for i in after.treeitems if i.op == h.cot_call and i.ea == address]
+        if (
+            len(calls) != 1
+            or calls[0].x.op != h.cot_memptr
+            or "->" + row["slot"] + "(" not in calls[0].dstr()
+        ):
+            raise IDAError("Named slot not visible in fresh pseudocode")
+        result["after"] = calls[0].dstr()
+
+    return api_formats._undoable(result, commit)

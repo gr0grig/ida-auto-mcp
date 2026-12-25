@@ -15,6 +15,7 @@ from .sync import IDAError
 
 _NODE = "$ ida_auto_mcp.ctree.v1"
 _hook = None
+_pending = {}
 
 
 def _digest(ea):
@@ -150,7 +151,48 @@ def _insert_store(cf, record):
         block.insert(it, stmt)
 
 
+def _restore_win64_cc(cf, saved):
+    """build_callinfo can emit stdcall on Win64. Require identical non-CC type details."""
+    import ida_nalt
+    import ida_typeinf as ti
+    from . import compat
+
+    for call in _tree_items(cf)[0]:
+        if call.op != h.cot_call:
+            continue
+        row = _pending.get(call.ea) or saved.get(hex(call.ea))
+        if not row:
+            continue
+        op = ti.tinfo_t()
+        if not ida_nalt.get_op_tinfo(op, call.ea, 0) or not op.is_funcptr() or str(op) != row["type"]:
+            continue
+        expected = op.get_pointed_object()
+        actual = call.a.functype
+        if actual.equals_to(expected) or len(call.a) != expected.get_nargs():
+            continue
+        d, w = ti.func_type_data_t(), ti.func_type_data_t()
+        if not actual.get_func_details(d, ti.GTD_NO_ARGLOCS) or not expected.get_func_details(
+            w, ti.GTD_NO_ARGLOCS
+        ):
+            continue
+        if (
+            compat.SDK.calling_convention(d) != ti.CM_CC_STDCALL
+            or compat.SDK.calling_convention(w) != ti.CM_CC_FASTCALL
+        ):
+            continue
+        d.set_cc(ti.CM_CC_FASTCALL)
+        test = ti.tinfo_t()
+        if test.create_func(d) and test.equals_to(expected):
+            call.a.functype = expected
+            if call.x.op == h.cot_cast:
+                call.x.type = op
+
+
 def _repair(cf, edits):
+    if edits.get("virtual"):
+        for expr in _tree_items(cf)[0]:
+            if expr.op == h.cot_call and (row := edits["virtual"].get(hex(expr.ea))):
+                virtual_slot(expr, row["table"], True)
     for record in edits.get("registers", {}).values():
         _split_branch(cf, record)
     for record in edits.get("stores", {}).values():
@@ -163,10 +205,39 @@ def install():
         return
 
     class Hooks(h.Hexrays_Hooks):
+        def build_callinfo(self, block, output):
+            # Supply the reviewed ABI before argument recovery consumes outgoing stores.
+            import ida_nalt
+            import ida_typeinf as ti
+
+            ea = block.mba.entry_ea
+            site = block.tail.ea
+            edit = _pending.get(site)
+            if not edit:
+                saved = _read(ea)
+                edit = saved.get("calls", {}).get(hex(site))
+                if not edit or saved.get("digest") != _digest(ea):
+                    return
+            operand = ti.tinfo_t()
+            if (
+                ida_nalt.get_op_tinfo(operand, site, 0)
+                and operand.is_funcptr()
+                and str(operand) == edit["type"]
+            ):
+                fn = operand.get_pointed_object()
+                if not fn.is_vararg_cc():
+                    output.swap(fn)
+                    if site in _pending:
+                        edit["confirmed"] = True
+
         def maturity(self, cf, stage):
             if stage == h.CMAT_FINAL:
                 edits = _read(cf.entry_ea)
-                if edits and edits.get("digest") == _digest(cf.entry_ea):
+                if edits and edits.get("digest") != _digest(cf.entry_ea):
+                    edits = {}
+                if _pending or edits.get("calls"):
+                    _restore_win64_cc(cf, edits.get("calls", {}))
+                if edits:
                     _repair(cf, edits)
             return 0
 
@@ -330,3 +401,129 @@ def _split_branch(cf, record):
     end.op = h.cit_expr
     end.cexpr = copy
     block.push_back(end)
+
+
+def _access_key(expr):
+    """Compare pure dereference paths, ignoring only representation casts."""
+    from .api_decomp_scan import _bare
+
+    node = _bare(expr)
+    if node.op == h.cot_var:
+        return ("var", node.v.idx)
+    if node.op in (h.cot_memptr, h.cot_memref, h.cot_ptr, h.cot_idx):
+        inner = _access_key(node.x)
+        if inner is None:
+            return
+        if node.op == h.cot_idx:
+            if node.y.op != h.cot_num:
+                return
+            return ("index", inner, node.y.numval() * node.type.get_size())
+        return (node.op, inner, node.m if node.op != h.cot_ptr else 0, node.type.get_size())
+
+
+def _member_ptr(expr, field, ea):
+    result = h.cexpr_t()
+    result.op = h.cot_memptr
+    result.ea = ea
+    result.x = expr
+    result.m = field.offset // 8
+    result.ptrsize = field.type.get_size()
+    result.type = field.type
+    return result
+
+
+def virtual_slot(call, table, apply=False):
+    from .api_decomp_scan import _bare
+    from .utils import get_type_by_name
+    import ida_typeinf as ti
+
+    target = _bare(call.x)
+    if target.op != h.cot_ptr or not len(call.a):
+        return
+    address = _bare(target.x)
+    if address.op != h.cot_add or address.y.op != h.cot_num:
+        return
+    off = address.y.numval()
+    if address.x.type.is_ptr():
+        off *= address.x.type.get_ptrarr_objsize()
+    load = _bare(address.x)
+    if load.op != h.cot_ptr:
+        return
+    receiver = _bare(call.a[0])
+    path = _access_key(receiver)
+    if not path or path != _access_key(load.x) or not receiver.type.is_ptr():
+        return
+    owner = receiver.type.get_pointed_object()
+    derived = get_type_by_name(table)
+    if not owner.is_struct() or not derived.is_struct():
+        return
+    _, vptr = owner.get_udm_by_offset(0)
+    _, member = derived.get_udm_by_offset(off * 8)
+    if (
+        not vptr
+        or vptr.offset
+        or not vptr.type.is_ptr()
+        or not member
+        or member.offset != off * 8
+        or not member.type.is_funcptr()
+    ):
+        return
+    base = vptr.type.get_pointed_object()
+    _, prefix = derived.get_udm_by_offset(0)
+    if not base.equals_to(derived) and not (prefix and prefix.offset == 0 and base.equals_to(prefix.type)):
+        return
+    fn = member.type.get_pointed_object()
+    if fn.get_nargs() != len(call.a) or not fn.get_nth_arg(0).equals_to(receiver.type):
+        return
+    if apply:
+        if not fn.equals_to(call.a.functype):
+            return
+        pointer = ti.tinfo_t()
+        if not pointer.create_ptr(derived):
+            return
+        source = _member_ptr(h.cexpr_t(receiver), vptr, load.ea)
+        call.x.assign(_member_ptr(_cast(source, pointer), member, target.ea))
+    return dict(site=hex(call.ea), table=table, slot=member.name, offset=off, ty=str(member.type))
+
+
+def pin_calls(edits, evidence, preview):
+    from . import api_formats, api_types
+    from .utils import get_type_by_name
+
+    result = dict(preview=preview, evidence=evidence, results=[])
+
+    def execute():
+        install()
+        targets = {}
+        try:
+            for edit in edits:
+                site = int(edit["addr"], 0)
+                pointer = get_type_by_name(edit["ty"])
+                if not pointer.is_funcptr() or pointer.get_pointed_object().is_vararg_cc():
+                    raise IDAError("Expected a fixed-arity function pointer")
+                record = dict(type=str(pointer), site=hex(site))
+                _pending[site] = record
+                targets.setdefault(ida_funcs.get_func(site).start_ea, []).append(record)
+                edit["verify_arity"] = True
+            rows = api_types.set_type.__wrapped__(edits, atomic_calls=True)
+            result["results"] = rows
+            if not all(row.get("ok") for row in rows):
+                if preview:
+                    return
+                raise IDAError("Call type readback failed")
+            for site, record in _pending.items():
+                if not record.pop("confirmed", False):
+                    raise IDAError(f"ABI callback not reached at {site:#x}")
+            result["confirmed"] = True
+            if not preview:
+                for ea, records in targets.items():
+                    save(ea, "calls", records)
+        finally:
+            _pending.clear()
+            for ea in targets:
+                h.mark_cfunc_dirty(ea)
+
+    if preview:
+        execute()
+        return result
+    return api_formats._undoable(result, execute)

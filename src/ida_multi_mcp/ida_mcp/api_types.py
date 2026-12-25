@@ -824,7 +824,9 @@ def _set_callsite_group(edits):
             requested = pointer.get_pointed_object()
             exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
             discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
-            if not saved or not stored.equals_to(pointer) or not (exact or discarded):
+            wrong_count=(len(calls)==1 and not requested.is_vararg_cc() and
+                         calls[0].a.size()!=requested.get_nargs() and edit.get("verify_arity"))
+            if not saved or not stored.equals_to(pointer) or not (exact or discarded) or wrong_count:
                 details = [f"Requested {requested}"]
                 if not saved or not stored.equals_to(pointer):
                     details.append(f"Stored {stored}" if saved else "No stored operand type")

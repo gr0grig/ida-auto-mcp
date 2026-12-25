@@ -1433,6 +1433,10 @@ def apply_call_types(
     repair_stack: Annotated[
         bool, "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
     ] = False,
+    force_abi: Annotated[
+        bool,
+        "Pin reviewed fixed Win64 call types before argument recovery when outgoing stack writes interfere. Requires sites, persistent plugin and undo for apply.",
+    ] = False,
     replace_override: Annotated[
         bool, "Allow replacing existing call operand types only at explicitly selected sites"
     ] = False,
@@ -1443,6 +1447,13 @@ def apply_call_types(
         raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
     from .recovery_extended import call_analysis, call_source, corrected_pointer
 
+    if force_abi and not (
+        sites
+        and ida_ida.inf_is_64bit()
+        and ida_ida.inf_get_filetype() == ida_ida.f_PE
+        and ida_ida.inf_get_procname() == "metapc"
+    ):
+        raise IDAError("Select exact Win64 call sites")
     if replace_override and not sites:
         raise IDAError("Select exact sites before replacing operand types")
     if (repair_stack or convention) and (not sites or by_value):
@@ -1491,12 +1502,18 @@ def apply_call_types(
                     expression=_text(expr, cf),
                 )
             )
-            if not stored or (replace_override and str(current) != ty):
+            if not stored or (replace_override and str(current) != ty) or (force_abi and str(current) == ty):
                 edits.append(
                     dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview, verify_narrow=fixed)
                 )
     if len(edits) > 100:
         raise IDAError("Narrow the selection to at most 100 call sites")
+    if force_abi:
+        from .ctree_repairs import pin_calls
+
+        if allowed != {int(e["addr"], 0) for e in edits}:
+            raise IDAError("Unmatched site or protected operand")
+        return pin_calls(edits, evidence, preview)
     return dict(
         preview=preview,
         evidence=evidence,

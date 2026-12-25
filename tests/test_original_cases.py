@@ -833,3 +833,173 @@ dual endp
             "split_register_local" in x["evidence"]
             for x in c.scan(addrs=ea, kinds="type_conflict")["findings"]
         )
+
+
+def test_virtual_array(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """.code
+useSlot proc
+  sub rsp,28h
+  mov rax,[rcx+8]
+  mov rcx,[rax]
+  mov rax,[rcx]
+  call qword ptr [rax+10h]
+  add eax,1
+  add rsp,28h
+  ret
+useSlot endp
+""",
+        "useSlot",
+    )
+    with database(dll, create=True) as (c, path):
+        a = c.exports = exports(c)
+        c.declare(
+            "struct Plugin;",
+            "struct BaseTable { void *open; void *close; };",
+            "struct Plugin { BaseTable *vtbl; };",
+            "struct DerivedTable { BaseTable base; int (__fastcall *init)(Plugin *obj,int arg); };",
+            "struct Container { void *pad; Plugin **current; };",
+        )
+        c.types(useSlot="int __fastcall useSlot(Container *self,int arg)")
+        ea = a["useSlot"]
+        site = hex(int(ea, 0) + 14)
+        c.edit(
+            "set_type", edits=dict(kind="callsite", addr=site, ty="int (__fastcall *)(Plugin *obj, int arg)")
+        )
+        assert "**(_QWORD **)self->current" in c.code("useSlot")
+        assert not c.call("resolve_virtual_call", site=site, table="BaseTable")["applied"]
+        kw = dict(site=site, table="DerivedTable")
+        assert c.call("resolve_virtual_call", **kw)["slot"] == "init"
+        r = c.call("resolve_virtual_call", **kw, preview=False)
+        assert r["applied"], r
+        c.call("idb_save")
+    with database(path) as (c, _):
+        code = c.call("decompile", addr=ea)["code"]
+        assert "(*self->current)->vtbl" in code and "->init(*self->current, arg)" in code, code
+
+
+@pytest.fixture
+def call_dll(build, tmp_path):
+    return assemble(
+        tmp_path,
+        """.code
+wide proc
+  mov eax,ecx
+  add eax,r8d
+  ret
+wide endp
+callPair proc
+  sub rsp,48h
+  mov dword ptr [rsp+38h],8
+  mov dword ptr [rsp+30h],7
+  mov dword ptr [rsp+28h],6
+  mov dword ptr [rsp+20h],5
+  mov r9d,4
+  mov r8d,3
+  mov edx,2
+  mov ecx,1
+  call wide
+  mov dword ptr [rsp+38h],18
+  mov dword ptr [rsp+30h],17
+  mov dword ptr [rsp+28h],16
+  mov dword ptr [rsp+20h],15
+  lea rdx,[rsp+20h]
+  mov r9d,14
+  mov r8d,13
+  mov ecx,11
+  call wide
+  add rsp,48h
+  ret
+callPair endp
+callStack proc
+  sub rsp,38h
+  mov rax,rcx
+  mov dword ptr [rsp+20h],edx
+  mov dword ptr [rsp+28h],r8d
+  mov r9d,4
+  mov r8d,3
+  mov edx,2
+  lea rcx,[rsp+20h]
+  lea rdx,[rsp+28h]
+  call rax
+  add rsp,38h
+  ret
+callStack endp
+""",
+        "wide callPair callStack",
+    )
+
+
+def prepare_calls(c):
+    a = c.exports = exports(c)
+    c.declare(
+        "typedef int (__fastcall *LongOp)(int,int,int,int,__int64,__int64);",
+        "typedef int (__fastcall *ShortOp)(int,int,int);",
+    )
+    c.types(
+        wide="int __fastcall wide(int,int,int,int,int,int,int,int)",
+        callStack="int __fastcall callStack(LongOp op, int cancel,int verify)",
+    )
+
+    def sites(n):
+        return c.python(
+            f"print(' '.join(hex(i) for i in idautils.FuncItems({a[n]}) if idc.print_insn_mnem(i)=='call'))"
+        ).split()
+
+    s0, s1 = sites("callPair")
+    (s2,) = sites("callStack")
+    return a, s0, s1, s2
+
+
+def test_different_arity(call_dll):
+    with database(call_dll, create=True) as (c, path):
+        a, s0, s1, _ = prepare_calls(c)
+        assert "15, 16, 17, 18" in c.code("callPair")
+        args = dict(
+            addrs=a["callPair"], by_value={"11": "ShortOp"}, callee=a["wide"], sites=[s1], force_abi=True
+        )
+        preview = c.call("apply_call_types", **args)
+        assert preview.get("confirmed") and preview["results"][0]["argument_count"] == 3, preview
+        assert "15, 16, 17, 18" in c.code("callPair")
+        out = c.call("apply_call_types", **args, preview=False)
+        assert out["applied"] and out["confirmed"], out
+        c.call("idb_save")
+    with database(path) as (c, _):
+        counts = c.python(f"""import ida_hexrays as h
+cf=h.decompile({a["callPair"]},None,h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+print([(i.ea,len(i.cexpr.a)) for i in cf.treeitems if i.op==h.cot_call])""")
+        assert counts == str([(int(s0, 0), 8), (int(s1, 0), 3)]), counts
+        code = c.call("decompile", addr=a["callPair"])["code"]
+        assert " = 18;" in code and " = 15;" in code, code
+
+
+def test_narrow_stack(call_dll):
+    with database(call_dll, create=True) as (c, path):
+        a, _, _, site = prepare_calls(c)
+        addr = a["callStack"]
+        c.edit("set_type", edits=dict(addr=site, kind="callsite", ty="LongOp"))
+        rows = c.call("list_locals", addr=addr)["locals"]
+        c.edit(
+            "set_type",
+            edits=[
+                dict(kind="local", addr=addr, local_id=x["local_id"], ty="int")
+                for x in rows
+                if x.get("stack_offset") in (32, 40) and x["width"] == 8
+            ],
+        )
+        code = c.code("callStack")
+        assert code.count("*(__int64 *)&") == 2, code
+        kw = dict(addrs=addr, sites=[site], repair_stack=True, replace_override=True, force_abi=True)
+        r = c.call("apply_call_types", preview=False, **kw)
+        assert r["applied"] and r["confirmed"] and r["evidence"][0]["corrected_arguments"] == [4, 5], r
+        c.call("idb_save")
+    with database(path) as (c, _):
+        code = c.call("decompile", addr=addr)["code"]
+        assert (
+            "cancel, verify)" in " ".join(code.split())
+            and "OVERLAPPED" not in code
+            and "*(__int64 *)&" not in code
+        ), code
+        assert not c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
