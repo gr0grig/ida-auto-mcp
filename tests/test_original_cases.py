@@ -100,7 +100,7 @@ for i,m in enumerate(d):
     f=t.func_type_data_t()
     assert m.type.get_pointed_object().get_func_details(f)
     try: cc=f.get_explicit_cc()
-    except AttributeError: cc=f.get_cc()
+    except AttributeError: cc=f.get_cc() if hasattr(f,"get_cc") else f.cc & t.CM_CC_MASK
     assert cc==t.CM_CC_FASTCALL and len(f)==2 and f[1].type.is_ptr()
 print(len(d))""")
             == "177"

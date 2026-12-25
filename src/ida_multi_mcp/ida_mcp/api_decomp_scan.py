@@ -885,7 +885,7 @@ def _ucrt_heap_call(name, call):
     if details is None or len(details) != arity or details.is_vararg_cc():
         return False
     if (ida_ida.inf_is_32bit_exactly() and ida_ida.inf_get_procname() == "metapc"
-            and details.get_explicit_cc() != ida_typeinf.CM_CC_CDECL):
+            and compat.SDK.calling_convention(details) != ida_typeinf.CM_CC_CDECL):
         return False
     result = details.rettype
     if not result.is_ptr() or not result.get_pointed_object().is_void():

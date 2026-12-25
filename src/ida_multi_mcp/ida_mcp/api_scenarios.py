@@ -44,9 +44,9 @@ def table_convention(
         old = compat.SDK.calling_convention(d)
         if old == choices[convention] or source and old != choices[source]:
             continue
-        if d.is_vararg_cc() or d.is_user_cc() or old not in choices.values():
+        if d.is_vararg_cc() or compat.SDK.user_convention(d) or old not in choices.values():
             raise IDAError(f"Unsupported field convention in {m.name}")
-        d.set_cc(choices[convention])
+        compat.SDK.set_convention(d, choices[convention])
         f, p = ti.tinfo_t(), ti.tinfo_t()
         if not f.create_func(d) or not p.create_ptr(f) or p.get_size() * 8 != m.size:
             raise IDAError(f"Cannot safely rebuild {m.name}")

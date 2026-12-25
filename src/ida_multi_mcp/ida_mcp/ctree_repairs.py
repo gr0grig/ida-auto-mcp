@@ -180,7 +180,7 @@ def _restore_win64_cc(cf, saved):
             or compat.SDK.calling_convention(w) != ti.CM_CC_FASTCALL
         ):
             continue
-        d.set_cc(ti.CM_CC_FASTCALL)
+        compat.SDK.set_convention(d, ti.CM_CC_FASTCALL)
         test = ti.tinfo_t()
         if test.create_func(d) and test.equals_to(expected):
             call.a.functype = expected

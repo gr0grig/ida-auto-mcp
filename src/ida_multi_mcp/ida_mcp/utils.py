@@ -489,7 +489,7 @@ def resolve_function_name(name: str) -> int:
     details = ida_typeinf.func_type_data_t()
     if not tif.get_func_details(details):
         return bad
-    actual_cc = details.get_explicit_cc()
+    actual_cc = compat.SDK.calling_convention(details)
     if ida_typeinf.decorate_name(decorated, False, actual_cc, tif) == name:
         return ea
     return bad

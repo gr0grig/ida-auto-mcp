@@ -236,19 +236,20 @@ def convention_findings(scan, call):
 
 
 def corrected_pointer(cf, call, ptr, cc, stack):
+    from . import compat
     typ = function_type(ptr)
     details = ti.func_type_data_t()
     if (
         not typ
         or not typ.get_func_details(details, ti.GTD_NO_ARGLOCS)
         or details.is_vararg_cc()
-        or details.is_user_cc()
+        or compat.SDK.user_convention(details)
     ):
         raise ValueError("A fixed standard calling convention is required")
     if cc:
         if ida_ida.inf_get_procname() != "metapc" or cc not in ("cdecl", "fastcall", "stdcall", "thiscall"):
             raise ValueError("Select cdecl, fastcall, stdcall or thiscall on x86/x64")
-        details.set_cc(getattr(ti, "CM_CC_" + cc.upper()))
+        compat.SDK.set_convention(details, getattr(ti, "CM_CC_" + cc.upper()))
     changes = []
     if stack:
         from .utils import get_type_by_name

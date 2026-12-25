@@ -114,6 +114,13 @@ class SdkAdapter:
         getter = getattr(details, "get_explicit_cc", None) or getattr(details, "get_cc", None)
         return getter() if getter else details.cc
 
+    @staticmethod
+    def set_convention(details, convention):
+        details.set_cc(convention)
+
+    def user_convention(self, details):
+        return details.is_user_cc()
+
     def frame_type(self, frame):
         if self.version != (0, 0, 0) and self.version < (9, 0, 0):
             return None
@@ -133,6 +140,40 @@ class Ida92(SdkAdapter):
         if candidate is not None and candidate.is_func():
             return candidate
         return super()._signature(text, original)
+
+
+class Ida91(Ida92):
+    """9.1 stores convention and memory model together in cm_t."""
+    name = "ida-9.1"
+
+    def calling_convention(self, details):
+        return details.cc & self.types.CM_CC_MASK
+
+    def set_convention(self, details, convention):
+        details.cc = (details.cc & ~self.types.CM_CC_MASK) | convention
+
+    def user_convention(self, details):
+        return self.types.is_user_cc(details.cc)
+
+
+class Ida93(Ida92):
+    """The 9.3 SDK provides both explicit and resolved convention getters."""
+    name = "ida-9.3"
+
+
+class Ida94(Ida93):
+    """Use the 9.3 API family until the 9.5 PDB and text changes."""
+    name = "ida-9.4"
+
+    def pseudocode_text(self, lines, line):
+        # 9.4 brackets parameter hints with synthetic addresses, without
+        # the semantic spans used by 9.5. Keep real comments and literals.
+        if ":" in line:
+            marker = lines.SCOLOR_ON + lines.SCOLOR_ADDR
+            start = re.escape(marker) + r"000000008[0-9A-Fa-f]{7}" + re.escape(lines.SCOLOR_ON + lines.SCOLOR_AUTOCMT)
+            end = lines.SCOLOR_OFF + lines.SCOLOR_AUTOCMT + marker + "0000000080000000 "
+            line = re.sub(start + r"[\w$]+:" + re.escape(end), "", line)
+        return lines.tag_remove(line)
 
 
 class Ida95(SdkAdapter):
@@ -181,7 +222,7 @@ class Ida95(SdkAdapter):
         return super()._signature(text, original)
 
 
-_ADAPTERS = {(9, 2): Ida92, (9, 5): Ida95}
+_ADAPTERS = {(9, 1): Ida91, (9, 2): Ida92, (9, 3): Ida93, (9, 4): Ida94, (9, 5): Ida95}
 
 
 def select_sdk(kernel, types) -> SdkAdapter:

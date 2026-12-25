@@ -3060,7 +3060,8 @@ def callback(ty):
     signature(ty.get_pointed_object())
 def signature(ty):
     d = details(ty)
-    assert d.get_explicit_cc() == t.CM_CC_{"STDCALL" if architecture == "x86" else "FASTCALL"}, str(ty)
+    cc = d.get_explicit_cc() if hasattr(d, "get_explicit_cc") else d.cc & t.CM_CC_MASK
+    assert cc == t.CM_CC_{"STDCALL" if architecture == "x86" else "FASTCALL"}, str(ty)
     assert d.rettype.is_signed() and d.rettype.get_size() == 4 and len(d) == 2, str(ty)
     job = d[0].type.get_pointed_object()
     assert job.get_final_type_name() == 'Job' and job.is_const() and d[1].type.is_signed() and d[1].type.get_size() == 4, str(ty)
