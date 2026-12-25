@@ -1,11 +1,11 @@
 # SSOT TODO
 
-Last updated: 2026-02-17
+Last updated: 2026-12-25
 Status: Active
 
 ## Governance Alignment
 - [ ] Detail version/compatibility policy (v1.x vs v2) in Contracts documents
-- [ ] Explicitly pin the Contracts reference version in Architecture documents
+- [x] Link active architecture notes to the [versioned contract references](architectures/00_INDEX.md).
 - [ ] Split Decisions documents per ADR (currently INDEX-centric)
 
 ## Engineering Follow-ups

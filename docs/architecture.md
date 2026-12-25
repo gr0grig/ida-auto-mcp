@@ -1,88 +1,46 @@
 # Architecture
 
-Last updated: 2026-12-03
-[Documentation index](README.md)
+Last updated: 2026-12-25
 
-## Architecture
+[Documentation index](README.md) · [Component notes](.ssot/architectures/00_INDEX.md) · [Contracts](.ssot/contracts/INDEX.md)
 
-### Instance Registry
+## Request path
 
-Location:
-- macOS/Linux: `~/.ida-mcp/instances.json`
-- Windows: `%USERPROFILE%\.ida-mcp\instances.json`
+```text
+MCP client
+  └─ stdio → ida-auto-mcp
+               ├─ local services (guide, registry, output cache)
+               └─ router → loopback HTTP /mcp → selected IDA process
+                                                  ├─ GUI plugin
+                                                  └─ or IDA Library worker
+```
 
-Each registered instance includes:
-- **id** — 4-char instance identifier (k7m2, px3a, etc.)
-- **pid** — Process ID of the IDA Pro instance
-- **host** — Always 127.0.0.1 (localhost)
-- **port** — Dynamically assigned HTTP port
-- **binary_name** — Filename (malware.exe, driver.dll, etc.)
-- **binary_path** — Full path to binary
-- **arch** — Architecture (x86_64, x86, arm64, etc.)
-- **registered_at** — Timestamp when instance registered
-- **last_heartbeat** — Last heartbeat check timestamp
+The [central server](../src/ida_multi_mcp/server.py) handles discovery, local commands and orchestration. The [router](../src/ida_multi_mcp/router.py) forwards individual worker requests. A cross-build comparison can involve several routed calls, each with a specific destination. The [tool index](tool-index.md) groups the commands by execution location.
 
-### IDA Plugin Directory
+## Workers and registration
 
-- macOS/Linux: `~/.idapro/plugins/`
-- Windows: `%APPDATA%\Hex-Rays\IDA Pro\plugins\`
+| Worker | Creation | Lifetime |
+| --- | --- | --- |
+| GUI | IDA loads the [plugin](../src/ida_multi_mcp/plugin/ida_multi_mcp.py) when opened interactively or via [gui_open](../src/ida_multi_mcp/tools/database.py). | The plugin registers the open database. A database switch or restart can change the registration. |
+| Headless | The [manager](../src/ida_multi_mcp/idalib_manager.py) starts an [IDA Library process](../src/ida_multi_mcp/idalib_worker.py) per database. | Normally tied to its manager. On Windows, an explicitly persistent worker can outlive it. |
 
-### Request Routing
+The [registry](../src/ida_multi_mcp/registry.py) connects processes through a shared JSON file. The default is `~/.ida-mcp/instances.json`. See [Registry v1.7](.ssot/contracts/registry_contract.md) for path overrides, reconnects and startup guards.
 
-1. MCP client calls a tool (e.g., `decompile`) with required `instance_id` parameter
-2. Server routes to the target instance via HTTP JSON-RPC
-3. IDA instance processes the request
-4. Result returned to client
+An [instance ID](../src/ida_multi_mcp/instance_id.py) derives from the PID, listener port and database path. It normally has four base36 characters and may grow on collision. Reopening the same file can produce a new ID. Keep the absolute IDB path for reconnection and use the current ID for routing.
 
-### Health Monitoring
+Startup [health checks](../src/ida_multi_mcp/health.py) expire dead processes and can rediscover GUI listeners. A delayed heartbeat or unanswered ping alone does not establish process death. [Startup recovery](troubleshooting.md#database-startup) handles an incomplete packed database load before normal work begins.
 
-- Each IDA instance sends a heartbeat every 60 seconds
-- Stale instances (no heartbeat for 2+ minutes) are automatically cleaned up
-- On server startup, dead processes are removed from the registry
-- If an instance crashes, subsequent requests get a helpful error message
+## Identity and execution
 
-### Binary Change Detection
+The [identity reader](../src/ida_multi_mcp/identity.py) uses the original input digest recorded in the database. Two copies of the same IDB can share that digest while containing different edits. Check the database path as well as the input identity. [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity) defines verification, caching and the limited recovery exceptions.
 
-Uses dual-strategy detection:
+The server can dispatch independent requests concurrently. [Worker synchronization](../src/ida_multi_mcp/ida_mcp/sync.py) schedules IDA operations on the main thread. A long SDK call can delay other requests to that worker. Use one agent per database and separate workers for independent test copies.
 
-**Primary (Fast)** — IDA event hooks trigger immediately when binary changes
-**Fallback (Safe)** — Every tool call verifies binary hasn't changed, handles hook failures
+The server tracks each forwarded request so cancellation reaches the correct operation. Native cancellation is cooperative. Check for completed writes before retrying. See [Routing v2.2](.ssot/contracts/routing_contract.md#request-cancellation) and [operation diagnostics](troubleshooting.md#an-operation-appears-stuck).
 
-When a binary change is detected:
-- Old instance ID is marked as expired
-- New instance registers with new ID
-- LLM receives helpful message with replacement ID
+## Discovery and state
 
-## Instance IDs Explained
-
-Instance IDs are 4-character base36 strings (0-9, a-z) like `k7m2`, `px3a`, `9bf1`.
-
-**Why 4 characters?**
-- Short and readable
-- 1.68 million combinations (collision-free for typical use)
-- Auto-expands to 5 characters if collision detected
-
-**How are they generated?**
-- Based on: process ID, port, and IDB file path
-- Same binary reopened = same ID (deterministic)
-- Binary replaced/changed = new ID (automatic)
-
-**What happens when you change binaries?**
-When you open a different binary in an IDA instance:
-1. Old instance expires (e.g., `k7m2` → expired)
-2. New instance registers (e.g., `b12`)
-3. If LLM tries to use old ID, you get a helpful error with the replacement ID
-
-## Design Decisions
-
-| Decision | Rationale |
-|----------|-----------|
-| Port 0 (auto-assigned) | Eliminates port conflicts, scales to unlimited instances |
-| 4-char base36 IDs | Short, readable, 1.68M combinations, easy to remember |
-| File-based registry | Simple, cross-process, debuggable, no database dependency |
-| Dynamic tool discovery | Future-proof, automatic updates, no hardcoded tool list |
-| Dual binary-change detection | Robust fallback if IDA hooks fail |
-| Subprocess-per-binary (idalib) | True parallelism, crash isolation, no in-process DB switching |
-| compat.py shims | Single source for IDA 8.5–9.3 API differences |
-| Worker pool for stdio dispatch | Instances are separate processes; serializing at the router wasted that. Only stdout writes are locked (`IDA_MCP_STDIO_WORKERS`) |
-| Deadline fires IDA's `set_cancelled()` | A Python-level timeout cannot preempt a C SDK call; IDA's own cancel flag can (`IDA_MCP_CANCEL_GRACE_SEC`) |
+- The [installed catalogue](../src/ida_multi_mcp/ida_tool_schemas.json) supplies bundled worker schemas even with no open database. Connected workers can add extensions. Each worker selects its own [SDK adapter](../src/ida_multi_mcp/ida_sdk.py). See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#worker-sdk-selection).
+- The server reads the [recovery guide](../src/ida_multi_mcp/recovery-guide.md) at startup. Clients can request [the same text in pages](tools.md#get_instructionsoffset0-size3500).
+- The [output cache](../src/ida_multi_mcp/cache.py) belongs to the central process. [Python contexts](../src/ida_multi_mcp/ida_mcp/api_python.py) belong to an open database in its worker. Reconnecting a client can preserve those contexts. Closing the database invalidates them. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#python-execution-contexts).
+- Changes persist through [database saves](tools.md#idb_saveinstance_id-path). For a separate backup or verification of saved annotations, follow the [session checklist](recovery-workflows.md#session-checklist).

@@ -10,7 +10,7 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 1. Close P0/P1 stability issues together with contracts and tests.
 2. Regularly review the governance gates (SSOT precedence, consistency, absolute-date, traceability).
 3. Automate the doc-code consistency verification routine (pre-release).
-4. Track the [eight reproduced recovery gaps and partial coverage](../remaining-recovery-work.md) against the original scenarios on both supported test releases.
+4. Keep the [worker coverage table](../tool-test-coverage.csv) aligned with the [bundled catalogue](../../src/ida_multi_mcp/ida_tool_schemas.json) and record new results separately from the [six-release regression](../remaining-recovery-work.md#full-gui-and-headless-regression).
 
 ## Implemented
 - [Original recovery scenarios](../original-scenarios.md) cover callback tables, data layouts, transfer after closing the source database, lifetime splits and call-site fixes. See the [tools](../../src/ida_multi_mcp/ida_mcp/api_scenarios.py), [Hex-Rays callbacks](../../src/ida_multi_mcp/ida_mcp/ctree_repairs.py) and [headless cases](../../tests/test_original_cases.py).

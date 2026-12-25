@@ -6,7 +6,7 @@ The [original recovery scenarios](original-scenarios.md) and this follow-up use 
 
 ## Full GUI and headless regression
 
-The Windows suite collected 1,596 cases per release and mode. Counts below use the latest result for each case, including targeted reruns after fixes. They include shared Python tests. The [tool coverage table](tool-test-coverage.csv) lists one example pytest case per mode for each of the 126 IDA worker tools in the [catalogue](../src/ida_multi_mcp/ida_tool_schemas.json). Coverage requires an observed structured reply without a transport or tool error, except for the two explicit refusals described below. A successful example does not exercise every argument combination.
+The 2026-12-25 Windows regression collected 1,596 cases per release and mode. The table records that run. Later [startup tests](#packed-database-startup-on-94-and-95) have separate results. Counts below use the latest result for each case, including targeted reruns after fixes. They include shared Python tests. The [tool coverage table](tool-test-coverage.csv) lists one example pytest case per mode for each of the 126 IDA worker tools in the [catalogue](../src/ida_multi_mcp/ida_tool_schemas.json). Coverage requires an observed structured reply without a transport or tool error, except for the two explicit refusals described below. A successful example does not exercise every argument combination.
 
 | IDA | Headless passed / skipped | GUI passed / skipped | Headless tools | GUI tools | Unexpected GUI dialogs on final runs |
 | --- | ---: | ---: | ---: | ---: | ---: |

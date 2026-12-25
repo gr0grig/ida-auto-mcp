@@ -1,24 +1,24 @@
 # 01. System Context Architecture
 
-## Governance Alignment
-- Authority order: `docs/.ssot/contracts/*` -> `docs/.ssot/PRD.md` -> `docs/.ssot/decisions/*` -> this document.
-- Contract reference baseline: `docs/.ssot/contracts/INDEX.md` (v1 baseline).
-- This document explains architecture and does not redefine contract semantics.
+Last updated: 2026-12-25
 
+[Architecture index and current contracts](00_INDEX.md)
 
 ## Purpose
-`ida-multi-mcp` unifies multiple IDA Pro instances behind a single MCP endpoint.
+`ida-auto-mcp` unifies multiple IDA Pro instances behind a single MCP endpoint.
 
 ## External Actors
 - MCP clients: Claude/Cursor/Codex, etc.
 - IDA Pro processes: each instance runs a local HTTP MCP server
-- Operators: `ida-multi-mcp --install/--list/--uninstall`
+- Operators use the [CLI](../../cli.md) for installation, verification and registry inspection.
 - Local file system: `~/.ida-mcp/instances.json`, client configuration files
 
 ## System Boundary
 - Central server process: `src/ida_multi_mcp/server.py`
 - IDA in-process plugin: `src/ida_multi_mcp/plugin/ida_multi_mcp.py`
 - IDA tool provider layer: `src/ida_multi_mcp/ida_mcp/*`
+
+The [headless manager](../../../src/ida_multi_mcp/idalib_manager.py) can start an IDA Library worker for a separate database. Both modes use the same [router](../../../src/ida_multi_mcp/router.py).
 
 ## Context Flow
 1. The IDA plugin starts an HTTP MCP server on a dynamic port (0).
@@ -31,4 +31,3 @@
 - Port-conflict avoidance
 - Safe routing (explicit `instance_id` enforcement)
 - Resilience to plugin restart / process termination
-

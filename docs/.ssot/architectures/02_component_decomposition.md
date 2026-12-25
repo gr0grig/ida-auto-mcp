@@ -1,10 +1,8 @@
 # 02. Component Decomposition
 
-## Governance Alignment
-- Authority order: `docs/.ssot/contracts/*` -> `docs/.ssot/PRD.md` -> `docs/.ssot/decisions/*` -> this document.
-- Contract reference baseline: `docs/.ssot/contracts/INDEX.md` (v1 baseline).
-- This document explains architecture and does not redefine contract semantics.
+Last updated: 2026-12-25
 
+[Architecture index and current contracts](00_INDEX.md)
 
 ## Top-level Components
 - MCP Aggregator Server: `server.py`
@@ -15,6 +13,7 @@
 - CLI/Installer: `__main__.py`
 - Plugin Runtime: `plugin/ida_multi_mcp.py`
 - IDA Tool Provider: `ida_mcp/*`
+- [Headless manager](../../../src/ida_multi_mcp/idalib_manager.py) and [worker](../../../src/ida_multi_mcp/idalib_worker.py)
 
 ## Server Internal Decomposition
 - Management tools (local): `list_instances`, `refresh_tools`, `get_cached_output`, `decompile_to_file`
@@ -31,4 +30,3 @@
 - Base analysis tools: `api_core`, `api_analysis`, `api_memory`, `api_types`, `api_modify`, `api_stack`, `api_python`
 - Extended debug tools: `api_debug` (`@ext("dbg")`)
 - Resources: `api_resources` (`ida://...`)
-

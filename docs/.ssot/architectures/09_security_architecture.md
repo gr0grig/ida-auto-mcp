@@ -1,16 +1,15 @@
 # 09. Security Architecture
 
-## Governance Alignment
-- Authority order: `docs/.ssot/contracts/*` -> `docs/.ssot/PRD.md` -> `docs/.ssot/decisions/*` -> this document.
-- Contract reference baseline: `docs/.ssot/contracts/INDEX.md` (v1 baseline).
-- This document explains architecture and does not redefine contract semantics.
+Last updated: 2026-12-25
 
+[Architecture index and current contracts](00_INDEX.md)
 
 ## Trust Boundaries
 - Default communication is localhost (127.0.0.1)
 - Enforcing explicit `instance_id` at the central server mitigates misrouting/confusion
 
 ## IDA HTTP Protections
+See the [HTTP handler](../../../src/ida_multi_mcp/ida_mcp/http.py) for request checks and the default local CORS policy.
 - `/config` POST: Origin validation
 - `/config.html` GET: Host validation
 - CSP + X-Frame-Options applied
@@ -24,4 +23,3 @@
 - Local-host threat model (malicious code within the same user session)
 - Registry file tampering can poison routing
 - Dependent on MCP client configuration file permissions/integrity
-

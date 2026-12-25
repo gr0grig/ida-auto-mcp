@@ -2,177 +2,65 @@
 
 Last updated: 2026-12-25
 
-[Documentation index](README.md)
+[Documentation index](README.md) · [Installation](installation.md) · [Session checklist](recovery-workflows.md#session-checklist)
 
-## Troubleshooting
+## Identify the failing step
 
-<details>
-<summary>"input identity changed or could not be verified" after updating</summary>
+| Symptom | First check |
+| --- | --- |
+| The client cannot initialize MCP | Run `python -m ida_multi_mcp --config` with the configured interpreter. Check the command, arguments and client log. The server can initialize without a running GUI. |
+| Instructions end mid-sentence | Call [get_instructions](tools.md#get_instructionsoffset0-size3500) until `next_offset` is null. Concatenate each `text` page without separators. |
+| A tool or parameter is missing | Call `refresh_tools()`, request `tools/list` again and check the [tool index](tool-index.md). Restart the server after changing Python code. |
+| All four `idalib_*` commands are absent | Check [IDA Library discovery](installation.md#headless-setup) in the server's environment. Choosing a Python interpreter alone does not select a native library. |
+| The tool list includes `py_eval` but the headless worker rejects it | Check `py_eval_enabled` in the open result. Use [the worker's startup option](tools.md#management-tools) only when Python execution is needed. |
+| An open IDB is missing from `list_instances()` | Compare registries and check the GUI loader. See [missing registrations](#missing-registrations). |
+| Function counts or references change | Check [analysis readiness](tools.md#analysis-readiness). Repeat only queries that used incomplete data. |
+| An output ends with a truncation notice | Use [get_cached_output](tools.md#get_cached_outputcache_id-offset-size) with the cache ID and character offset. |
 
-Routing now checks the original-input digest stored in the IDB, as specified in [Routing Contract v2](.ssot/contracts/routing_contract.md#loaded-input-identity). Old registrations and older running plugins cannot supply that identity.
+## Missing registrations
 
-Update the installed package and restart the GUI IDA process to load the updated plugin and register the database again, or close and reopen a managed idalib session. Call `list_instances()` and use the new `instance_id`. If the worker is busy, retry after its current operation completes. Databases without a stored SHA-256 or MD5 digest cannot be routed; reload from the original input to create a database with an input digest. Do not bypass the check with a filename-derived digest.
+1. Run `ida-auto-mcp --verify` with the original loader destination. A match checks the loader file. Look for IDAPython import errors in IDA's output, especially after changing Python versions. Compare `sys.version` and `ida_multi_mcp.__file__` in IDA and the server environment.
+2. Compare `ida-auto-mcp --list` with `list_instances()`. Verify the server and GUI use the [same registry](cli.md#paths-and-interpreters). A missing or expired ID may refer to a closed database or a previous process.
+3. For an existing GUI listener, call `instance_register(pid=1234)` with its actual PID. Supply the port too if needed to identify a unique listener. Read back the IDB path with `server_health`. See [Registry v1.7](.ssot/contracts/registry_contract.md#explicit-reconnection).
+4. For a managed worker, check `idalib_list` and `idalib_status`. An ordinary session belongs to its manager. On Windows, an explicitly persistent worker can outlive that manager.
 
-The guard identifies the original loaded input; it does not detect edits made inside the IDB. Implementation: [router.py](../src/ida_multi_mcp/router.py) and [identity.py](../src/ida_multi_mcp/identity.py).
+## Database startup
 
-</details>
+**If the path is correct but the loaded identity is missing, avoid saving from the uncertain view.** IDA can show functions and segments even when the packed database's `Root Node` failed to load. Use `idb_verify` on a disposable copy of the packed file. Compare the stored digest and known samples. Unsaved changes in a live process are outside that check.
 
-<details>
-<summary>"No IDA instances registered"</summary>
+| How the database was opened | What to expect after a confirmed empty load |
+| --- | --- |
+| Manually in the Windows GUI | Before any edits, the [startup checks](../src/ida_multi_mcp/gui_startup.py) can arrange one reopen on the same desktop with the same executable and packed file. An edit, even if undone, disarms recovery. If the [helper](../src/ida_multi_mcp/manual_reopen.py) cannot start, the GUI stays open. |
+| MCP `gui_open` | Only a newly launched child can retry, up to twice within the original timeout. A recovered result includes `startup_retries`. A timeout can leave a live GUI. Check its PID before opening anything else. |
+| MCP `idalib_open` | The [worker](../src/ida_multi_mcp/idalib_worker.py) may retry an unchanged packed file up to three times. If the [manager](../src/ida_multi_mcp/idalib_manager.py) needs a fresh process, success includes `worker_restarted=true`. |
 
-Make sure:
-1. IDA Pro is running with a binary loaded
-2. Check IDA's plugin list (Edit → Plugins → Scan) to confirm `ida-auto-mcp` plugin loaded
-3. Check IDA console for error messages
-4. Run `ida-auto-mcp --list` again
+These checks handle a transient startup failure. They cannot repair a damaged database. After a relaunch, reselect the new process by path and PID. See [Registry v1.7](.ssot/contracts/registry_contract.md#registration-identity) for the guards and [the 9.4 and 9.5 results](remaining-recovery-work.md#packed-database-startup-on-94-and-95) for observed cases.
 
-</details>
+### Input identity changed or could not be verified
 
-<details>
-<summary>"Instance 'k7m2' not found"</summary>
+If `gui_open` reports `registration_missing_identity`, check the returned PID and path. Try `instance_register` on that same listener. A missing registration digest can be refreshed when the loaded database reports a valid identity. A conflicting identity requires selecting the correct database. For an older plugin, [update the worker](installation.md#upgrade-and-reconnect).
 
-The instance has crashed or expired. Run:
-```bash
-ida-auto-mcp --list
-```
-to see available instances, then use a valid ID.
+The [router](../src/ida_multi_mcp/router.py) checks the original input recorded in the IDB. A filename or a digest computed from today's disk file cannot supply missing IDB metadata. See [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity).
 
-</details>
+## An operation appears stuck
 
-<details>
-<summary>"Instance 'k7m2' expired. Replaced by 'px3a'"</summary>
+1. Call `operation_status(instance_id="ID")`. Check the operation ID, elapsed time, latest progress and `main_thread`. A native call can delay the main-thread response while still making progress.
+2. In a GUI, use `instance_dialogs` to check for a modal window. Only a listed dismissible warning can be acknowledged by token. Leave questions and save prompts to the user.
+3. To stop a particular request, use `cancel_operation` with its operation ID. Wait for the result and check for partial writes before retrying. [Routing v2.2](.ssot/contracts/routing_contract.md#request-cancellation) explains cooperative cancellation.
+4. Follow the [recovery guide](../src/ida_multi_mcp/recovery-guide.md#select-the-database) for a sustained hang. Recheck responsiveness for more than five consecutive minutes from the first failure. Ongoing progress means the operation is healthy. For a confirmed hang, restart only the affected process, in the original mode, with the exact database copy. Verify the replacement ID. Discarding unsaved edits requires explicit approval.
 
-You opened a different binary in that IDA instance. This is expected. Use the new instance ID (`px3a`).
+## Windows client configuration
 
-</details>
-
-<details>
-<summary>Plugin doesn't load in IDA / "No module named 'ida_multi_mcp'"</summary>
-
-This usually means IDA's Python cannot find the package due to a **Python version mismatch**.
-
-1. Check IDA's Python version — in the IDA console, run:
-   ```
-   import sys; print(sys.version)
-   ```
-2. Install the package for that specific Python version:
-
-   **macOS:**
-   ```bash
-   # Replace 3.11 with IDA's actual Python version
-   python3.11 -m pip install --user git+https://github.com/gr0grig/ida-multi-mcp.git
-   ```
-
-   **Windows:**
-   ```bash
-   # Replace 3.12 with IDA's actual Python version
-   py -3.12 -m pip install git+https://github.com/gr0grig/ida-multi-mcp.git
-   ```
-
-3. Ensure the IDA plugins directory contains `ida_multi_mcp.py`:
-   - macOS/Linux: `~/.idapro/plugins/`
-   - Windows: `%APPDATA%\Hex-Rays\IDA Pro\plugins\`
-4. Restart IDA Pro
-
-</details>
-
-<details>
-<summary>MCP handshake fails on Windows: "connection closed: initialize response"</summary>
-
-This happens when the MCP client starts Python in UTF-8 mode (`PYTHONUTF8=1`, Grok and some Codex/Claude setups) on a non-English Windows console.
-
-`ida-auto-mcp` scans for live IDA GUI processes with `tasklist` / `netstat` **before** answering MCP `initialize`. Those utilities emit OEM/GBK. With `text=True` and UTF-8 decoding, CPython's stdout reader raises `UnicodeDecodeError`, `check_output` returns `None`, and `out.strip()` crashes the process.
-
-Current `ida-auto-mcp` decodes those commands as OEM with replacement and treats discovery failures as "no GUI instances" so headless `idalib_*` tools still start.
-
-The Windows discovery implementation is in [`src/ida_multi_mcp/health.py`](../src/ida_multi_mcp/health.py).
-
-If you are on an older install:
-
-```bash
-pip install -U git+https://github.com/gr0grig/ida-multi-mcp.git
-```
-
-Then restart the MCP client. You do **not** need IDA GUI running for the stdio server to handshake.
-
-</details>
-
-<details>
-<summary>MCP server fails to connect (macOS)</summary>
-
-If your MCP client shows `Status: failed` for ida-auto-mcp, the registered command may point to the wrong Python version.
-
-1. Check what command is configured (e.g., in `.claude.json`, `.cursor/mcp.json`)
-2. If it shows `python3 -m ida_multi_mcp`, replace it with the pipx-managed CLI:
-
-   **Claude Code:**
-   ```bash
-   claude mcp remove ida-auto-mcp -s user
-   claude mcp add ida-auto-mcp -s user -- ida-auto-mcp
-   ```
-
-   **Other clients:** Edit the MCP config JSON and change:
-   ```json
-   {
-     "command": "ida-auto-mcp",
-     "args": []
-   }
-   ```
-
-3. Restart the MCP client
-
-</details>
-
-<details>
-<summary>Codex fails to start on Windows with TOML parse error</summary>
-
-If Codex prints an error like `invalid unquoted key` for `%USERPROFILE%\.codex\config.toml`, the config contains Windows paths that are not valid TOML syntax.
-
-Use literal quoted keys/strings for Windows paths:
+For a TOML parse error, use literal strings for Windows paths and quote path keys. Replace the sample path with the server interpreter.
 
 ```toml
-[projects.'\\?\C:\Git\MeroZemory\tidy-up']
-trust_level = "trusted"
-
 [mcp_servers.ida-auto-mcp]
-command = 'C:\Users\MeroZemory\AppData\Local\Programs\Python\Python311\python.exe'
+command = 'C:\Python312\python.exe'
 args = ["-m", "ida_multi_mcp"]
 ```
 
-Do not use unquoted `\\?\...` project table keys, and do not use double-quoted Windows paths unless backslashes are escaped.
+If an older server exits during initialization on a non-English Windows console, check for `UnicodeDecodeError` around `tasklist` or `netstat`. Current [discovery code](../src/ida_multi_mcp/health.py) handles Windows console output separately. [Update and restart the central server](installation.md#upgrade-and-reconnect).
 
-</details>
+## macOS and Linux client configuration
 
-## Uninstallation
-
-<details>
-<summary><b>macOS</b></summary>
-
-```bash
-# 1. Remove IDA plugin + MCP client configurations
-ida-auto-mcp --uninstall
-
-# 2. Remove packages
-pipx uninstall ida-auto-mcp
-python3.11 -m pip uninstall -y ida-auto-mcp  # replace 3.11 with IDA's version
-```
-
-</details>
-
-<details>
-<summary><b>Windows</b></summary>
-
-```bash
-# 1. Remove IDA plugin + MCP client configurations
-ida-auto-mcp --uninstall
-
-# (optional) If IDA is installed in a custom location
-ida-auto-mcp --uninstall --ida-dir "C:\Program Files\IDA Pro 9.0"
-
-# 2. Remove the Python package
-python -m pip uninstall -y ida-auto-mcp
-```
-
-</details>
-
-After uninstalling, fully restart IDA Pro and your MCP client(s) so the removed configuration is picked up.
+Desktop clients can have a different search path from a shell. Use the absolute path to the installed CLI or the Python interpreter that imports `ida_multi_mcp`. If the CLI is in pipx and the GUI reports a missing module, check the [IDAPython environment](installation.md#choose-a-python-environment) separately.

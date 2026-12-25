@@ -1,17 +1,17 @@
 # 12. CLI and Installation Architecture
 
-## Governance Alignment
-- Authority order: `docs/.ssot/contracts/*` -> `docs/.ssot/PRD.md` -> `docs/.ssot/decisions/*` -> this document.
-- Contract reference baseline: `docs/.ssot/contracts/INDEX.md` (v1 baseline).
-- This document explains architecture and does not redefine contract semantics.
+Last updated: 2026-12-25
 
+[Architecture index and current contracts](00_INDEX.md)
 
 ## CLI Surface
+See the [CLI reference](../../cli.md) and [installer](../../../src/ida_multi_mcp/__main__.py) for paths and interpreter selection.
 - Default: run the MCP server
 - `--install`: deploy the IDA plugin loader + automate MCP client configuration
 - `--uninstall`: remove plugin/registry/client configuration
 - `--list`: list registered instances
 - `--config`: print MCP configuration JSON
+- `--verify` compares the installed loader with the packaged source by content hash.
 
 ## Installation Architecture
 - Install the plugin loader into the IDA plugins directory, preferring a symlink
@@ -25,4 +25,3 @@
 ## Operational Risks
 - If a client process has a config file locked, part of installation may be skipped
 - A restart notice is mandatory
-

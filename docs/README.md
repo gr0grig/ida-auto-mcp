@@ -1,47 +1,35 @@
-# Documentation Hub
+# ida-auto-mcp documentation
 
 Last updated: 2026-12-25
-Status: Active
 
-This document is the entry point for the `ida-auto-mcp` documentation.
+## Start here
 
-## User guides
+1. [Install the package and verify the loader](installation.md). The MCP client starts the [stdio server](cli.md). You can read the [recovery guide](../src/ida_multi_mcp/recovery-guide.md) with `get_instructions()` before opening a database.
+2. **Choose the requested mode.** Use the GUI for the primary database by default. Follow an explicit request for CLI, headless or another mode. Use a disposable headless worker for tests by default.
+3. Call `list_instances()`. If the database is already open, select its `instances[].id` and check its `type` and PID. Otherwise use the table below. Keep one agent per database, including reads.
+4. Call `server_health(instance_id="ID")` with the selected ID. Confirm the absolute `idb_path`, `ida_version` and `sdk_adapter`. Wait for new analysis with `analysis_wait(instance_id="ID")` before relying on function counts or references. Start with `survey_binary(instance_id="ID")`.
 
-- [Installation and MCP client setup](installation.md)
-- [Command-line reference](cli.md)
-- [Tools, Python contexts and cancellation](tools.md)
-- [Recovery workflows, coverage and limits](recovery-workflows.md)
-- [Original recovery scenarios and headless checks by IDA release](original-scenarios.md)
-- [Recovery audit results and cross-version regression matrix](remaining-recovery-work.md)
-- [Headless and GUI test examples for all 126 IDA worker tools](tool-test-coverage.csv)
-- [C++ compiler and target test matrix](compiler-test-matrix.md)
-- [Troubleshooting](troubleshooting.md)
-- [Architecture](architecture.md)
-- [Function similarity](function-similarity-usage.md) and [performance](performance.md)
+| Task | Start | Finish |
+| --- | --- | --- |
+| Work interactively | Open the file in IDA or use `gui_open` for an existing packed database | Save with `idb_save`. For normal exit use `ida_close` with the exact `expected_path` and wait for the PID to exit. |
+| Work headlessly | Use `idalib_open` for a binary or database when IDA Library is configured | Save with `idb_save` and close with `idalib_close`. |
+| Check a packed snapshot | Use `idb_verify` to run `idat` on a temporary copy | Inspect the verification result and any sample mismatches. The check leaves no interactive session. |
 
-## Governance First
-- Governance entry: this file (`docs/README.md`)
-- Top authority (SSOT): `docs/.ssot/contracts/*`
-- Precedence when documents conflict:
-1. `docs/.ssot/contracts/*`
-2. `docs/.ssot/PRD.md`
-3. `docs/.ssot/decisions/*`
-4. `docs/.ssot/architectures/*`
-5. `docs/plans/_completed/*`
-6. `docs/ops/*`
+See [saving, backups and reconnection](recovery-workflows.md#session-checklist) and [startup troubleshooting](troubleshooting.md#database-startup) before reopening an unresponsive database.
 
-## Canonical Map
-- SSOT root: `docs/.ssot/`
-- PRD: `docs/.ssot/PRD.md`
-- Contracts: `docs/.ssot/contracts/INDEX.md`
-- Decisions: `docs/.ssot/decisions/INDEX.md`
-- Architecture: `docs/.ssot/architectures/00_INDEX.md`
-- SSOT TODO: `docs/.ssot/TODO.md`
-- Ops roadmap: `docs/ops/ROADMAP.md`
-- Installation guide: `docs/installation.md`
+## Find a tool or workflow
 
-## Applicability Snapshot
-- HTTP API spec: `N/A` (CLI-centric for now)
-- DB schema docs: `N/A` (file-based registry)
-- Runbook: `N/A` (not an on-call service)
-- KB config: `N/A` (`uses_rag_kb: false`)
+- [All bundled tools by task](tool-index.md) and [parameters, examples and limits](tools.md)
+- [Recovery workflows](recovery-workflows.md) and [the checklist served to MCP clients](../src/ida_multi_mcp/recovery-guide.md#full-recovery-checklist)
+- [Cross-build transfers](tools.md#cross-build-function-transfer), [function similarity](function-similarity-usage.md) and [performance](performance.md)
+- [Troubleshooting](troubleshooting.md) and [architecture](architecture.md)
+
+## Check test coverage
+
+- [Windows GUI and headless results on IDA 9.0 through 9.5](remaining-recovery-work.md#full-gui-and-headless-regression) and [per-tool test cases](tool-test-coverage.csv)
+- [Packed database startup on 9.4 and 9.5](remaining-recovery-work.md#packed-database-startup-on-94-and-95)
+- [Original recovery scenarios](original-scenarios.md), [follow-up audit](remaining-recovery-work.md) and [compiler and target matrix](compiler-test-matrix.md)
+
+## Project references
+
+In order of precedence, consult the [contracts](.ssot/contracts/INDEX.md), [product requirements](.ssot/PRD.md), [decisions](.ssot/decisions/INDEX.md), [architecture notes](.ssot/architectures/00_INDEX.md), completed plans and [roadmap](ops/ROADMAP.md). See the [documentation backlog](.ssot/TODO.md) for open work.

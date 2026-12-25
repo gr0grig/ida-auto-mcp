@@ -1,10 +1,8 @@
 # 20. Architecture Decision Record Summary
 
-## Governance Alignment
-- Authority order: `docs/.ssot/contracts/*` -> `docs/.ssot/PRD.md` -> `docs/.ssot/decisions/*` -> this document.
-- Contract reference baseline: `docs/.ssot/contracts/INDEX.md` (v1 baseline).
-- This document explains architecture and does not redefine contract semantics.
+Last updated: 2026-12-25
 
+[Architecture index and current contracts](00_INDEX.md)
 
 ## ADR-001 Single MCP Aggregator Server
 - Decision: central server + multi-IDA routing
@@ -23,7 +21,7 @@
 - Rationale: prevents cross-contamination in multi-agent environments
 
 ## ADR-005 Static + Dynamic Schema Hybrid
-- Decision: offline visibility (static) + runtime accuracy (dynamic)
+- The [server](../../../src/ida_multi_mcp/server.py) uses the installed schemas for bundled tools and discovers additional tools from peers. See [Tool Federation v1.5](../contracts/tool_contract.md#schema-rules).
 - Rationale: improves UX while IDA is disconnected and preserves version compatibility
 
 ## ADR-006 Output Truncation and Caching
@@ -33,4 +31,3 @@
 ## ADR-007 IDA Main-thread Synchronization
 - Decision: enforce `execute_sync(MFF_WRITE)`
 - Rationale: guarantees IDA API thread safety
-

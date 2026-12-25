@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-25
 
-[Documentation index](README.md)
+[Documentation index](README.md) · [All tools by task](tool-index.md) · [Session checklist](recovery-workflows.md#session-checklist)
 
 ## IDA 9.0 through 9.5
 
@@ -23,6 +23,12 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 See [recovery workflows](recovery-workflows.md) for whole-database summaries, file-backed edits, type propagation, offline transfer, compiler metadata, switch tables and limits.
 
 All examples for a loaded database also require its exact `instance_id`. Inspect the result of each edit. A successful request can contain failed rows. Use a single agent per IDB, including for reads.
+
+### Analysis readiness
+
+After opening a new input, call `analysis_wait(instance_id="ID", timeout_sec=120)`. The [central server](../src/ida_multi_mcp/tools/management.py) advances auto-analysis in bounded steps. The maximum wait budget is 600 seconds. A result with `finished=false` means the queues still had work at the last check. Look at `state`, `function_count` and `functions_added` and call again if needed. Use `analysis_status` for a quick check.
+
+Later edits can queue more work. If the [server](../src/ida_multi_mcp/server.py) warns that a result is incomplete, wait for analysis and repeat the affected query. See [analysis tests](../tests/test_analysis_gating.py).
 
 ### Open and verify
 
@@ -81,7 +87,7 @@ Hex-Rays accepts `MAX_FUNCSIZE` in KiB, `MAX_STRLIT_LENGTH` in characters and `R
 
 ## Management Tools
 
-The server provides built-in management tools:
+The [tool index](tool-index.md#central-server) groups server commands by task. `idb_save` and `ida_close` run on the selected worker and appear here alongside the session controls.
 
 ### get_instructions(offset=0, size=3500)
 
@@ -90,12 +96,16 @@ If the startup instructions end before **End of recovery guide**, call `get_inst
 Clients with resource support can read `ida-auto-mcp://recovery-guide` and use the JSON `instructions` field. Both routes serve the [same Markdown](../src/ida_multi_mcp/recovery-guide.md) as `initialize` directly from the [central server](../src/ida_multi_mcp/server.py), even with no IDA instances open. Restart the central MCP server after updating its code and reconnect the client.
 
 ### list_instances()
-Lists all registered instances with metadata (binary name, path, architecture, port, **type**: `gui` or `idalib`).
+Returns `count` and an `instances` array. Use each row's `id` as `instance_id`. Check `type` (`gui` or `idalib`) and `pid`, then read `idb_path` through `server_health`. The row's `binary_path` can point to the original input. Use the IDB path for backups and closing. See the [listing implementation](../src/ida_multi_mcp/tools/management.py).
 
 When comparing builds across databases, use the hashes from `survey_binary`, `binary_fingerprint` or `ida://idb/metadata`. All three identify the original input recorded in the open IDB, even after the executable at its path has been replaced or removed. Pass verify_disk=true to binary_fingerprint to compare a current input file with its recorded SHA-256 (or MD5 fallback). The optional disk_input object reports the path, algorithm, and status. A match or mismatch includes the current digest. An inaccessible or changing file returns unavailable with a reason. The default call reads only IDB metadata. The metadata resource also reports the original input size and CRC32. [Survey implementation](../src/ida_multi_mcp/ida_mcp/api_survey.py) · [Metadata resource](../src/ida_multi_mcp/ida_mcp/api_resources.py)
 
 ### refresh_tools()
 Rebuilds the running server’s tool list from the installed UTF-8 catalogue and discovers extension tools from IDA. Updates to bundled names, parameters and descriptions appear on the next `tools/list`. An unreadable or incomplete catalogue leaves the last readable version available. Clients that keep their own tool list can request `tools/list` again. Updates to the central server’s Python code take effect when the server process starts.
+
+### list_cached_outputs()
+
+Find a previous large response by tool name, age and size. Use its `cache_id` with `get_cached_output` in the same server process. The [output cache](../src/ida_multi_mcp/cache.py) holds up to 200 entries. The default lifetime is 30 minutes. Set `IDA_MCP_CACHE_TTL` in seconds before starting the server to change it.
 
 ### get_cached_output(cache_id, offset, size)
 For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.5](.ssot/contracts/tool_contract.md#output-rules)
@@ -103,8 +113,11 @@ For a routed IDA call, set `max_output_chars` to a nonnegative integer to size i
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`. Pass addresses or function names. Per-function exports keep the full name in the header and shorten long filenames while retaining an address or selector digest.
 
-### idalib_open(input_path, timeout, unsafe, persistent=false) *(IDA Pro only)*
-Open a binary in a new headless idalib session. On Windows, opt in to `persistent=true` to keep the worker available to a later client using the same registry. After the database opens, the worker waits for auto-analysis and registers in the shared registry. A rejected input returns the IDA open error code and leaves the registry unchanged.
+### idalib_open(input_path, timeout=120, unsafe=false, persistent=false)
+
+Open a binary or IDB in a new headless process. The [manager](../src/ida_multi_mcp/idalib_manager.py) checks loaded identity before publishing the session. A rejected input leaves no new registration. A result with `worker_restarted=true` means the manager needed a fresh process during [packed database startup](troubleshooting.md#database-startup).
+
+The [worker](../src/ida_multi_mcp/idalib_worker.py) disables tools marked unsafe by default. Request `unsafe=true` at open time only when needed, for example to enable `py_eval`. Check `py_eval_enabled` in the response. On Windows, `persistent=true` keeps the worker available after its manager exits. Use the same registry and explicitly close the session when finished. See [headless setup](installation.md#headless-setup).
 
 ### idb_save(instance_id, path="")
 

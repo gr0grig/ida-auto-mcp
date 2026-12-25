@@ -1,43 +1,42 @@
-# CLI Reference
+# Command-line reference
 
 Last updated: 2026-12-25
-[Documentation index](README.md)
 
-## CLI Commands
+[Documentation index](README.md) · [Installation](installation.md)
 
-### `ida-auto-mcp`
-Start the MCP server (stdio). Used by MCP clients. This is the default command.
+Run `ida-auto-mcp` without an action to serve MCP over standard input and output. The [package](../pyproject.toml) also installs the legacy alias `ida-multi-mcp`. Both use the [same entry point](../src/ida_multi_mcp/__main__.py) as `python -m ida_multi_mcp`.
 
-```bash
-ida-auto-mcp
-ida-auto-mcp --idalib-python /path/to/python3  # custom Python for headless sessions
+## Actions
+
+Use one action per invocation. Run `ida-auto-mcp --help` for the installed version.
+
+| Action | Result |
+| --- | --- |
+| `--install` | Install the GUI loader, configure detected MCP clients and attempt IDA Library path detection. Review the printed changes. |
+| `--verify` | Compare the installed loader with the packaged loader by SHA-256. Prints JSON and exits with 0 for a match or 1 otherwise. |
+| `--config` | Print an MCP client configuration as JSON without editing the client. |
+| `--list` | Print the registry entries, including PID and port. Use the MCP tools `list_instances` and `server_health` to confirm mode and IDB path. |
+| `--uninstall` | Remove the selected loader, default registry files and managed client entries. Uninstall the Python package separately. |
+
+## Paths and interpreters
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `--ida-dir DIR` | Install, verify, uninstall | Use `DIR/plugins/ida_multi_mcp.py` instead of the user plugin directory. Use the same value for all three actions. |
+| `--registry FILE` | Server, list | Select a registry JSON file. The GUI plugin must use the same path. See [Registry v1.7](.ssot/contracts/registry_contract.md#path-resolution). |
+| `--idalib-python EXE` | Server | Start managed headless workers with this Python interpreter. It defaults to the server interpreter. Install the package and `idapro` there and configure [IDA Library](installation.md#headless-setup). |
+
+For a loader installed under a particular IDA directory, check the exact destination.
+
+```powershell
+ida-auto-mcp --verify --ida-dir "C:\Program Files\IDA Professional 9.5"
 ```
 
-### `ida-auto-mcp --list`
-List all registered IDA instances.
+For an isolated registry, set the same environment variable before launching both the server and IDA. Restarting a terminal does not change the environment of an existing GUI process.
 
-```bash
+```powershell
+$env:IDA_MULTI_MCP_REGISTRY_PATH = "C:\work\ida\instances.json"
 ida-auto-mcp --list
 ```
 
-### `ida-auto-mcp --install [--ida-dir DIR]`
-Install the IDA plugin and auto-configure all detected MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Zed, and 20+ more).
-
-```bash
-ida-auto-mcp --install
-ida-auto-mcp --install --ida-dir "C:\Program Files\IDA Pro 9.0"  # Windows custom path
-```
-
-### `ida-auto-mcp --uninstall [--ida-dir DIR]`
-Remove the IDA plugin, clean up registry, and remove MCP client configurations.
-
-```bash
-ida-auto-mcp --uninstall
-```
-
-### `ida-auto-mcp --config`
-Print the MCP client configuration JSON for easy reference.
-
-```bash
-ida-auto-mcp --config
-```
+The [registry implementation](../src/ida_multi_mcp/registry.py) reads that variable when the caller omits `--registry`. The uninstaller targets the default registry even when the server uses a custom registry.

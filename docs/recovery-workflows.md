@@ -5,11 +5,23 @@ Status: Active
 
 The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Use the interactive IDA GUI for the primary database by default. Follow the user's explicit choice of mode, including CLI or headless operation. Select the matching instance, verify its identity and use one agent per database. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
 
+## Session checklist
+
+The [guide served by MCP](../src/ida_multi_mcp/recovery-guide.md) assigns backup and hang checks to the agent. The plugin does not schedule periodic saves or monitor a five-minute restart timer.
+
+1. Record the PID, mode and exact absolute `idb_path` from `list_instances` and `server_health`. Wait for [analysis](tools.md#analysis-readiness) before using counts or cross-references.
+2. Start a 15-minute timer after the first edit. At each interval with pending changes, use `idb_save(instance_id="ID", path="C:/work/backup_module.dll.i64")` for an original at `C:/work/module.dll.i64`. Overwrite that same sibling file. Confirm `ok=true` and `mode="copy"` before marking the backup current. Report and retry a failed backup.
+3. Recheck affected functions and callers. Save in place with `idb_save(instance_id="ID")` and check `ok` and `path`. Use `idb_verify` on a packed copy when saved-state verification matters.
+4. For normal GUI exit, [ida_close](tools.md#ida_closeinstance_id-expected_path) saves in place. Pass the original `idb_path` as `expected_path` and wait for the returned PID to exit. For a managed headless worker, use `idalib_close`. Remove disposable files only after the process has released them.
+5. For a suspected hang, follow [the responsiveness checks](troubleshooting.md#an-operation-appears-stuck). Preserve the launch mode and exact database copy across a restart. Confirm the new registration before resuming.
+
+## Opening and reconnecting
+
 Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.7](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
 
 On Windows, opening a local packed IDB manually can trigger one automatic GUI restart if IDA fails to load the root node. The [startup checks](.ssot/contracts/registry_contract.md#registration-identity) run before MCP registration. A restart changes the PID and instance ID. Select the new registration for the same path. The helper uses `python.exe` from the IDAPython base installation. If it cannot start, the GUI stays open. Manually entered edits disarm this recovery, even when reverted.
 
-If `gui_open` returns `registration_missing_identity`, the GUI process registered its database path without a usable input name or digest. The [router](../src/ida_multi_mcp/tools/database.py) returns the PID and path and leaves that process alone. Check `instance_register` against the same PID. Verify the packed file with `idb_verify` on a disposable copy before saving from an uncertain session. Do not force a second open of a live IDB. The [identity test](../tests/test_original_cases.py) checks this response and recovery after a successful metadata refresh.
+If `gui_open` returns `registration_missing_identity`, the GUI process registered its database path with both the input name and the fingerprint missing. The [router](../src/ida_multi_mcp/tools/database.py) returns the PID and path and leaves that process alone. Check `instance_register` against the same PID. Verify the packed file with `idb_verify` on a disposable copy before saving from an uncertain session. Do not force a second open of a live IDB. The [identity test](../tests/test_original_cases.py) checks this response and recovery after a successful metadata refresh.
 
 ## Coverage by task
 
@@ -173,7 +185,7 @@ Leave `IDA_GUI` unset. Set `MSVC_X86_BIN`, `IDADIR`, `IDA_HEADLESS=1` and a priv
 
 ## GUI dialog checks
 
-Use disposable databases on a separate Windows desktop. Install pywin32 and psutil in the test interpreter. Configure the compiler paths as for the headless suite. Select one installed release at a time. On a machine with a separate license for each installation, the [license launcher](../scripts/with_ida_license.ps1) checks the backup, runs the test block synchronously and restores the primary file. Keep its block open until every child exits.
+Use disposable databases on a separate Windows desktop. Verify the desktop inside each process and leave the user's desktop active. Stop GUI testing if isolation fails. Install pywin32 and psutil in the test interpreter. Configure the compiler paths as for the headless suite. Select one installed release at a time. On a machine with a separate license for each installation, the [license launcher](../scripts/with_ida_license.ps1) checks the backup, runs the test block synchronously and restores the primary file. Keep its block open until every child exits.
 
 ```powershell
 Remove-Item Env:IDA_HEADLESS -ErrorAction SilentlyContinue
