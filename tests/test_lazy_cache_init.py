@@ -196,6 +196,29 @@ class TestApiCoreLazyCaches:
         assert first == second
         assert [item["name"] for item in first[0]["data"]] == ["sub_1000", "sub_2000"]
 
+    def test_early_queries_do_not_freeze_startup_metadata(self, ida_mcp_modules):
+        core, _ = ida_mcp_modules
+        core.reset_caches()
+        core.ida_auto.auto_is_ok.return_value = False
+        core.idautils.Functions.return_value = []
+        core.idautils.Names.return_value = [(0x1000, "one_value")]
+        core.idaapi.get_func.return_value = None
+        core.idautils.Strings.return_value = []
+        assert core.func_query({"count": 10})[0]["data"] == []
+        assert core._get_globals_cache()[0]["addr"] == "0x1000"
+        assert core._get_strings_cache() == []
+        assert core._funcs_query_cache is None
+
+        core.ida_auto.auto_is_ok.return_value = True
+        core.idautils.Functions.return_value = [0x1000]
+        core.idaapi.get_func.return_value = object()
+        assert core.func_query({"count": 10})[0]["data"][0]["addr"] == "0x1000"
+        assert core._get_globals_cache() == []
+        core._get_strings_cache()
+        assert core.idautils.Strings.call_count == 2
+        core.list_funcs({"count": 10})
+        assert core.idautils.Functions.call_count == 2
+
     def test_list_globals_builds_cache_once(self, ida_mcp_modules):
         api_core, _ = ida_mcp_modules
         api_core._globals_cache = None

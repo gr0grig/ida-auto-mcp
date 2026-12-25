@@ -34,11 +34,21 @@ _funcs_query_cache: list[dict] | None = None
 _globals_cache: list["Global"] | None = None
 
 
+def reset_caches():
+    """Discard metadata on database switches without scanning an unfinished IDB."""
+    invalidate_funcs_cache()
+    invalidate_globals_cache()
+    invalidate_strings_cache()
+
+
 def _get_strings_cache() -> list[tuple[int, str]]:
     """Get cached strings, building cache on first access."""
     global _strings_cache
     if _strings_cache is None:
-        _strings_cache = [(s.ea, str(s)) for s in idautils.Strings() if s is not None]
+        rows = [(s.ea, str(s)) for s in idautils.Strings() if s is not None]
+        if not ida_auto.auto_is_ok():
+            return rows
+        _strings_cache = rows
     return _strings_cache
 
 
@@ -52,7 +62,10 @@ def _get_funcs_cache() -> list["Function"]:
     """Get cached function list, building cache on first access."""
     global _funcs_cache
     if _funcs_cache is None:
-        _funcs_cache = [get_function(addr) for addr in idautils.Functions()]
+        rows = [get_function(addr) for addr in idautils.Functions()]
+        if not ida_auto.auto_is_ok():
+            return rows
+        _funcs_cache = rows
     return _funcs_cache
 
 
@@ -78,6 +91,8 @@ def _get_funcs_query_cache() -> list[dict]:
                 "addr": fn["addr"], "name": fn["name"],
                 "size": fn["size"], "size_int": size_int,
             })
+        if _funcs_cache is None:
+            return rows
         _funcs_query_cache = rows
     return _funcs_query_cache
 
@@ -93,10 +108,13 @@ def _get_globals_cache() -> list["Global"]:
     """Get cached globals list, building cache on first access."""
     global _globals_cache
     if _globals_cache is None:
-        _globals_cache = []
+        rows = []
         for addr, name in idautils.Names():
             if not idaapi.get_func(addr) and name is not None:
-                _globals_cache.append(Global(addr=hex(addr), name=name))
+                rows.append(Global(addr=hex(addr), name=name))
+        if not ida_auto.auto_is_ok():
+            return rows
+        _globals_cache = rows
     return _globals_cache
 
 
@@ -107,7 +125,7 @@ def invalidate_globals_cache():
 
 
 def init_caches():
-    """Build caches on plugin startup."""
+    """Explicitly warm the caches after analysis."""
     t0 = time.perf_counter()
     strings = _get_strings_cache()
     t1 = time.perf_counter()
@@ -127,9 +145,7 @@ def init_caches():
 @tool_timeout(120.0)
 def refresh_caches() -> dict:
     """Force-refresh all caches (strings, functions, globals)."""
-    invalidate_strings_cache()
-    invalidate_funcs_cache()
-    invalidate_globals_cache()
+    reset_caches()
 
     t0 = time.perf_counter()
     strings = _get_strings_cache()

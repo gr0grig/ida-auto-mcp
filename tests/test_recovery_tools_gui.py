@@ -159,7 +159,10 @@ def test_library_flag_roundtrip(build):
         for enabled in (True, False):
             c.edit("set_func_flags", addrs=addr, library=enabled, preview=False)
             listed = c.call("func_query", queries={"library": True, "filter": "one_value"})[0]["data"]
-            assert any(row["addr"] == addr for row in listed) == enabled, listed
+            assert any(row["addr"] == addr for row in listed) == enabled, (
+                c.python(f"print(ida_funcs.get_func_name({addr}), ida_funcs.get_func({addr}).flags)"),
+                [row for row in c.call("func_query", queries={})[0]["data"] if row["addr"] == addr],
+            )
             assert c.python(f"print(bool(ida_funcs.get_func({addr}).flags & ida_funcs.FUNC_LIB))") == str(enabled)
 
 
