@@ -299,6 +299,77 @@ def _set(ea, category, target, field, value, lib, apply):
     return "applied"
 
 
+
+def _apply_local_batch(ea, edits):
+    """Try one verified decompilation per group. Restore before individual retries."""
+    pending = [row for row in edits if "pending" in row.get("fields", {}).values()]
+    if len(pending) < 2:
+        return False
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    variables = list(cf.get_lvars())
+    by_id = {local_id(ea, v): v for v in variables}
+    if len(by_id) != len(variables):
+        return False
+    names = {v.name for v in variables if v.name}
+    entries = []
+    for row in pending:
+        var = by_id.get(row["target"])
+        if var is None:
+            return False
+        saved = hx.lvar_saved_info_t()
+        saved.ll = hx.lvar_locator_t(var.location, var.defea)
+        flags = 0
+        if row["fields"].get("name") == "pending":
+            name = row["values"]["name"]
+            if not name or has_subscript_in_name(name) or name in names:
+                return False
+            names.add(name)
+            saved.name = name
+            flags |= hx.MLI_NAME
+        if row["fields"].get("type") == "pending":
+            typ = ti.tinfo_t()
+            ti.parse_decl(typ, None, row["values"]["type"], ti.PT_SIL)
+            if typ.empty() or typ.is_func() or not var.accepts_type(typ):
+                return False
+            saved.type = typ
+            flags |= hx.MLI_TYPE
+        entries.append((row, flags, saved))
+
+    previous = hx.lvar_uservec_t()
+    hx.restore_user_lvar_settings(previous, ea)
+    verified = False
+    try:
+        for _, flags, saved in entries:
+            if not hx.modify_user_lvar_info(ea, flags, saved):
+                return False
+        hx.mark_cfunc_dirty(ea)
+        fresh = decompile_checked(ea, fresh=True)
+        fresh.get_pseudocode()
+        actual = defaultdict(list)
+        for v in fresh.get_lvars():
+            actual[local_id(ea, v)].append(v)
+        for row, flags, saved in entries:
+            matches = actual[row["target"]]
+            if len(matches) != 1:
+                return False
+            var = matches[0]
+            if flags & hx.MLI_NAME and (var.name != saved.name or not var.has_user_name):
+                return False
+            if flags & hx.MLI_TYPE and (not var.has_user_type or not var.type().equals_to(saved.type)):
+                return False
+        verified = True
+    finally:
+        if not verified:
+            hx.save_user_lvar_settings(ea, previous)
+            hx.mark_cfunc_dirty(ea)
+    for row in pending:
+        for key, state in row["fields"].items():
+            if state == "pending":
+                row["fields"][key] = "applied"
+    return True
+
+
 def transfer_metadata(ea, opts, source, apply):
     with ExitStack() as stack:
         return _transfer_metadata(ea, opts, source, apply, stack)
@@ -320,11 +391,11 @@ def _transfer_metadata(ea, opts, source, apply, stack):
     if any(v in ("conflict", "failed") for v in statuses.values()):
         out["blocked"] = "Resolve conflicting or failed type definitions first"
         return {"metadata": out}
-    def merge(category, target, field, value, existing):
+    def merge(category, target, field, value, existing, *, defer=False):
         if existing is not None:
             return "unchanged" if existing == value else "conflict"
         try:
-            return _set(ea, category, target, field, value, lib, apply)
+            return _set(ea, category, target, field, value, lib, apply and not defer)
         except (ValueError, RuntimeError) as exc:
             return {"error": str(exc)}
     if source.get("prototype"):
@@ -350,8 +421,13 @@ def _transfer_metadata(ea, opts, source, apply, stack):
                 before = target_rows[target]["values"]
                 edit["values"] = row["values"]
                 edit["existing"] = before
-                edit["fields"] = {f: merge(category, target, f, val, before.get(f))
+                edit["fields"] = {f: merge(category, target, f, val, before.get(f), defer=category == "locals")
                                   for f, val in row["values"].items()}
             edits.append(edit)
+        if category == "locals" and apply and not _apply_local_batch(ea, edits):
+            for edit in edits:
+                for field, status in edit.get("fields", {}).items():
+                    if status == "pending":
+                        edit["fields"][field] = merge(category, edit["target"], field, edit["values"][field], None)
         out[category] = edits
     return {"metadata": out}
