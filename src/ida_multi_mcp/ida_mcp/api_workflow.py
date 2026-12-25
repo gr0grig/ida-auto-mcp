@@ -674,7 +674,9 @@ def field_accesses(
     global_addr: str = "",
     argument: int = -1,
     writes_only: bool = False,
-    depth: Annotated[int,"Follow argument or global pointer copies and direct calls up to 8 hops, 0 for local evidence"] = 0,
+    depth: Annotated[
+        int, "Follow argument or global pointer copies and direct calls up to 8 hops, 0 for local evidence"
+    ] = 0,
     offset: int = 0,
     count: int = 10,
 ) -> dict:
@@ -685,7 +687,10 @@ def field_accesses(
     target = parse_address(global_addr) if global_addr else None
     if depth:
         from .recovery_extended import follow_fields
-        return dict(follow_fields(entries,argument,target,depth,struct,field,writes_only),next_offset=following)
+
+        return dict(
+            follow_fields(entries, argument, target, depth, struct, field, writes_only), next_offset=following
+        )
     rows, errors = [], []
     for ea in entries:
         operation_progress(ea)
@@ -849,7 +854,9 @@ def propagate_types(
     names: bool = False,
     rounds: int = 1,
     guard: bool = True,
-    majority: Annotated[bool,"Allow a strict majority of distinct use sites to resolve conflicting types"] = False,
+    majority: Annotated[
+        bool, "Allow a strict majority of distinct use sites to resolve conflicting types"
+    ] = False,
 ) -> dict:
     """Infer types through direct calls and typed callback operands (to_caller). Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts."""
     from .api_formats import _undoable
@@ -862,8 +869,11 @@ def propagate_types(
 
     def quality(ea):
         cf = _tree(ea)
-        return (len(cf.get_warnings()),sum(i.op == hx.cot_cast for i in cf.treeitems),
-                 sum(i.op == hx.cot_ptr for i in cf.treeitems))
+        return (
+            len(cf.get_warnings()),
+            sum(i.op == hx.cot_cast for i in cf.treeitems),
+            sum(i.op == hx.cot_ptr for i in cf.treeitems),
+        )
 
     def run():
         for i in range(rounds):
@@ -888,7 +898,9 @@ def propagate_types(
                 for ea in targets:
                     new = quality(ea)
                     if any(a > b for a, b in zip(new, before[ea])):
-                        raise IDAError(f"Warnings/casts/dereferences increased at {ea:#x}: {before[ea]} to {new}")
+                        raise IDAError(
+                            f"Warnings/casts/dereferences increased at {ea:#x}: {before[ea]} to {new}"
+                        )
             if not any(row.get("status") == "applied" or row.get("result", {}).get("ok") for row in rows):
                 break
 
@@ -899,7 +911,7 @@ def propagate_types(
 
 
 def _propagate_pass(addrs, direction, preview, names, majority=False):
-    from .recovery_extended import call_source,choose_evidence
+    from .recovery_extended import call_source, choose_evidence
     from .transfer_metadata import _type_at
     from .api_decomp_scan import _function_details
 
@@ -917,19 +929,24 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                 continue
             call = item.cexpr
             target = _bare(call.x)
-            dest = target.obj_ea if target.op==hx.cot_obj else None
+            dest = target.obj_ea if target.op == hx.cot_obj else None
             declared = _type_at(dest) if dest is not None else None
-            operand=ti.tinfo_t()
-            if direction=="to_caller" and call.ea!=BAD and ida_nalt.get_op_tinfo(operand,call.ea,0) and (operand.is_funcptr() or operand.is_func()):
-                declared=operand
+            operand = ti.tinfo_t()
+            if (
+                direction == "to_caller"
+                and call.ea != BAD
+                and ida_nalt.get_op_tinfo(operand, call.ea, 0)
+                and (operand.is_funcptr() or operand.is_func())
+            ):
+                declared = operand
             elif dest is None:
-                if direction!="to_caller":
+                if direction != "to_caller":
                     continue
-                declared,_=call_source(target)
-                if declared is None and target.op==hx.cot_var:
-                    local=cf.get_lvars()[target.v.idx]
+                declared, _ = call_source(target)
+                if declared is None and target.op == hx.cot_var:
+                    local = cf.get_lvars()[target.v.idx]
                     if local.has_user_type and local.type().is_funcptr():
-                        declared=ti.tinfo_t(local.type())
+                        declared = ti.tinfo_t(local.type())
                 if declared is None:
                     continue
             inferred = {}
@@ -980,10 +997,10 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                         continue
                     key = (dest, index)
                     name = _role_name(var.name) if names and var.has_user_name else None
-                proposals[key].append((str(typ),name,hex(call.ea),index))
+                proposals[key].append((str(typ), name, hex(call.ea), index))
     rows, prototypes = [], {}
     for (ea, slot), choices in proposals.items():
-        row=dict(addr=hex(ea),slot=slot,**choose_evidence(choices,majority))
+        row = dict(addr=hex(ea), slot=slot, **choose_evidence(choices, majority))
         rows.append(row)
         if "conflict" in row:
             continue
@@ -1306,52 +1323,111 @@ def apply_call_types(
     )
 
 
+def _receiver_pointer(target, owner, offset):
+    """Describe the existing address. Never insert an implicit pointer adjustment."""
+    ptr = ti.tinfo_t()
+    if not offset:
+        if owner is not None or not ptr.create_ptr(target):
+            raise IDAError("A parent requires a positive subobject offset")
+        return ptr
+    if not owner or offset < 0 or not target.is_udt() or target.is_union():
+        raise IDAError("Expected a complete parent and a record subobject")
+    current, pos = owner, offset * 8
+    for _ in range(16):
+        if not current.is_udt() or current.is_union():
+            break
+        _, member = current.get_udm_by_offset(pos)
+        if not member or member.offset > pos:
+            break
+        pos -= member.offset
+        current = member.type
+        if not pos and current.equals_to(target) and member.size == target.get_size() * 8:
+            info = ti.ptr_type_data_t()
+            info.obj_type, info.parent, info.delta = target, owner, offset
+            info.taptr_bits = ti.TAPTR_SHIFTED
+            if ptr.create_ptr(info) and ptr.is_shifted_ptr():
+                return ptr
+            break
+    raise IDAError("No matching embedded receiver at the requested byte offset")
+
+
 @tool
 @idasync
-def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> dict:
-    """Create a new flat table from an existing typed table. Substitute Derived* for each explicit first receiver argument while preserving remaining parameters and slot offsets. Never overwrite a table."""
+def derive_vtable(base: str, derived: str, name: str, preview: bool = True, receiver_offset: int = 0) -> dict:
+    """Clone nested typed method tables without changing slot offsets. Replace explicit first receivers by Derived*. For a secondary table specify the positive byte offset of the original receiver embedded in Derived to build a verified __shifted pointer. Never overwrite an existing table."""
+    from .api_formats import _undoable
+
     parent = get_type_by_name(base)
     receiver = get_type_by_name(derived)
-    if not parent.is_udt() or parent.is_union() or not receiver.is_udt():
+    if not parent.is_udt() or parent.is_union() or not receiver.is_udt() or receiver.is_union():
         raise IDAError("Expected a base table and a declared derived record")
     _identifier(name)
     if ti.tinfo_t().get_named_type(None, name):
         raise IDAError("Destination type exists")
-    pointer = ti.tinfo_t()
-    pointer.create_ptr(receiver)
-    layout = ti.udt_type_data_t()
-    if not parent.get_udt_details(layout):
-        raise IDAError("Missing table details")
     slots, expected = [], []
-    for member in layout:
-        if not member.type.is_funcptr():
-            raise IDAError(f"Expected a flat table. Non-function field {member.name}")
-        details = ti.func_type_data_t()
-        if (
-            not member.type.get_pointed_object().get_func_details(details, ti.GTD_NO_ARGLOCS)
-            or not len(details)
-            or not details[0].type.is_ptr()
-        ):
-            raise IDAError(f"Missing explicit receiver for {member.name}")
-        details[0].type = pointer
-        details[0].name = "self"
-        fn, ptr = ti.tinfo_t(), ti.tinfo_t()
-        if not fn.create_func(details) or not ptr.create_ptr(fn):
-            raise IDAError(f"Could not derive {member.name}")
-        member.type = ptr
-        expected.append(ti.tinfo_t(ptr))
-        slots.append(dict(field=member.name, offset=member.offset // 8, type=str(ptr)))
-    result = ti.tinfo_t()
-    if not slots or not result.create_udt(layout, ti.BTF_STRUCT) or result.get_size() != parent.get_size():
-        raise IDAError("Invalid resulting table layout")
-    if not preview and result.set_named_type(None, name) != ti.TERR_OK:
-        raise IDAError("Failed to install table")
-    check = result if preview else get_type_by_name(name)
-    for index, row in enumerate(slots):
-        _, slot = compat.tinfo_get_udm(check, row["field"])
-        if not slot or slot.offset != row["offset"] * 8 or not slot.type.equals_to(expected[index]):
-            raise IDAError("Derived slot readback failed")
-    return dict(name=name, applied=not preview, slots=slots)
+
+    def clone(record, prefix, start):
+        layout = ti.udt_type_data_t()
+        if prefix.count(".") > 12 or not record.get_udt_details(layout):
+            raise IDAError("Missing or deeply nested table details")
+        for member in layout:
+            path = prefix + member.name
+            pos = start + member.offset // 8
+            if member.type.is_udt() and not member.type.is_union():
+                member.type = clone(member.type, path + ".", pos)
+                continue
+            if not member.type.is_funcptr() or member.offset % 8 or len(slots) >= 4096:
+                raise IDAError(f"Expected up to 4096 function slots, check {path}")
+            details = ti.func_type_data_t()
+            if (
+                not member.type.get_pointed_object().get_func_details(details, ti.GTD_NO_ARGLOCS)
+                or not len(details)
+                or not details[0].type.is_ptr()
+            ):
+                raise IDAError(f"Missing explicit receiver for {path}")
+            details[0].type = (
+                _receiver_pointer(details[0].type.get_pointed_object(), receiver, receiver_offset)
+                if receiver_offset
+                else _receiver_pointer(receiver, None, 0)
+            )
+            details[0].name = "self"
+            fn, ptr = ti.tinfo_t(), ti.tinfo_t()
+            if not fn.create_func(details) or not ptr.create_ptr(fn):
+                raise IDAError(f"Could not derive {path}")
+            member.type = ptr
+            expected.append(ti.tinfo_t(ptr))
+            slots.append(dict(field=path, offset=pos, type=str(ptr)))
+        result = ti.tinfo_t()
+        if not result.create_udt(layout, ti.BTF_STRUCT) or result.get_size() != record.get_size():
+            raise IDAError("Invalid resulting table layout")
+        return result
+
+    def verify(check):
+        for row, ty in zip(slots, expected):
+            current, pos = check, 0
+            for key in row["field"].split("."):
+                _, slot = compat.tinfo_get_udm(current, key)
+                if not slot:
+                    raise IDAError("Missing derived slot")
+                pos += slot.offset
+                current = slot.type
+            if pos != row["offset"] * 8 or not current.equals_to(ty):
+                raise IDAError("Derived slot readback failed")
+
+    table = clone(parent, "", 0)
+    if not slots:
+        raise IDAError("Empty table")
+    verify(table)
+    result = dict(name=name, applied=False, slots=slots, receiver_offset=receiver_offset)
+    if preview:
+        return result
+
+    def install():
+        if table.set_named_type(None, name) != ti.TERR_OK:
+            raise IDAError("Failed to install table")
+        verify(get_type_by_name(name))
+
+    return _undoable(result, install)
 
 
 def _case_map(ea, si):
@@ -1675,8 +1751,10 @@ def register_evidence(
 
 @tool
 @idasync
-def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) -> dict:
-    """Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type."""
+def narrow_parameter(
+    addr: str, argument: int, base: str, preview: bool = True, parent_type: str = "", receiver_offset: int = 0
+) -> dict:
+    """Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. For a pointer already addressing an embedded secondary base, pass parent_type and its positive byte receiver_offset. Never rebase the physical pointer. Verify after apply."""
     from .api_decomp_scan import _function_details
     from .api_formats import _undoable
     from .transfer_metadata import _type_at
@@ -1786,8 +1864,7 @@ def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) 
     result = dict(uses=uses, rejected=rejected, applied=False, preview=preview, before=str(declared))
     if rejected or not uses:
         return result
-    ptr = ti.tinfo_t()
-    ptr.create_ptr(target)
+    ptr = _receiver_pointer(target, get_type_by_name(parent_type) if parent_type else None, receiver_offset)
     params[argument].type = ptr
     wanted = ti.tinfo_t()
     if not wanted.create_func(params):

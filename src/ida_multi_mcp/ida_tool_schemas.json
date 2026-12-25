@@ -2085,7 +2085,7 @@
   },
   {
     "name": "derive_vtable",
-    "description": "Create a new flat table from an existing typed table. Substitute Derived* for each explicit first receiver argument while preserving remaining parameters and slot offsets. Never overwrite a table.",
+    "description": "Clone nested typed method tables without changing slot offsets. Replace explicit first receivers by Derived*. For a secondary table specify the positive byte offset of the original receiver embedded in Derived to build a verified __shifted pointer. Never overwrite an existing table.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2100,6 +2100,9 @@
         },
         "preview": {
           "type": "boolean"
+        },
+        "receiver_offset": {
+          "type": "integer"
         }
       },
       "required": [
@@ -4016,7 +4019,7 @@
   },
   {
     "name": "narrow_parameter",
-    "description": "Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type.",
+    "description": "Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. For a pointer already addressing an embedded secondary base, pass parent_type and its positive byte receiver_offset. Never rebase the physical pointer. Verify after apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4031,6 +4034,12 @@
         },
         "preview": {
           "type": "boolean"
+        },
+        "parent_type": {
+          "type": "string"
+        },
+        "receiver_offset": {
+          "type": "integer"
         }
       },
       "required": [

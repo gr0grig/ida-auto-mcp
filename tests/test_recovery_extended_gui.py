@@ -196,14 +196,50 @@ def test_combined_stores(build):
 
 
 def test_alias_path(build):
-    with database(build("decomp_extended",optimization="/Od"),create=True) as (c,_):
-        a=c.exports=exports(c)
-        c.declare("struct Record { int count; int limit; };",
-                  "struct Ops { int (__cdecl *jump)(Record *record); };")
-        c.types(chain="int __cdecl chain(Record *p)",forward="int __cdecl forward(Record *p)",bump="int __cdecl bump(Record *p)",dispatch="int __cdecl dispatch(Ops **table, void *p)")
-        kw=dict(addrs=a["chain"],argument=0,field="count",writes_only=True)
-        assert not c.call("field_accesses",**kw,depth=1)["rows"]
-        found=c.call("field_accesses",**kw,depth=2)
-        assert found["rows"] and len(found["rows"][0]["path"])==2 and found["rows"][0]["function"]==a["bump"],found
-        r=c.call("propagate_types",addrs=a["dispatch"],names=True)
-        assert any("Record" in x.get("ty","") and x["votes"]==1 for x in r["proposals"]),r
+    with database(build("decomp_extended", optimization="/Od"), create=True) as (c, _):
+        a = c.exports = exports(c)
+        c.declare(
+            "struct Record { int count; int limit; };", "struct Ops { int (__cdecl *jump)(Record *record); };"
+        )
+        c.types(
+            chain="int __cdecl chain(Record *p)",
+            forward="int __cdecl forward(Record *p)",
+            bump="int __cdecl bump(Record *p)",
+            dispatch="int __cdecl dispatch(Ops **table, void *p)",
+        )
+        kw = dict(addrs=a["chain"], argument=0, field="count", writes_only=True)
+        assert not c.call("field_accesses", **kw, depth=1)["rows"]
+        found = c.call("field_accesses", **kw, depth=2)
+        assert (
+            found["rows"] and len(found["rows"][0]["path"]) == 2 and found["rows"][0]["function"] == a["bump"]
+        ), found
+        r = c.call("propagate_types", addrs=a["dispatch"], names=True)
+        assert any("Record" in x.get("ty", "") and x["votes"] == 1 for x in r["proposals"]), r
+
+
+def test_secondary_receiver(build):
+    with database(build("decomp_workflow", optimization="/Od"), create=True) as (c, _):
+        c.exports = exports(c)
+        c.declare(
+            "struct Common { int count; int limit; };",
+            "struct Record { int count; int limit; int extra; };",
+            "struct Owner { int head; Common part; };",
+            "struct Slots { int (__cdecl *get)(Common *self, int i); };",
+            "struct Combo { Slots first; Slots second; };",
+        )
+        kw = dict(base="Combo", derived="Owner", name="OwnerSlots", receiver_offset=4)
+        r = c.call("derive_vtable", **kw, preview=False)
+        assert r["applied"] and [v["offset"] for v in r["slots"]] == [0, 4], r
+        assert "__shifted" in r["slots"][1]["type"], r
+        assert "Common" in c.call("derive_vtable", **dict(kw, name="OtherSlots"))["slots"][0]["type"]
+        c.types(limit_value="int __cdecl limit_value(Record *p)")
+        r = c.call(
+            "narrow_parameter",
+            addr=c.exports["limit_value"],
+            argument=0,
+            base="Common",
+            parent_type="Owner",
+            receiver_offset=4,
+            preview=False,
+        )
+        assert r["applied"] and "__shifted" in r["proposed"], r
