@@ -15,7 +15,9 @@ from test_decomp_scan_gui import HEADLESS
 
 
 @pytest.mark.skipif(HEADLESS, reason="GUI launch and verification only")
-def test_gui_open_and_verify(build, tmp_path):
+def test_gui_open_and_verify(build, tmp_path, request):
+    from ida_multi_mcp.tools import database as db
+
     with database(build("decomp_callsite"), create=True) as (c, path):
         version = c.python("print(idaapi.get_kernel_version())")
         snapshot = tmp_path / "копия.i64"
@@ -26,6 +28,15 @@ def test_gui_open_and_verify(build, tmp_path):
         def launch():
             return c.server.server.registry.methods["tools/call"]("gui_open", {
                 "path": str(snapshot), "version": version, "timeout": 30})
+        # gui_open deliberately leaves a pending process alive on timeout.
+        # Only the child for this new test snapshot belongs to this fixture.
+        def cleanup_pending():
+            proc = db._pending.pop(snapshot.resolve(), None)
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+        request.addfinalizer(cleanup_pending)
         opened = launch()
         assert not opened["isError"], opened
         info = opened["structuredContent"]

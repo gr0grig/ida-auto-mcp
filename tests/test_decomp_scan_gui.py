@@ -228,6 +228,21 @@ def live_session(input_file, *, load_exports=True):
 @pytest.fixture
 def build(tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    if not HEADLESS and os.environ.get("IDA_GUI"):
+        # Different GUI releases can reject another release's hexrays.cfg.
+        # Keep test launches, including gui_open children, off the user's profile.
+        import shutil
+
+        source = Path(__file__).resolve().parents[1] / "src"
+        profile = tmp_path / "profile"
+        plugins = profile / "plugins"
+        plugins.mkdir(parents=True)
+        shutil.copyfile(
+            source / "ida_multi_mcp" / "plugin" / "ida_multi_mcp_loader.py",
+            plugins / "ida_multi_mcp.py",
+        )
+        monkeypatch.setenv("IDAUSR", str(profile))
+        monkeypatch.setenv("PYTHONPATH", str(source), prepend=os.pathsep)
 
     def compile_sample(
         name, architecture="x86", optimization="/O1", *, native_entry=None
