@@ -26,7 +26,7 @@ def _describe(ea, op):
     if ida_bytes.is_off(flags, op) and ida_nalt.get_refinfo(ri, ea, op):
         result.update(target=hex(ri.target), base=hex(ri.base), delta=ri.tdelta)
     if ida_bytes.is_stroff(flags, op):
-        ids, delta = ida_bytes.get_stroff_path(ea, op)
+        ids, delta = compat.SDK.stroff_path(ida_bytes, ea, op)
         result.update(path_ids=[hex(t) for t in ids], delta=delta)
     return result
 
@@ -39,7 +39,7 @@ def _restore_format(ins, operand):
         if ida_nalt.get_refinfo(old, ea, operand):
             return lambda: ida_offset.op_offset_ex(ea, operand, old)
     elif ida_bytes.is_stroff(flags, operand):
-        path, delta = ida_bytes.get_stroff_path(ea, operand)
+        path, delta = compat.SDK.stroff_path(ida_bytes, ea, operand)
         return lambda: ida_bytes.op_stroff(ins, operand, list(path), delta)
     elif not ida_bytes.is_defarg(flags, operand):
         return lambda: ida_bytes.clr_op_type(ea, operand)

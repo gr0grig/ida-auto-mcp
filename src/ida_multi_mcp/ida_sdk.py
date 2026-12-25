@@ -47,6 +47,9 @@ class SdkAdapter:
     def type_info(self, text):
         return self.types.tinfo_t(text, None, self.types.PT_SIL)
 
+    def stroff_path(self, byte_api, ea, operand):
+        return byte_api.get_stroff_path(ea, operand)
+
     def enum_member(self, typ, name):
         return typ.get_edm(name)
 
@@ -213,6 +216,18 @@ class Ida90(Ida91):
     _guard = None
     _token = None
 
+    def stroff_path(self, byte_api, ea, operand):
+        # IDA 9.0 SP0 exposes only the C++ output-parameter form.
+        import ida_nalt
+        import ida_pro
+
+        path = ida_pro.tid_array(ida_nalt.MAXSTRUCPATH)
+        delta = ida_pro.sval_pointer()
+        count = byte_api.get_stroff_path(path.cast(), delta.cast(), ea, operand)
+        if not 0 <= count <= ida_nalt.MAXSTRUCPATH:
+            raise ValueError("Invalid structure path length")
+        return [path[i] for i in range(count)], delta.value()
+
     def create_undo(self, undo, token):
         if hasattr(undo, "get_undo_action_label"):
             return super().create_undo(undo, token)
@@ -331,6 +346,14 @@ class Ida90(Ida91):
                     return i, member
             return -1, None
 
+        def enum_members(obj):
+            rows = t.enum_type_data_t()
+            if obj.get_enum_details(rows):
+                for member in rows:
+                    result = t.edm_t()
+                    result.swap(member)
+                    yield result
+
         def enum_value(obj, value, bmask=None, serial=0):
             rows = t.enum_type_data_t()
             if obj.get_enum_details(rows):
@@ -357,6 +380,7 @@ class Ida90(Ida91):
             (cls, "get_udm", field),
             (cls, "get_udm_by_offset", at_offset),
             (cls, "iter_udt", members),
+            (cls, "iter_enum", enum_members),
             (funcs.func_t, "get_name", lambda fn: funcs.get_func_name(fn.start_ea)),
             (funcs.func_t, "get_prototype", prototype),
         ):
