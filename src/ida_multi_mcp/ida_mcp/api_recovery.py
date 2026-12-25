@@ -66,7 +66,7 @@ def set_func_flags(addrs: str | list[str], library: bool | None = None,
     return rows
 
 
-def _annotation(item, dry_run, policy, reserved):
+def _annotation(item, dry_run, policy, reserved, protected_batch=False):
     fields = {"name", "ty", "signature", "comment", "library", "noreturn", "func_comment"}
     if not fields.intersection(item) or set(item) - fields - {"addr", "expected_name", "preserve_locals", "caller_limit"}:
         raise ValueError("Missing or unsupported annotation fields")
@@ -138,7 +138,10 @@ def _annotation(item, dry_run, policy, reserved):
         return row
     try:
         if type_edit:
-            result = api_types.set_type.__wrapped__(type_edit)[0]
+            if protected_batch and type_edit.get("preserve_locals"):
+                result=api_types._edit_types([type_edit])[0]
+            else:
+                result = api_types.set_type.__wrapped__(type_edit)[0]
             row["type_result"] = result
             if not result.get("ok"):
                 raise ValueError(result.get("error") or "Type readback failed")
@@ -193,7 +196,7 @@ def apply_annotations(
             raise IDAError("IDA undo is unavailable. No edits made.")
     for i, item in enumerate(items):
         try:
-            rows.append(_annotation(item, dry_run, on_conflict, reserved))
+            rows.append(_annotation(item, dry_run, on_conflict, reserved,protected_batch=bool(token)))
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:

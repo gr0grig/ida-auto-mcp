@@ -30,3 +30,24 @@ typedef struct Hooks { void *reserved; int (__cdecl *read)(void *, int); } Hooks
 typedef struct Device { Hooks *methods; int extra; } Device;
 API int use_hook(Device *dev,int arg) { return dev->methods->read((void *)dev,arg); }
 API int unsafe_hook(Device *dev,int arg) { return dev->methods->read((void *)dev,arg)+dev->extra; }
+
+
+typedef struct Options { unsigned flags; } Options;
+API void set_mode(Options *obj) { obj->flags |= 0x60; }
+API void clear_mode(Options *obj) { obj->flags &= ~0x40; }
+API void set_one(Options *obj) { obj->flags |= 0x20; }
+API void emit_pair(volatile unsigned char *p, unsigned value) {
+    p[0]=0x66;
+    p[1]=(unsigned char)(0x80 | (value & 31));
+    p[2]=0x90;
+}
+
+
+API int test_size(int size) {return size > 1;}
+API void touch_size(volatile int *size) { *size += 1; }
+API int reader_size(int size) {
+    volatile int empty = size == 0;
+    int result = test_size(size);
+    touch_size(&empty);
+    return result + empty + result * empty;
+}

@@ -380,7 +380,7 @@ def set_pseudocode_constant(
     addr: Annotated[str, "Instruction address of the ctree literal"],
     operand: Annotated[int, "Hex-Rays operand number; inspect lists available operands"] = -1,
     enum_name: Annotated[str, "Name of the IDB enum"] = "",
-    member: Annotated[str, "Exact enum member to display"] = "",
+    member: Annotated[str, "Exact enum member or | separated bitmask members to display"] = "",
     character: Annotated[bool, "Display a printable single-byte character instead of an enum"] = False,
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
@@ -411,9 +411,13 @@ def set_pseudocode_constant(
         tif = ida_typeinf.tinfo_t()
         if not tif.get_named_type(enum_name) or not tif.is_enum():
             raise IDAError("Unknown enum")
-        idx, edm = tif.get_edm(member)
-        if idx < 0 or not edm:
-            raise IDAError("Unknown enum member")
+        labels=[x.strip() for x in member.split("|")]
+        if len(labels)>1 and not tif.is_bitmask_enum():raise IDAError("Expected a bitmask enum")
+        member_value=0
+        for label in labels:
+            idx,edm=tif.get_edm(label)
+            if idx<0 or not edm:raise IDAError("Unknown enum member")
+            member_value |= edm.value
         values = {int(row["value"], 16) for row in before}
         if len(values) > 1:
             labels = ", ".join(hex(v) for v in sorted(values))
@@ -422,19 +426,26 @@ def set_pseudocode_constant(
         # IDA sign-extends negative enum members to 64 bits, even for a DWORD enum.
         widths = {item.cexpr.type.get_size() for item in cf.treeitems
                   if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand}
-        member_value = edm.value
         if widths == {tif.get_size()} and 0 < tif.get_size() < 8:
             mask = (1 << (8 * tif.get_size())) - 1
             member_value &= mask
             values = {value & mask for value in values}
         if member_value not in values:
             raise IDAError("The enum member value differs from the pseudocode literal")
-        serial = next((i for i in range(256)
+        serial = 0 if tif.is_bitmask_enum() else next((i for i in range(256)
                        if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx), None)
         if serial is None:
             raise IDAError("Could not resolve the enum member serial")
         nf = hx.number_format_t(operand)
-        nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
+        def inversion(item):
+            parent=cf.body.find_parent_of(item)
+            while parent and parent.op==hx.cot_cast:
+                parent=cf.body.find_parent_of(parent)
+            return hx.NF_BITNOT if parent and parent.op==hx.cot_bnot else ord(item.cexpr.n.nf.props)&hx.NF_BITNOT
+        props={inversion(item) for item in cf.treeitems
+               if item.op==hx.cot_num and item.ea==ea and ord(item.cexpr.n.nf.opnum)==operand}
+        if len(props)!=1:raise IDAError("Inconsistent inversion of shared operand")
+        nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID | props.pop())
         nf.type_name, nf.serial = enum_name, serial
         # IDAPython inserts into this map without replacing an existing entry.
         if key in cf.numforms:
@@ -452,12 +463,12 @@ def set_pseudocode_constant(
         rows = _literals(after, ea, operand)
         if character and action != "clear" and (not rows or any("'" not in r["label"] for r in rows)):
             raise IDAError("Hex-Rays did not display the character")
-        if not character and action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
+        if not character and action != "clear" and (not rows or any({x.strip().split("::")[-1] for x in r["label"].split("|")} != set(labels) for r in rows)):
             raise IDAError("Requested label was not displayed at this operand")
         if action != "clear" and not character:
             for row in rows:
                 rendered = row.get("rendered_expression")
-                if rendered is not None and not re.search(rf"(?<!\w){re.escape(member)}(?!\w)", rendered):
+                if rendered is not None and not all(re.search(rf"(?<!\w){re.escape(x)}(?!\w)", rendered) for x in labels):
                     raise IDAError(f"Hex-Rays renders {rendered!r} in the enclosing cast at {ea:#x}; "
                                    f"the requested label {member!r} is hidden")
         if action == "clear" and key in after.numforms:

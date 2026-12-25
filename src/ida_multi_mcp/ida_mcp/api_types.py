@@ -1253,8 +1253,27 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
             return _set_callsite_group(edits)
         except Exception as exc:
             return [{"edit": edit, "ok": False, "applied": False, "error": str(exc)} for edit in edits]
-    results = []
+    if any(edit.get("preserve_locals") for edit in edits):
+        from .api_formats import _undoable
+        rows = []
 
+        def checked():
+            rows.extend(_edit_types(edits))
+            if any(not row.get("ok") for row in rows):
+                raise IDAError("Protected type edit failed")
+
+        state = _undoable({}, checked)
+        for row in rows:
+            if not state["applied"]:
+                row.update(ok=False, rolled_back=state.get("rolled_back",False), error=row.get("error") or state["reason"])
+            else:
+                row["undo_token"] = state["undo_token"]
+        return rows
+    return _edit_types(edits)
+
+
+def _edit_types(edits):
+    results = []
     for edit in edits:
         try:
             # Auto-detect kind if not provided
@@ -1309,7 +1328,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     results.append({"edit": edit, "addr": hex(ea), "external": True, "ok": True})
                     continue
 
-                caller_limit = edit.get("caller_limit", 0)
+                caller_limit = edit.get("caller_limit", 100 if edit.get("preserve_locals") else 0)
                 if type(caller_limit) is not int or not 0 <= caller_limit <= 500:
                     raise ValueError("Expected caller_limit in 0..500")
                 entries = [func.start_ea]
@@ -1325,6 +1344,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 protected = {} if edit.get("preserve_locals") else None
                 baseline = (_capture_local_names(entries, protected) if edit.get("verify_locals")
                             or protected is not None or caller_limit else None)
+                if protected is not None and (more_callers or any(isinstance(v,str) for v in baseline.values())):
+                    raise ValueError("Cannot verify every selected caller. Check decompilation and caller_limit.")
                 carried = _carry_argument_names(func.start_ea,tif) if protected is not None else []
                 previous = ida_typeinf.tinfo_t()
                 old_args = ida_typeinf.func_type_data_t()
@@ -1352,6 +1373,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     if protected is not None:
                         row["preserved_locals"] = _restore_protected(protected)
                         row["preserved_arguments"] = carried
+                        if any(v["status"] not in ("retained","restored") for v in row["preserved_locals"]):
+                            row.update(ok=False,error="Could not preserve all caller local bindings")
                         if carried and not same_signature(stored,tif):
                             row.update(ok=False,error="Argument name readback failed")
                     if baseline:

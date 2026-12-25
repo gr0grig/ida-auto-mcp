@@ -565,3 +565,61 @@ wrapper endp
         assert r["applied"] and set(r["rows"][0]["written"]) == {"rcx", "r10"}, r
         saved = c.python(f"print(idc.get_type({a['wrapper']}))")
         assert "__spoils" in saved and "rcx" in saved and "r10" in saved and "rdx" not in saved
+
+
+def test_field_masks(build):
+    with sample(build, fixture="scenarios") as c:
+        c.declare("enum __bitmask Modes { A_RD=32, B_WR=64 };", "struct Options { Modes flags; };")
+        names = ["set_mode", "clear_mode", "set_one"]
+        c.types(**{n: f"void {n}(Options *obj)" for n in names})
+        r = c.call("apply_constants", addrs=[c.exports[n] for n in names], bitwise=True, preview=False)
+        assert r["total"] == 3 and all(x.get("ok") for x in r["results"]), r
+        for n, text in zip(names, ["A_RD|B_WR", "~B_WR", "A_RD"]):
+            assert text in c.code(n), c.code(n)
+
+
+def test_generated_bytes(build):
+    with sample(build, fixture="scenarios") as c:
+        c.types(emit_pair="void __cdecl emit_pair(unsigned char *dst, unsigned int value)")
+        kw = dict(addrs=c.exports["emit_pair"], combine=True, decode=True)
+        assert not c.call("constant_stores", **kw)["runs"]
+        r = c.call("constant_stores", arguments={"value": 16}, **kw)
+        assert len(r["runs"]) == 1 and r["runs"][0]["data"] == "669090", r
+        assert r["runs"][0]["instructions"] == ["nop", "nop"], r
+
+
+def test_preserve_return_change(build):
+    with sample(build, fixture="scenarios") as c:
+        a = c.exports
+        c.types(test_size="bool __cdecl test_size(int size)")
+        addr = a["reader_size"]
+        locals_ = c.call("list_locals", addr=addr)["locals"]
+        v = next(x for x in locals_ if x["name"] and "stack_offset" in x and not x["argument"])
+        assert c.call("rename", batch={"local": dict(func_addr=addr, old=v["local_id"], new="zero_size")})[
+            "local"
+        ][0]["ok"]
+        kw = dict(
+            kind="function",
+            preserve_locals=True,
+            addr=a["test_size"],
+            signature="int __cdecl test_size(int size)",
+        )
+        (row,) = c.call("set_type", edits=kw)
+        assert row["ok"] and "int" in row["stored_signature"], row
+        assert (
+            next(x for x in c.call("list_locals", addr=addr)["locals"] if x["name"] == "zero_size")[
+                "local_id"
+            ]
+            == v["local_id"]
+        )
+        # A failed second edit must not leave the first signature installed.
+        rows = c.call(
+            "set_type",
+            edits=[
+                dict(kw, signature="bool test_size(int size)"),
+                dict(kind="local", addr=addr, position=9999, ty="int"),
+            ],
+        )
+        assert all(not x["ok"] and x["rolled_back"] for x in rows), rows
+        assert "bool" not in c.python(f"print(idc.get_type({a['test_size']}))")
+        assert "zero_size" in c.code("reader_size")

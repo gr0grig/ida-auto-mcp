@@ -389,6 +389,80 @@ def store_position(cf, left):
     return dict(base=local_id(cf.entry_ea, cf.get_lvars()[node.v.idx]), offset=pos)
 
 
+def emitted_value(cf, node, args, depth=0):
+    """Fold only side-effect-free integer operations of known width."""
+    if depth > 20:
+        return None
+    size = node.type.get_size()
+    if size not in (1, 2, 4, 8):
+        return None
+    bits = 8 * size
+    if node.op == hx.cot_num:
+        value = node.numval()
+    elif node.op == hx.cot_var and node.v.idx in cf.argidx:
+        value = args.get(cf.get_lvars()[node.v.idx].name)
+        if type(value) is not int:
+            return None
+    elif node.op in (hx.cot_cast, hx.cot_bnot, hx.cot_neg):
+        value = emitted_value(cf, node.x, args, depth + 1)
+        if value is None:
+            return None
+        if node.op == hx.cot_bnot:
+            value = ~value
+        if node.op == hx.cot_neg:
+            value = -value
+    else:
+        import operator
+
+        fn = {
+            hx.cot_add: operator.add,
+            hx.cot_sub: operator.sub,
+            hx.cot_mul: operator.mul,
+            hx.cot_bor: operator.or_,
+            hx.cot_band: operator.and_,
+            hx.cot_xor: operator.xor,
+            hx.cot_shl: operator.lshift,
+            hx.cot_sshr: operator.rshift,
+            hx.cot_ushr: operator.rshift,
+        }.get(node.op)
+        if not fn:
+            return None
+        x = emitted_value(cf, node.x, args, depth + 1)
+        y = emitted_value(cf, node.y, args, depth + 1)
+        if x is None or y is None:
+            return None
+        if node.op in (hx.cot_shl, hx.cot_sshr, hx.cot_ushr) and not 0 <= y < bits:
+            return None
+        if node.op == hx.cot_ushr:
+            x &= (1 << bits) - 1
+        value = fn(x, y)
+    value &= (1 << bits) - 1
+    if node.type.is_signed() and value & (1 << (bits - 1)):
+        value -= 1 << bits
+    return value
+
+
+def _linear_gap(previous, current):
+    import ida_idp
+
+    pos = ida_bytes.get_item_end(previous)
+    if not pos <= current <= pos + 128:
+        return False
+    while pos < current:
+        ins = ida_ua.insn_t()
+        if not ida_ua.decode_insn(ins, pos) or ida_bytes.has_xref(ida_bytes.get_flags(pos)):
+            return False
+        if (
+            ins.get_canon_mnem()
+            not in ("mov", "add", "sub", "and", "or", "xor", "lea", "movzx", "movsx", "shl", "shr", "imul")
+            or ins.ops[0].type != ida_ua.o_reg
+            or ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP)
+        ):
+            return False
+        pos += ins.size
+    return pos == current
+
+
 def store_runs(rows, decoder):
     """Combine adjacent stores only when both addresses and code are contiguous."""
     groups = []
@@ -401,7 +475,7 @@ def store_runs(rows, decoder):
             prev
             and prev["base"] == row["base"]
             and prev["offset"] + len(prev["data"]) // 2 == row["offset"]
-            and ida_bytes.get_item_end(int(prev["addr"], 0)) == int(row["addr"], 0)
+            and _linear_gap(int(prev["addr"], 0), int(row["addr"], 0))
             and not ida_bytes.has_xref(ida_bytes.get_flags(int(row["addr"], 0)))
         ):
             groups.append([])

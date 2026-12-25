@@ -24,9 +24,9 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 128 | Narrow base receivers through casts | 9.2 + 9.5 · `test_narrow_cast` · cast receiver, highest slot, derived-only negative |
 | 130 | Report missing return writes and caller reads | 9.2 + 9.5 · `test_undefined_rax` · Win64 direct caller and pointer-slot read |
 | 142 | Determine preserved registers across calls | 9.2 + 9.5 · `test_spoils_tree` · x64 transitive writes and prototype readback |
-| 153 | Format composite enum masks | Pending |
-| 155 | Reconstruct generated instruction sequences | Pending |
-| 165 | Preserve caller names or undo an unsafe change | Pending |
+| 153 | Format composite enum masks | 9.2 + 9.5 · `test_field_masks` · ordinary, composite and inverted member masks |
+| 155 | Reconstruct generated instruction sequences | 9.2 + 9.5 · `test_generated_bytes` · parameterized emission and Capstone readback |
+| 165 | Preserve caller names or undo an unsafe change | 9.2 + 9.5 · `test_preserve_return_change` · bool to int, named slot and failed batch rollback |
 | 168/171 | Resolve different arities and narrow Win64 stack arguments | Pending |
 | 175/198 | Separate automatically merged register lifetimes | Pending |
 | 179 | Recover dispatch through an array of table pointers | Pending |
