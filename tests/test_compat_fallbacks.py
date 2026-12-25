@@ -331,3 +331,11 @@ def test_version_and_declaration_dispatch_stay_in_compatibility_layer():
             ):
                 offenders.append((path.name, node.lineno, node.func.attr))
     assert offenders == []
+
+
+@pytest.mark.parametrize(("release", "package"), [("9.1", "PyQt5"), ("9.2", "PySide6"), ("9.5", "PySide6")])
+def test_gui_bindings_follow_the_worker(load, monkeypatch, release, package):
+    sdk = load(kernel_version=release).SDK
+    for module in ("PyQt5", "PySide6"):
+        monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(QtWidgets=module))
+    assert sdk.qt_widgets() == package

@@ -3562,7 +3562,7 @@
   },
   {
     "name": "instance_dialogs",
-    "description": "List visible modal dialogs in this IDA GUI. Only acknowledge a known rename or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions.",
+    "description": "List visible modal dialogs in this IDA GUI. Only acknowledge a known rename, data-reference or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions.",
     "inputSchema": {
       "type": "object",
       "properties": {

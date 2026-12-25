@@ -955,10 +955,7 @@ def _modal_dialogs(dismiss):
     if not ida_kernwin.is_idaq():
         return {"error": "Requires an IDA GUI"}
     import hashlib
-    try:
-        from PySide6 import QtWidgets as qt
-    except ImportError:
-        from PyQt5 import QtWidgets as qt
+    qt = compat.SDK.qt_widgets()
     app = qt.QApplication.instance()
     if not app:
         return {"error": "No GUI application"}
@@ -991,7 +988,7 @@ def _modal_dialogs(dismiss):
 
 @tool
 def instance_dialogs(dismiss: Annotated[str, "Exact token of a listed, dismissible warning"] = "") -> dict:
-    """List visible modal dialogs in this IDA GUI. Only acknowledge a known rename or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions."""
+    """List visible modal dialogs in this IDA GUI. Only acknowledge a known rename, data-reference or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions."""
     import threading
     done = threading.Event()
     reply = {}
