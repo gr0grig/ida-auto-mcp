@@ -2715,13 +2715,93 @@ def recovery_stats(
     addrs: Annotated[str | list[str], "Optional functions"] = "",
     offset: int = 0, count: int = 100, global_start: str = "", code_start: str = "",
     timeout_sec: int = 120, use_cache: bool = False,
+    whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code."] = False,
+    resume: Annotated[dict | None, "Continuation returned by a whole scan. Counts cover only the new portion."] = None,
+    examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
 ) -> dict:
-    """Summarize one scan page without finding text. Counts are per page. Follow the returned cursor until null. Errors and unexamined pages preclude a clean verdict."""
-    result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=1,
+    """Summarize recovery coverage. Default is one page. whole=true reports per-scope totals, examples and a continuation when incomplete. Do not count reviewed findings as open defects."""
+    if not 0 <= examples <= 100:
+        raise IDAError("Expected examples in 0..100")
+    if whole:
+        return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start)
+    if resume:
+        raise IDAError("Use resume with whole=true")
+    result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=500 if examples else 1,
                                      global_start=global_start, code_start=code_start, timeout_sec=timeout_sec,
                                      use_cache=use_cache)
+    if examples:
+        collected = {}
+        _collect_examples(collected, result, examples)
+        result["examples"] = collected
     del result["findings"], result["next_finding_offset"]
     result["categories"] = {name: sum(result["counts"].get(rule, 0) for rule in group)
                             for name, group in GROUPS.items() if set(group).intersection(result["counts"])}
     result["page_complete"] = not (result["errors"] or result.get("timed_out"))
     return result
+
+
+def _collect_examples(dest, page, cap):
+    for row in page["findings"]:
+        addresses = dest.setdefault(row["rule"], [])
+        addr = row.get("global_ea") or row.get("function") or row["ea"]
+        if addr not in addresses and len(addresses) < cap:
+            addresses.append(addr)
+
+
+def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start):
+    import hashlib
+    import json
+    from ..identity import read_input_digest
+    if offset or global_start or code_start:
+        raise IDAError("Use resume for a whole scan")
+    scopes = [kinds]
+    if kinds == "all" and not addrs:
+        scopes.extend(["globals", "unowned_code"])
+    stamp = hashlib.sha256(json.dumps([read_input_digest("sha256"), ida_funcs.get_func_qty(), scopes,
+                                       addrs, use_cache]).encode()).hexdigest()
+    if resume and resume.get("selection") != stamp:
+        raise IDAError("Selection or database changed. Restart the summary.")
+    stage, cursor = (resume["stage"], resume["cursor"]) if resume else (0, {})
+    if not 0 <= stage < len(scopes) or not isinstance(cursor, dict) or set(cursor) - {"offset","global_start","code_start"}:
+        raise IDAError("Invalid continuation")
+    deadline = time.monotonic() + timeout * .88
+    coverage, errors, pages = [], [], 0
+    while stage < len(scopes):
+        scope = scopes[stage]
+        record = {"kinds": scope, "counts": Counter(), "examples": {}, "reviewed_omitted": 0}
+        coverage.append(record)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                page = decomp_scan.__wrapped__(kinds=scope, addrs=addrs, count=count, limit=500 if cap else 1,
+                                               use_cache=use_cache, timeout_sec=remaining, **cursor)
+            except IDASyncError as exc:
+                errors.append({"cursor": cursor, "error": str(exc)})
+                break
+            pages += 1
+            if cap:
+                _collect_examples(record["examples"], page, cap)
+            record["counts"].update(page["counts"])
+            record["reviewed_omitted"] += page.get("reviewed_omitted", 0)
+            for key in ("functions_scanned", "code_spans_scanned", "data_items_scanned"):
+                if key in page:
+                    record[key] = record.get(key, 0) + page[key]
+            if "data_items_scanned" not in page and "code_spans_scanned" not in page:
+                record["functions_total"] = page["functions_total"]
+            errors.extend(page["errors"])
+            following = {key: page["next_" + key] for key in ("offset", "global_start", "code_start")
+                         if page.get("next_" + key) is not None}
+            if not following:
+                stage += 1
+                cursor = {}
+                break
+            cursor = following
+            if page.get("timed_out"):
+                break
+        if stage == scopes.index(scope) or time.monotonic() >= deadline:
+            break
+    continuation = dict(stage=stage, cursor=cursor, selection=stamp) if stage < len(scopes) else None
+    return dict(coverage=coverage, pages=pages, errors=errors, resume=continuation,
+                complete=not errors and continuation is None, timed_out=continuation is not None)

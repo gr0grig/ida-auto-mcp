@@ -536,7 +536,7 @@
   },
   {
     "name": "apply_annotations",
-    "description": "Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. Flags are explicit. Non-atomic, check each row and applied fields.",
+    "description": "Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. With undo_on_error=true require an IDA undo point and attempt rollback on a failed row. Check rolled_back. Pass undo_token to undo_annotations before any other edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -545,13 +545,16 @@
           "items": {
             "type": "object"
           },
-          "description": "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment."
+          "description": "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment (instruction), func_comment."
         },
         "dry_run": {
           "type": "boolean"
         },
         "on_conflict": {
           "type": "string"
+        },
+        "undo_on_error": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3763,7 +3766,7 @@
   },
   {
     "name": "recovery_stats",
-    "description": "Summarize one scan page without finding text. Counts are per page. Follow the returned cursor until null. Errors and unexamined pages preclude a clean verdict.",
+    "description": "Summarize recovery coverage. Default is one page. whole=true reports per-scope totals, examples and a continuation when incomplete. Do not count reviewed findings as open defects.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3812,6 +3815,25 @@
         },
         "use_cache": {
           "type": "boolean"
+        },
+        "whole": {
+          "type": "boolean",
+          "description": "Accumulate pages until completion or timeout. With all, include globals and unowned code."
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Continuation returned by a whole scan. Counts cover only the new portion."
+        },
+        "examples": {
+          "type": "integer",
+          "description": "Maximum distinct evidence addresses per rule (0..100)"
         }
       },
       "required": []
@@ -3834,7 +3856,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings.",
+    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4052,6 +4074,12 @@
           },
           "required": [],
           "additionalProperties": false
+        },
+        "suffix_conflicts": {
+          "type": "boolean"
+        },
+        "clear_stale": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -4098,16 +4126,35 @@
       "type": "object",
       "properties": {
         "items": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          },
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."
+        },
+        "reconfirm": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit reviewed IDs to revalidate with stored notes instead of items"
         }
       },
-      "required": [
-        "items"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object"
@@ -4121,7 +4168,7 @@
       "properties": {
         "action": {
           "type": "string",
-          "description": "record, list or forget"
+          "description": "record, list, reconfirm or forget"
         },
         "rule": {
           "type": "string",
@@ -5504,6 +5551,24 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "undo_annotations",
+    "description": "Undo the last guarded apply_annotations batch only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "undo_token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "undo_token"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {

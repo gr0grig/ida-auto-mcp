@@ -325,7 +325,13 @@ def py_eval(
                 raise AttributeError(f"Setting dunder attribute '{name}' is blocked in py_eval")
             return setattr(obj, name, value)
 
+        def build_visitor(body, name, *bases, **options):
+            if bases != (ida_hexrays.ctree_visitor_t,) or options:
+                raise TypeError("Only direct ida_hexrays.ctree_visitor_t subclasses are supported")
+            return __build_class__(body, name, *bases)
+
         _safe_builtins = {
+            "__build_class__": build_visitor,
             # Core types and conversions
             "True": True, "False": False, "None": None,
             "int": int, "float": float, "str": str, "bool": bool,

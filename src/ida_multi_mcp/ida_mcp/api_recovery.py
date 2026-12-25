@@ -67,7 +67,7 @@ def set_func_flags(addrs: str | list[str], library: bool | None = None,
 
 
 def _annotation(item, dry_run, policy, reserved):
-    fields = {"name", "ty", "signature", "comment", "library", "noreturn"}
+    fields = {"name", "ty", "signature", "comment", "library", "noreturn", "func_comment"}
     if not fields.intersection(item) or set(item) - fields - {"addr", "expected_name"}:
         raise ValueError("Missing or unsupported annotation fields")
     ea = parse_address(item["addr"])
@@ -75,7 +75,7 @@ def _annotation(item, dry_run, policy, reserved):
     if not ida_bytes.is_mapped(ea) or ida_bytes.get_item_head(ea) != ea:
         raise ValueError("Expected a mapped item head")
     func = ida_funcs.get_func(ea)
-    if set(item) & {"signature", "library", "noreturn"}:
+    if set(item) & {"signature", "library", "noreturn", "func_comment"}:
         _entry(ea)
     if "ty" in item and (func or ida_bytes.is_code(flags)):
         raise ValueError("ty is for global data. Use signature at a function entry")
@@ -85,7 +85,7 @@ def _annotation(item, dry_run, policy, reserved):
     before = {"name": current, "comment": ida_bytes.get_cmt(ea, False) or "",
               "signature" if func else "ty": idc.get_type(ea)}
     if func:
-        before.update(library=bool(func.flags & ida_funcs.FUNC_LIB), noreturn=bool(func.flags & ida_funcs.FUNC_NORET))
+        before.update(func_comment=ida_funcs.get_func_cmt(func, False) or "", library=bool(func.flags & ida_funcs.FUNC_LIB), noreturn=bool(func.flags & ida_funcs.FUNC_NORET))
     edits = {k: item[k] for k in before if k in item and before[k] != item[k]}
     if "name" in edits:
         name = edits["name"]
@@ -93,7 +93,7 @@ def _annotation(item, dry_run, policy, reserved):
             raise ValueError("Invalid name")
         if ida_name.get_name_ea(ida_idaapi.BADADDR, name) not in (ea, ida_idaapi.BADADDR) or name in reserved:
             raise ValueError("Name already in use")
-    if "comment" in edits and not isinstance(edits["comment"], str):
+    if any(not isinstance(edits[k], str) for k in ("comment", "func_comment") if k in edits):
         raise ValueError("Expected a comment string")
     if "library" in edits or "noreturn" in edits:
         _flags(ea, edits.get("library"), edits.get("noreturn"), True)
@@ -107,7 +107,7 @@ def _annotation(item, dry_run, policy, reserved):
         if not 0 < tif.get_size() <= ida_segment.getseg(ea).end_ea - ea:
             raise ValueError("Global size outside segment")
         type_edit = dict(addr=hex(ea), kind="global", ty=edits["ty"])
-    protected = {"name": ida_bytes.has_user_name(flags), "comment": bool(before["comment"]),
+    protected = {"func_comment": bool(before.get("func_comment")), "name": ida_bytes.has_user_name(flags), "comment": bool(before["comment"]),
                  "ty": ida_nalt.is_userti(ea), "signature": ida_nalt.is_userti(ea)}
     conflicts = [k for k in edits if protected.get(k)]
     row = dict(addr=hex(ea), before=before, changes=edits, conflicts=conflicts, applied=[], ok=True)
@@ -136,6 +136,12 @@ def _annotation(item, dry_run, policy, reserved):
         if "library" in edits or "noreturn" in edits:
             _flags(ea, edits.get("library"), edits.get("noreturn"), False)
             row["applied"].extend(k for k in ("library", "noreturn") if k in edits)
+        if "func_comment" in edits:
+            if not ida_funcs.set_func_cmt(_entry(ea), edits["func_comment"], False):
+                raise ValueError("Function comment rejected")
+            if (ida_funcs.get_func_cmt(_entry(ea), False) or "") != edits["func_comment"]:
+                raise ValueError("Function comment readback failed")
+            row["applied"].append("func_comment")
         if "comment" in edits:
             result = api_modify.set_comments.__wrapped__({"addr": hex(ea), "comment": edits["comment"]})[0]
             row["comment_result"] = result
@@ -152,13 +158,20 @@ def _annotation(item, dry_run, policy, reserved):
 @tool
 @idasync
 def apply_annotations(
-    items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment."],
-    dry_run: bool = True, on_conflict: str = "skip",
+    items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment (instruction), func_comment."],
+    dry_run: bool = True, on_conflict: str = "skip", undo_on_error: bool = False,
 ) -> dict:
-    """Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. Flags are explicit. Non-atomic, check each row and applied fields."""
+    """Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. With undo_on_error=true require an IDA undo point and attempt rollback on a failed row. Check rolled_back. Pass undo_token to undo_annotations before any other edits."""
     if not 1 <= len(items) <= 100 or on_conflict not in ("skip", "overwrite"):
         raise IDAError("Expected 1..100 items and skip or overwrite")
     rows, reserved = [], set()
+    token = None
+    if not dry_run and undo_on_error:
+        import ida_undo
+        import uuid
+        token = "ida-auto-mcp-" + uuid.uuid4().hex
+        if not ida_undo.create_undo_point("ida-auto-mcp", token):
+            raise IDAError("IDA undo is unavailable. No edits made.")
     for i, item in enumerate(items):
         try:
             rows.append(_annotation(item, dry_run, on_conflict, reserved))
@@ -166,7 +179,36 @@ def apply_annotations(
             raise
         except Exception as exc:
             rows.append(dict(index=i, ok=False, error=str(exc)))
-    return dict(dry_run=dry_run, ok=all(row["ok"] for row in rows), results=rows)
+        if token and not rows[-1]["ok"]:
+            break
+    result = dict(dry_run=dry_run, ok=all(row["ok"] for row in rows), results=rows)
+    if token and ida_undo.get_undo_action_label() == token:
+        if result["ok"]:
+            result["undo_token"] = token
+        else:
+            result["rolled_back"] = _undo(token)
+    elif token:
+        result.update(rolled_back=False, undo_unavailable=True)
+    return result
+
+
+def _undo(token):
+    import ida_undo
+    if not token.startswith("ida-auto-mcp-") or ida_undo.get_undo_action_label() != token:
+        raise IDAError("Undo point is stale or no longer at the top")
+    ok = ida_undo.perform_undo()
+    if ok:
+        api_core.invalidate_funcs_cache()
+        api_core.invalidate_globals_cache()
+        api_types._invalidate_type_users()
+    return ok
+
+
+@tool
+@idasync
+def undo_annotations(undo_token: str) -> dict:
+    """Undo the last guarded apply_annotations batch only while its exact token is still the top IDA undo label. Any intervening edit invalidates the request."""
+    return dict(rolled_back=_undo(undo_token))
 
 
 @tool

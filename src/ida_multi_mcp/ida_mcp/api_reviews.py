@@ -132,7 +132,7 @@ class ReviewFilter:
 @tool
 @idasync
 def review_finding(
-    action: Annotated[str, "record, list or forget"],
+    action: Annotated[str, "record, list, reconfirm or forget"],
     rule: Annotated[str, "Exact rule from decomp_scan"] = "",
     addr: Annotated[str, "Evidence address (ea) of the finding"] = "",
     function: Annotated[str, "Containing function from decomp_scan; omit for standalone database findings"] = "",
@@ -153,6 +153,8 @@ def review_finding(
         rows = [dict(review_id=k, finding=records[k]["finding"], note=records[k]["note"],
                      related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
         return {"reviews": rows, "total": len(keys), "next_offset": offset+count if offset+count < len(keys) else None}
+    if action == "reconfirm":
+        return _reconfirm([review_id], records)[0]
     if action == "forget":
         if review_id not in records:
             raise IDAError("Unknown review ID")
@@ -229,10 +231,25 @@ def _record_many(items, records):
     return result
 
 
+def _reconfirm(ids, records):
+    items = []
+    for key in ids:
+        if key not in records:
+            raise IDAError("Unknown review ID")
+        old = records[key]
+        items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
+    return _record_many(items, records)
+
+
 @tool
 @idasync
-def review_batch(items: Annotated[list[dict], "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."]) -> dict:
+def review_batch(items: Annotated[list[dict] | None, "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."] = None,
+                 reconfirm: Annotated[list[str] | None, "Explicit reviewed IDs to revalidate with stored notes instead of items"] = None) -> dict:
     """Revalidate all findings grouped by function, then save decisions in one IDB write. Ambiguous, stale or duplicate entries abort the batch."""
-    if not 1 <= len(items) <= 100:
+    if reconfirm is not None:
+        if items is not None or not 1 <= len(reconfirm) <= 100:
+            raise IDAError("Provide 1..100 explicit IDs instead of items")
+        return {"reviews": _reconfirm(reconfirm, _records())}
+    if not items or not 1 <= len(items) <= 100:
         raise IDAError("Expected 1..100 reviews")
     return {"reviews": _record_many(items, _records())}

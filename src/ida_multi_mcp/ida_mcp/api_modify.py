@@ -308,7 +308,7 @@ def patch_asm(items: list[AsmPatchOp] | AsmPatchOp) -> list[dict]:
     return results
 
 
-def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None) -> None:
+def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None, clear_stale=False) -> None:
     if has_subscript_in_name(new):
         raise ValueError("A local name cannot contain square brackets. Use set_type for an array declaration.")
     cf = decompile_checked(ea, fresh=True)
@@ -338,6 +338,17 @@ def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None) 
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     verified = False
     try:
+        if clear_stale and new:
+            cleaned = ida_hexrays.lvar_uservec_t()
+            ida_hexrays.restore_user_lvar_settings(cleaned, ea)
+            changed = False
+            for entry in cleaned.lvvec:
+                if entry.name == new and not any(
+                        entry.ll.defea == v.defea and entry.ll.location.compare(v.location) == 0 for v in variables):
+                    entry.name = ""
+                    changed = True
+            if changed:
+                ida_hexrays.save_user_lvar_settings(ea, cleaned)
         edit = ida_hexrays.lvar_saved_info_t()
         edit.ll = locator
         edit.name = new
@@ -386,8 +397,8 @@ def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None) 
 
 @tool
 @idasync
-def rename(batch: RenameBatch) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
+def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False) -> dict:
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -403,11 +414,21 @@ def rename(batch: RenameBatch) -> dict:
     if total_items > _MAX_BATCH_SIZE:
         raise IDAError(f"Batch too large: {total_items} total renames exceeds maximum of {_MAX_BATCH_SIZE}")
 
+    def unique(ea, requested):
+        if not suffix_conflicts or not requested:
+            return requested
+        for i in range(1, 10001):
+            name = requested if i == 1 else f"{requested}_{i}"
+            if idaapi.get_name_ea(idaapi.BADADDR, name) in (ea, idaapi.BADADDR):
+                return name
+        raise ValueError("No unused suffix within 10000 candidates")
+
     def _rename_funcs(items: list[FunctionRename]) -> list[dict]:
         results = []
         for item in items:
             try:
                 ea = parse_address(item["addr"])
+                item = dict(item, name=unique(ea, item["name"]))
                 error = _set_symbol_name(ea, item["name"])
                 if error is None:
                     func = idaapi.get_func(ea)
@@ -447,6 +468,7 @@ def rename(batch: RenameBatch) -> dict:
                         }
                     )
                     continue
+                item = dict(item, new=unique(ea, item["new"]))
                 error = _set_symbol_name(ea, item["new"])
                 results.append(
                     {
@@ -477,7 +499,17 @@ def rename(batch: RenameBatch) -> dict:
                         }
                     )
                     continue
-                _rename_local(func.start_ea, item["old"], item["new"], batch_names)
+                if suffix_conflicts and item["new"]:
+                    cf = decompile_checked(func.start_ea, fresh=True)
+                    cf.get_pseudocode()
+                    taken = {v.name for v in cf.get_lvars() if item["old"] not in (v.name, local_id(func.start_ea, v))}
+                    name = item["new"]
+                    if name in taken:
+                        item = dict(item, new=next(f"{name}_{i}" for i in range(2, 10001) if f"{name}_{i}" not in taken))
+                if clear_stale:
+                    _rename_local(func.start_ea, item["old"], item["new"], batch_names, clear_stale=True)
+                else:
+                    _rename_local(func.start_ea, item["old"], item["new"], batch_names)
                 results.append(
                     {
                         "func_addr": item["func_addr"],

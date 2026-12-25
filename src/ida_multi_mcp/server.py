@@ -31,7 +31,7 @@ _STATIC_IDA_TOOLS_PATH = Path(__file__).parent / "ida_tool_schemas.json"
 _STATIC_IDA_TOOLS: list[dict] | None = None
 
 
-def _script_arguments(arguments):
+def _script_arguments(arguments, header=False):
     """Read opted-in local inputs in the stdio process, never inside IDA."""
     if not ({"script_file", "data_file"} & arguments.keys()):
         return arguments
@@ -40,7 +40,7 @@ def _script_arguments(arguments):
         raise ValueError("Configure an absolute IDA_AUTO_MCP_SCRIPT_DIR on the MCP server")
     base = Path(directory).resolve(strict=True)
     args = arguments.copy()
-    for key, field, suffix in (("script_file", "code", ".py"), ("data_file", "data", ".json")):
+    for key, field, suffix in (("script_file", "code", ".h" if header else ".py"), ("data_file", "data", ".json")):
         if key not in args:
             continue
         name = args.pop(key)
@@ -61,6 +61,38 @@ def _script_arguments(arguments):
         if field == "data" and not isinstance(args[field], (dict, list)):
             raise ValueError("Expected a JSON object or array")
     return args
+
+
+_INPUT_FIELDS = {"rename": "batch", "apply_annotations": "items", "set_type": "edits",
+                 "review_batch": "items", "declare_type": "decls", "apply_header": "header"}
+
+
+def _batch_file(name, args):
+    field = _INPUT_FIELDS[name]
+    if field in args:
+        raise ValueError(f"Pass either {field} or input_file")
+    args = args.copy()
+    filename = args.pop("input_file")
+    if name in ("declare_type", "apply_header"):
+        args[field] = _script_arguments({"script_file": filename}, header=True)["code"]
+    else:
+        args[field] = _script_arguments({"data_file": filename})["data"]
+    return args
+
+
+def _file_schema(schema):
+    name = schema["name"]
+    if name not in _INPUT_FIELDS or not os.getenv("IDA_AUTO_MCP_SCRIPT_DIR"):
+        return
+    field = _INPUT_FIELDS[name]
+    inputs = schema["inputSchema"]
+    if field not in inputs["properties"]:
+        return
+    if field in inputs["required"]:
+        inputs["required"].remove(field)
+        inputs["oneOf"] = [{"required": [field]}, {"required": ["input_file"]}]
+    suffix = ".h" if name in ("declare_type", "apply_header") else ".json"
+    inputs["properties"]["input_file"] = dict(type="string", description=f"UTF-8 {suffix} filename in IDA_AUTO_MCP_SCRIPT_DIR instead of {field}. Max 1 MiB.")
 
 
 def _script_schema(schema):
@@ -456,6 +488,11 @@ class IdaMultiMcpServer:
                         "isError": True,
                     }
 
+                if name in _INPUT_FIELDS and "input_file" in arguments:
+                    try:
+                        arguments = _batch_file(name, arguments)
+                    except (ValueError, OSError, RecursionError) as exc:
+                        return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
                 if name == "py_eval":
                     try:
                         arguments = _script_arguments(arguments)
@@ -1013,6 +1050,7 @@ class IdaMultiMcpServer:
             schema["inputSchema"] = input_schema
 
             # Append warnings to specific tool descriptions
+            _file_schema(schema)
             if schema.get("name") == "py_eval":
                 _script_schema(schema)
                 schema["description"] = (
@@ -1076,6 +1114,7 @@ class IdaMultiMcpServer:
                 tool_schema["inputSchema"] = input_schema
 
                 # Append warnings to specific tool descriptions
+                _file_schema(tool_schema)
                 if tool.get("name") == "py_eval":
                     _script_schema(tool_schema)
                     tool_schema["description"] = (
