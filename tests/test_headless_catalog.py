@@ -45,3 +45,35 @@ def test_gui_commands_reject_managed_session(build):
         assert reply["isError"] and "ida_close requires a GUI instance" in str(reply), reply
         assert c.call("server_health")["idb_path"] == info["idb_path"]
         assert c.python("print(int(idaapi.is_idaq()))") == "0"
+
+
+def test_diff_before_after_roundtrip(build):
+    with sample(build) as c:
+        addr = c.exports["read_index"]
+
+        def rename(name, **options):
+            return c.call(
+                "diff_before_after", addr=addr, action="rename_func", action_args={"name": name}, **options
+            )
+
+        changed = rename("readTableIndex")
+        assert changed["changes_detected"] and "read_index(" in changed["before"]
+        assert "readTableIndex(" in changed["after"] and "read_index(" not in changed["after"]
+        rejected = c.call_result(
+            "diff_before_after",
+            addr=addr,
+            action="rename_func",
+            action_args={"name": "unexpected"},
+            format="unified",
+            context_lines=-1,
+        )
+        assert "nonnegative" in rejected["error"]
+        again = rename("readTableIndex", format="unified", context_lines=0)
+        assert not again["changes_detected"] and "diff" not in again
+        restored = rename("read_index", format="unified", context_lines=0)
+        assert restored["changes_detected"] and "before" not in restored and "after" not in restored
+        lines = restored["diff"].splitlines()
+        assert lines[:2] == ["--- before", "+++ after"]
+        assert any(line.startswith("-") and "readTableIndex(" in line for line in lines)
+        assert any(line.startswith("+") and "read_index(" in line for line in lines)
+        assert c.python(f"print(ida_name.get_name({addr}))") == "read_index"
