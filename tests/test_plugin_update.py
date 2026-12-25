@@ -13,6 +13,10 @@ import ida_multi_mcp as package
 from ida_multi_mcp import _release, hot_reload, updater
 from ida_multi_mcp.plugin import update_menu
 
+REVISION = "ab" * 20
+ARCHIVE = updater.ARCHIVE + REVISION
+PREFIX = f"ida-auto-mcp-{REVISION}/src/ida_multi_mcp/"
+
 
 def zip_bytes(entries):
     data = BytesIO()
@@ -35,8 +39,8 @@ def distribution(tmp_path, monkeypatch):
     files["ida_tool_schemas.json"] = json.dumps([
         dict(name=name) for name in ("plugin_update", "server_health", "idb_save")]).encode()
     responses = {
-        updater.MANIFEST: json.dumps(dict(format=1, version="1.124", sha256=_release.digest_files(files))).encode(),
-        updater.ARCHIVE: zip_bytes([(updater.PREFIX + k, v) for k, v in files.items()]),
+        updater.MANIFEST: json.dumps(dict(format=1, version="1.124", revision=REVISION, sha256=_release.digest_files(files))).encode(),
+        ARCHIVE: zip_bytes([(PREFIX + k, v) for k, v in files.items()]),
     }
     monkeypatch.setattr(updater, "_download", lambda url, limit: responses[url])
     return SimpleNamespace(version="0.98"), folder, responses
@@ -80,7 +84,7 @@ def test_links_duplicates_and_limits(monkeypatch):
 
 def test_bad_digest_and_unknown_action_do_not_install(distribution):
     _, folder, responses = distribution
-    responses[updater.ARCHIVE] = zip_bytes([(updater.PREFIX + "wrong.py", b"")])
+    responses[ARCHIVE] = zip_bytes([(PREFIX + "wrong.py", b"")])
     with pytest.raises(ValueError, match="checksum"):
         updater.prepare("install")
     with pytest.raises(ValueError, match="check, install or reload"):
@@ -104,7 +108,7 @@ def test_check_install_and_shared_runtime(distribution, monkeypatch):
     result = updater.apply("install", updater.prepare("install"), server)
     assert result["status"] == "updated" and server.version == "1.124"
     assert other.version == "0.98" and (folder / "current.json").is_file()
-    responses.pop(updater.ARCHIVE)
+    responses.pop(ARCHIVE)
     assert updater.apply("install", updater.prepare("install"), server)["status"] == "current"
     assert updater.apply("check", updater.prepare("check"), other)["status"] == "reload_required"
     responses.clear()
@@ -127,3 +131,13 @@ def test_menu_status_text():
     assert "already up to date" in update_menu.message(dict(status="current", running_version="1.1"))
     result = update_menu.message(dict(status="updated", running_version="1.124", restart_server=True))
     assert "updated to 1.124" in result and "Restart" in result
+
+
+def test_only_immutable_github_commits(distribution):
+    _, _, responses = distribution
+    for value in ("main", "../updates", "https://example.com", "ab" * 19, None):
+        info = json.loads(responses[updater.MANIFEST])
+        info["revision"] = value
+        responses[updater.MANIFEST] = json.dumps(info).encode()
+        with pytest.raises(ValueError, match="revision"):
+            updater.prepare("install")

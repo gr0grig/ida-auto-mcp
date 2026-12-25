@@ -40,8 +40,10 @@ def main():
     if git("ls-remote", "--heads", URL, REF).strip():
         git("fetch", "--no-tags", URL, REF)
         parent = git("rev-parse", "FETCH_HEAD").decode().strip()
-        prior = json.loads(git("show", parent + ":latest.json"))
-        if info == prior:
+        existing = git("ls-tree", "--name-only", parent).splitlines()
+        index = "release.json" if b"release.json" in existing else "latest.json"
+        prior = json.loads(git("show", parent + ":" + index))
+        if index == "release.json" and all(prior.get(k) == v for k, v in info.items()):
             print("This build is already published.")
             return
         development = args.replace_test_build and prior["version"] == version == "0.99"
@@ -56,7 +58,6 @@ def main():
 
     package = git("rev-parse", f"{commit}:src/ida_multi_mcp").decode().strip()
     src = tree(f"040000 tree {package}\tida_multi_mcp\n")
-    blob = git("hash-object", "-w", "--stdin", data=(json.dumps(info) + "\n").encode()).decode().strip()
     metadata = git("rev-parse", f"{commit}:pyproject.toml").decode().strip()
     readme = (
         f"# ida-auto-mcp {version}\n\n"
@@ -66,9 +67,15 @@ def main():
         "ida-auto-mcp: Check for updates...** or the MCP tool `plugin_update`.\n"
     )
     guide = git("hash-object", "-w", "--stdin", data=readme.encode()).decode().strip()
-    distribution = tree(f"100644 blob {guide}\tREADME.md\n100644 blob {blob}\tlatest.json\n"
-                        f"100644 blob {metadata}\tpyproject.toml\n040000 tree {src}\tsrc\n")
-    revision = git("commit-tree", distribution, *parents, "-m", f"Publish ida-auto-mcp {version}").decode().strip()
+    entries = (f"100644 blob {guide}\tREADME.md\n100644 blob {metadata}\tpyproject.toml\n"
+               f"040000 tree {src}\tsrc\n")
+    # Publish both commits in one fast-forward. The manifest names its
+    # immutable parent so stale CDN metadata still resolves to its own bytes.
+    snapshot = git("commit-tree", tree(entries), *parents, "-m", f"Build ida-auto-mcp {version}").decode().strip()
+    info["revision"] = snapshot
+    blob = git("hash-object", "-w", "--stdin", data=(json.dumps(info) + "\n").encode()).decode().strip()
+    distribution = tree(entries + f"100644 blob {blob}\trelease.json\n")
+    revision = git("commit-tree", distribution, "-p", snapshot, "-m", f"Publish ida-auto-mcp {version}").decode().strip()
     git("push", URL, f"{revision}:{REF}")
     print(f"Published {revision} on {REF}")
 

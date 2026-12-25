@@ -15,9 +15,9 @@ from ._release import digest_files, installed, manifest, update_dir, version_key
 from .filelock import FileLock
 
 REPO = "gr0grig/ida-auto-mcp"
-MANIFEST = f"https://raw.githubusercontent.com/{REPO}/updates/latest.json"
-ARCHIVE = f"https://codeload.github.com/{REPO}/zip/refs/heads/updates"
-PREFIX = "ida-auto-mcp-updates/src/ida_multi_mcp/"
+MANIFEST = f"https://raw.githubusercontent.com/{REPO}/updates/release.json"
+ARCHIVE = f"https://codeload.github.com/{REPO}/zip/"
+PREFIX = "src/ida_multi_mcp/"
 MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_CONTENT = 48 * 1024 * 1024
 
@@ -106,11 +106,18 @@ def prepare(action: str):
         return None, None
     if action not in ("check", "install"):
         raise ValueError("Use check, install or reload")
-    info = manifest(_download(MANIFEST, 4096))
+    # GitHub can cache a branch manifest for several minutes. Its source
+    # archive must be immutable even if a newer publication just landed.
+    raw = _download(MANIFEST, 4096)
+    info = manifest(raw)
+    revision = json.loads(raw).get("revision")
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid GitHub update revision")
     current, _ = installed(package.BASE_PACKAGE, package.BASE_VERSION)
     files = None
     if action == "install" and version_key(info["version"]) > version_key(current):
-        files = package_files(_download(ARCHIVE, MAX_ARCHIVE))
+        files = package_files(_download(ARCHIVE + revision, MAX_ARCHIVE),
+                              f"ida-auto-mcp-{revision}/{PREFIX}")
         validate(files, info)
     return info, files
 

@@ -28,7 +28,7 @@ Other open instances retain their current code until reloaded or reopened. Resta
 
 ## Distribution and recovery
 
-The [updater](../src/ida_multi_mcp/updater.py) trusts the [GitHub updates branch](https://github.com/gr0grig/ida-auto-mcp/tree/updates). Only publish reviewed code there. The manifest and archive come from that same repository over HTTPS. SHA-256 checks consistency between them. The digest does not independently authenticate the publisher. A checksum mismatch can occur while GitHub caches refresh. Retry later.
+The [updater](../src/ida_multi_mcp/updater.py) trusts the [GitHub updates branch](https://github.com/gr0grig/ida-auto-mcp/tree/updates). Only publish reviewed code there. The manifest and archive come from that same repository over HTTPS. SHA-256 checks consistency between them. The digest does not independently authenticate the publisher. The manifest pins the archive to a specific Git commit. GitHub may briefly cache the previous version, which still points to its original files. A checksum mismatch stops installation.
 
 The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runtime under `~/.ida-mcp/updates/<installation-key>/`. The original checkout or installed package stays in place. To revert to the base installation, close affected workers and the server, move that installation's `current.json` aside, then restart. Keep older directories until processes using them have exited.
 
