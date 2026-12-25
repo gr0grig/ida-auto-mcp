@@ -46,6 +46,10 @@ def test_stats_and_reconfirm(build):
         assert audit["functions_scanned"] and data_audit["data_items_scanned"] and hidden["code_spans_scanned"]
         assert len(c.call("recovery_stats", whole=True, extended=False)["coverage"]) == 3
         assert functions["functions_total"] == functions["functions_scanned"]
+        assert not page["errors"], page
+        for kind in ("function_name", "argument_name", "local_name", "function_prototype"):
+            assert functions["counts"][kind] > 0 and functions["examples"][kind], functions
+        assert data["counts"]["global_name"] and audit["counts"]["placeholder_name"]
         assert data["data_items_scanned"] and code["code_spans_scanned"]
         (row,) = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
         decision = c.call("review_batch", items=[dict(row, note="Reviewed example")])["reviews"][0]

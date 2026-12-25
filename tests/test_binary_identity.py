@@ -234,15 +234,25 @@ def test_ida_identity_resource_never_opens_original_file():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "idb_identity_resource")
     node.decorator_list = []
+    listener = types.SimpleNamespace(operation_identity={"pid": 42, "input_fingerprint": None})
+    rpc = types.SimpleNamespace(MCP_SERVER=types.SimpleNamespace(_http_server=listener))
     namespace = {
+        "__package__": "_isolated_worker",
+        "__name__": "_isolated_worker.api_resources",
         "ida_nalt": types.SimpleNamespace(get_root_filename=lambda: "sample.exe"),
         "read_input_fingerprint": lambda: ORIGINAL,
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
-    with patch("builtins.open", side_effect=AssertionError("must not read disk input")):
-        assert namespace["idb_identity_resource"]() == {
-            "module": "sample.exe", "input_fingerprint": ORIGINAL,
-        }
+    with (
+        patch.dict(sys.modules, {"_isolated_worker.rpc": rpc}),
+        patch("builtins.open", side_effect=AssertionError("must not read disk input")),
+    ):
+        expected = {"module": "sample.exe", "input_fingerprint": ORIGINAL}
+        assert namespace["idb_identity_resource"]() == expected
+        assert listener.operation_identity == {"pid": 42, **expected}
+        namespace["read_input_fingerprint"] = lambda: REPLACEMENT
+        assert namespace["idb_identity_resource"]()["input_fingerprint"] == REPLACEMENT
+        assert listener.operation_identity == {"pid": 42, **expected}
 
 
 def test_identity_round_trip_and_route_over_real_http(tmp_path):

@@ -1,4 +1,6 @@
 """Live regressions restricted to fresh synthetic fixtures and a private registry."""
+
+# ruff: noqa: F401, F811
 import ast
 import concurrent.futures
 from pathlib import Path
@@ -131,8 +133,23 @@ def test_annotations_and_flags(build):
         skipped = c.call("apply_annotations", items=[dict(addr=addr, name="other")], dry_run=False)
         assert skipped["results"][0]["skipped"]
         assert c.call("func_query", queries={"library": True, "filter": "fixture_value"})[0]["data"]
-        c.edit("set_func_flags", addrs=addr, library=False, preview=False)
-        assert not c.call("func_query", queries={"library": True, "filter": "fixture_value"})[0]["data"]
+        glob = symbols["active_kernel"]
+        assert c.python(f"""import idc
+assert 'int value' in idc.get_type({addr})
+assert ida_bytes.get_cmt({addr},False) == 'проверка'
+assert ida_name.get_ea_name({glob}) == 'fixture_global'
+assert 'unsigned' in idc.get_type({glob}) and ida_bytes.get_item_size({glob}) == 4
+print('confirmed')""") == "confirmed"
+
+
+def test_library_flag_roundtrip(build):
+    with database(build("decomp_callsite"), create=True) as (c, path):
+        addr = exports(c)["one_value"]
+        for enabled in (True, False):
+            c.edit("set_func_flags", addrs=addr, library=enabled, preview=False)
+            listed = c.call("func_query", queries={"library": True, "filter": "one_value"})[0]["data"]
+            assert any(row["addr"] == addr for row in listed) == enabled, listed
+            assert c.python(f"print(bool(ida_funcs.get_func({addr}).flags & ida_funcs.FUNC_LIB))") == str(enabled)
 
 
 def test_layout_tools(build):
@@ -219,15 +236,19 @@ def test_audit_evidence(build):
         assert c.python("print(hasattr(ida_funcs,'MOVE_FUNC_OK'))") == "True"
 
 
-def test_script_and_boundaries(build, tmp_path, monkeypatch):
+def test_script_and_json_files(build, tmp_path, monkeypatch):
     folder = tmp_path / "fixtures"
     folder.mkdir()
-    (folder / "test.py").write_text("print(mcp_data['label'])", encoding="utf-8")
+    (folder / "test.py").write_text("import json\nprint(json.loads(json.dumps(mcp_data))['label'])", encoding="utf-8")
     (folder / "data.json").write_text('{"label":"ёж"}', encoding="utf-8")
     monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(folder))
     with database(build("decomp_callsite"), create=True) as (c, path):
         out = c.call("py_eval", script_file="test.py", data_file="data.json")
         assert out["stdout"].strip() == "ёж"
+
+
+def test_silent_rename_collision(build):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         addr = exports(c)["one_value"]
         # 9.5 accepts angle brackets that 9.2 rejects. A collision fails on both.
         c.python(f"ida_name.set_name({addr}, 'bad<name>', ida_name.SN_CHECK)")
@@ -235,6 +256,10 @@ def test_script_and_boundaries(build, tmp_path, monkeypatch):
         assert c.python(f"print(ida_name.set_name({addr}, ida_name.get_ea_name({other}), ida_name.SN_CHECK))") == "False"
         if not HEADLESS:
             assert not c.call("instance_dialogs")["dialogs"]
+
+
+def test_move_resize_and_tails(build):
+    with database(build("decomp_callsite"), create=True) as (c, path):
         c.call("segments", action="create", start="0x50000000", end="0x50001000", name="fixture_code",
                permissions="rx", segment_class="CODE", preview=False)
         c.python("import ida_ua\nbase=0x50000000\n"
