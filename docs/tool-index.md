@@ -40,4 +40,4 @@ The central server handles these requests. Some still require one or more live w
 
 Every worker call takes an explicit `instance_id`. Tools are discoverable before a worker connects. Execution depends on the selected database, available decompiler and worker settings. In particular, `instance_dialogs` and `ida_close` require a GUI, and a managed headless worker disables `py_eval` by default.
 
-See [Tool Federation v1.5](.ssot/contracts/tool_contract.md), [Routing v2.2](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV records the earlier 126-tool regression. See [update tests](../tests/test_plugin_update_live.py) for the additional `plugin_update` command.
+See [Tool Federation v1.5](.ssot/contracts/tool_contract.md), [Routing v2.2](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV combines the earlier 126-tool regression with the [separate update tests](updates.md#verification-on-windows) for `plugin_update`.

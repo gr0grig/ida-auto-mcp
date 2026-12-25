@@ -79,6 +79,7 @@ parser_tables,success,success,tests/test_coverage_gui.py::test_lexer_and_drafts,
 patch,success,success,tests/test_decomp_scan_gui.py::test_packed_records_nested_unions_and_bitfields[/O1-x64],tests/test_decomp_scan_gui.py::test_packed_records_nested_unions_and_bitfields[/O1-x64]
 patch_asm,success,success,tests/test_recovery_extended_gui.py::test_synthetic_items,tests/test_recovery_extended_gui.py::test_synthetic_items
 pe_metadata,success,success,tests/test_recovery_gaps.py::test_106_pe_arrays,tests/test_recovery_gaps.py::test_106_pe_arrays
+plugin_update,success,success,tests/test_plugin_update_live.py::test_github_install_and_reopen,tests/test_plugin_update_live.py::test_menu_update_messages
 preview_switch_enum,success,success,tests/test_recovery_annotations.py::test_switch_enum_preview_restores_previous_labels,tests/test_recovery_annotations.py::test_switch_enum_preview_restores_previous_labels
 propagate_types,success,success,tests/test_original_cases.py::test_graph[0-13-to_caller],tests/test_original_cases.py::test_graph[0-13-to_caller]
 put_int,success,success,tests/test_recovery_extended_gui.py::test_synthetic_items,tests/test_recovery_extended_gui.py::test_synthetic_items

@@ -19,6 +19,10 @@ Last updated: 2026-12-25
 
 The [plugin](../../../src/ida_multi_mcp/plugin/ida_multi_mcp.py) runs [initial-load checks](../../../src/ida_multi_mcp/gui_startup.py) before registration. See [Registry v1.7](../contracts/registry_contract.md#registration-identity) for manual Windows opens, managed launches and the conditions that disarm recovery.
 
+## Updates
+
+At import, [the base package](../../../src/ida_multi_mcp/__init__.py) selects the newer installed runtime for this user and package path. The [installer](../../../src/ida_multi_mcp/updater.py) stages verified files in a separate directory. A successful [live swap](../../../src/ida_multi_mcp/hot_reload.py) replaces worker tool and resource registries while keeping the existing HTTP listener and IDA hooks. See [update procedures](../../updates.md) for restart boundaries and recovery.
+
 ## Benefits
 - Absorbs installation diversity (pip/pipx/homebrew, etc.)
 - Provides diagnostic messages on IDA-Python version mismatch

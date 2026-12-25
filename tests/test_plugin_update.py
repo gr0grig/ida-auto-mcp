@@ -141,3 +141,54 @@ def test_only_immutable_github_commits(distribution):
         responses[updater.MANIFEST] = json.dumps(info).encode()
         with pytest.raises(ValueError, match="revision"):
             updater.prepare("install")
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_busy_worker_or_failed_publication_never_switches_tools(monkeypatch, busy):
+    import sys
+    import threading
+
+    old_tools = SimpleNamespace(methods={"server_health": object()})
+    http = SimpleNamespace(ORIGINAL_TOOLS=old_tools.methods.copy())
+    previous = SimpleNamespace(api_core=SimpleNamespace(_SERVER_START_TIME=123),
+                               api_python=SimpleNamespace(_PY_CONTEXTS={}, _PY_CONTEXT_SCOPE=None),
+                               http=http)
+    monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", previous)
+    live = SimpleNamespace(dispatch_lock=threading.Lock(), active_dispatches=2 if busy else 1,
+                           version="0.99", tools=old_tools, allow_unsafe=False)
+    fresh = SimpleNamespace(tools=SimpleNamespace(methods=dict.fromkeys(
+        ("server_health", "plugin_update", "ida_close", "idb_save"))), _mcp_tools_list=lambda: [])
+    candidate = SimpleNamespace(rpc=SimpleNamespace(MCP_SERVER=fresh), MCP_UNSAFE=set(),
+                                api_core=SimpleNamespace(reset_caches=lambda: None),
+                                api_python=SimpleNamespace(clear_python_contexts=lambda: None))
+    monkeypatch.setattr(hot_reload, "_load", lambda name, path: candidate)
+
+    def publish():
+        assert not busy
+        raise PermissionError("locked selection")
+
+    with pytest.raises(RuntimeError if busy else PermissionError, match="busy" if busy else "locked selection"):
+        hot_reload.activate(live, Path(), "1.0", from_request=True, publish=publish)
+    assert live.tools is old_tools and live.version == "0.99"
+    assert http.ORIGINAL_TOOLS == old_tools.methods
+
+
+def test_newer_install_wins_during_download(distribution, monkeypatch):
+    server, folder, _ = distribution
+    pending = updater.prepare("install")
+    # Another process finished installing a newer publication before activation.
+    info = dict(format=1, version="1.4356", sha256="1" * 64)
+    newer = folder / info["sha256"]
+    (newer / "ida_mcp").mkdir(parents=True)
+    (newer / "ida_mcp/api_core.py").touch()
+    (newer / "server.py").touch()
+    updater._publish(folder, info)
+
+    def activate(target, path, version, *, publish, **options):
+        assert path == newer and publish is None
+        target.version = version
+
+    monkeypatch.setattr(hot_reload, "activate", activate)
+    result = updater.apply("install", pending, server)
+    assert result["running_version"] == "1.4356"
+    assert not (folder / pending[0]["sha256"]).exists()

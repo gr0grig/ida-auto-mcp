@@ -37,3 +37,14 @@ The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runti
 Keep `0.99` during update testing. The first accepted release is `1.0`. Then increment the minor integer with every change commit under the [project rules](../AGENTS.md). Compare versions as integer pairs, so `1.124` comes after `1.99`.
 
 Run `python scripts/publish_update.py` to validate the committed runtime. With authorization, add `--publish` to fast-forward only the distribution branch. The [publisher](../scripts/publish_update.py) includes the package tree and a manifest. It refuses to overwrite a published version with different content. During development only, `--replace-test-build` also permits another `0.99` build. Existing installations with the same version skip downloads. Run the [offline checks](../tests/test_plugin_update.py) and [live tests](../tests/test_plugin_update_live.py) on disposable installations. Set `IDA_UPDATE_NETWORK=1` for the published build checks, including the two expected GUI messages on an [isolated desktop](recovery-workflows.md#gui-dialog-checks).
+
+
+## Verification on Windows
+
+On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) exercised the published [0.99 distribution](https://github.com/gr0grig/ida-auto-mcp/tree/48a3dd96589e797b4544cb952c295b39ed47874b) on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop.
+
+- Both modes verified an actual change to a tool's output after reload, preserved Python context state, rejection of a broken import and a successful database save. The GitHub test checked a read-only version query, installation, a second install check and reopening with the installed runtime.
+- The GUI observer recorded exactly the two expected nonmodal result windows from explicit menu actions. Both allowed a subsequent MCP call while visible. MCP updates displayed no dialogs.
+- Headless tests also verified that reloading one worker left a second worker unchanged and that a restricted session still rejected Python execution.
+
+The [offline tests](../tests/test_plugin_update.py) cover version ordering, invalid archives, checksum failures, busy workers, publication failure and concurrent installation. The [earlier full regression](remaining-recovery-work.md#full-gui-and-headless-regression) predates the update command.
