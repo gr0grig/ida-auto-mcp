@@ -65,6 +65,22 @@ def _verify_layout(spec):
     return {"size": size, "bit_offsets": actual, "mismatches": issues}
 
 
+def _alias_hints(text):
+    """Offer explicit tag spellings from the active TIL, never edit declarations silently."""
+    rows = []
+    for word in list(dict.fromkeys(re.findall(r"\b[A-Za-z_]\w*\b", text)))[:1024]:
+        typ = ida_typeinf.tinfo_t()
+        if not typ.get_named_type(None,word) or not typ.is_udt():
+            continue
+        tag = typ.get_final_type_name()
+        if tag and tag != word and re.fullmatch(r"[a-zA-Z_]\w*",tag):
+            kind = "union" if typ.is_union() else "struct"
+            rows.append(dict(alias=word, explicit_tag=f"{kind} {tag}", reason="Check typedef/tag resolution"))
+            if len(rows) == 20:
+                break
+    return rows
+
+
 def _parser_diagnostics(text):
     """Replay a failed C block only in a scratch TIL. Dependencies may be missing there."""
     from .api_workflow import _header_blocks
@@ -145,9 +161,10 @@ def declare_type(
                     {"decl": decl, "ok": False, "error_count": errors, "block": len(results),
                      "error": f"Failed to parse block {len(results)} (error count: {errors}). Earlier declarations may have been installed."}
                 )
-                if language == "c" and "\n" in decl:
+                if language == "c":
                     try:
                         results[-1]["suspect_declarations"] = _parser_diagnostics(decl)
+                        results[-1]["typedef_hints"] = _alias_hints(decl)
                     except (IDASyncError, CancelledError):
                         raise
                     except Exception as exc:
@@ -1090,6 +1107,40 @@ def _global_resize_preview(ea, tif, offset):
             "items": items, "next_offset": stop if stop < extent else None}
 
 
+def same_signature(current, wanted):
+    if not current.equals_to(wanted):
+        return False
+    old, new = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
+    return (current.get_func_details(old) and wanted.get_func_details(new)
+            and [(a.name,str(a.type)) for a in old] == [(a.name,str(a.type)) for a in new])
+
+
+def _carry_argument_names(ea, wanted):
+    # Explicit names in the requested prototype win. Never copy by index
+    # across a changed argument layout or hidden-parameter boundary.
+    old, new = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    if not (cf.type.get_func_details(old) and wanted.get_func_details(new)
+            and len(old) == len(new) == len(cf.argidx) and compat.SDK.calling_convention(old) == compat.SDK.calling_convention(new)):
+        return []
+    used = {a.name for a in new if a.name}
+    carried = []
+    for i, idx in enumerate(cf.argidx):
+        var = cf.get_lvars()[idx]
+        if (new[i].name or not var.has_user_name or not var.name or var.name in used
+                or not old[i].type.equals_to(new[i].type)
+                or (old[i].flags | new[i].flags) & ida_typeinf.FAI_HIDDEN
+                or any(old[j].type.get_size() != new[j].type.get_size() for j in range(i))):
+            continue
+        new[i].name = var.name
+        used.add(var.name)
+        carried.append(dict(index=i,name=var.name))
+    if carried and not wanted.create_func(new):
+        raise ValueError("Failed to preserve prototype argument names")
+    return carried
+
+
 def _capture_local_names(entries, protected=None):
     snapshots = {}
     for entry in entries:
@@ -1237,8 +1288,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     continue
 
                 caller_limit = edit.get("caller_limit", 0)
-                if type(caller_limit) is not int or not 0 <= caller_limit <= 20:
-                    raise ValueError("Expected caller_limit in 0..20")
+                if type(caller_limit) is not int or not 0 <= caller_limit <= 500:
+                    raise ValueError("Expected caller_limit in 0..500")
                 entries = [func.start_ea]
                 more_callers = False
                 if caller_limit:
@@ -1252,6 +1303,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 protected = {} if edit.get("preserve_locals") else None
                 baseline = (_capture_local_names(entries, protected) if edit.get("verify_locals")
                             or protected is not None or caller_limit else None)
+                carried = _carry_argument_names(func.start_ea,tif) if protected is not None else []
                 previous = ida_typeinf.tinfo_t()
                 old_args = ida_typeinf.func_type_data_t()
                 new_args = ida_typeinf.func_type_data_t()
@@ -1277,6 +1329,9 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                         row.update(ok=False, error="Applied function signature differs on readback")
                     if protected is not None:
                         row["preserved_locals"] = _restore_protected(protected)
+                        row["preserved_arguments"] = carried
+                        if carried and not same_signature(stored,tif):
+                            row.update(ok=False,error="Argument name readback failed")
                     if baseline:
                         row.update(local_comparison=_compare_local_names(baseline), more_callers=more_callers)
                 results.append(row)

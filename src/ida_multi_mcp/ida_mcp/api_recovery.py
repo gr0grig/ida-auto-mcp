@@ -68,8 +68,15 @@ def set_func_flags(addrs: str | list[str], library: bool | None = None,
 
 def _annotation(item, dry_run, policy, reserved):
     fields = {"name", "ty", "signature", "comment", "library", "noreturn", "func_comment"}
-    if not fields.intersection(item) or set(item) - fields - {"addr", "expected_name"}:
+    if not fields.intersection(item) or set(item) - fields - {"addr", "expected_name", "preserve_locals", "caller_limit"}:
         raise ValueError("Missing or unsupported annotation fields")
+    options = {k: item[k] for k in ("preserve_locals","caller_limit") if k in item}
+    if options and "signature" not in item:
+        raise ValueError("Local preservation requires a function signature")
+    if type(options.get("preserve_locals",False)) is not bool:
+        raise ValueError("Expected boolean preserve_locals")
+    if type(options.get("caller_limit",0)) is not int or not 0 <= options.get("caller_limit",0) <= 500:
+        raise ValueError("Expected caller_limit in 0..500")
     ea = parse_address(item["addr"])
     flags = ida_bytes.get_flags(ea)
     if not ida_bytes.is_mapped(ea) or ida_bytes.get_item_head(ea) != ea:
@@ -99,14 +106,26 @@ def _annotation(item, dry_run, policy, reserved):
         _flags(ea, edits.get("library"), edits.get("noreturn"), True)
     type_edit = None
     if "signature" in edits:
-        if not compat.function_signature(edits["signature"]).is_func():
+        wanted = compat.function_signature(edits["signature"])
+        if not wanted.is_func():
             raise ValueError("Invalid signature")
-        type_edit = dict(addr=hex(ea), kind="function", signature=edits["signature"])
+        current_type = ida_typeinf.tinfo_t()
+        if (ida_nalt.is_userti(ea) and ida_nalt.get_tinfo(current_type, ea)
+                and api_types.same_signature(current_type, wanted)):
+            edits.pop("signature")
+        else:
+            type_edit = dict(addr=hex(ea), kind="function", signature=edits["signature"], **options)
     if "ty" in edits:
         tif = get_type_by_name(edits["ty"])
         if not 0 < tif.get_size() <= ida_segment.getseg(ea).end_ea - ea:
             raise ValueError("Global size outside segment")
-        type_edit = dict(addr=hex(ea), kind="global", ty=edits["ty"])
+        current_type = ida_typeinf.tinfo_t()
+        if (ida_nalt.is_userti(ea) and ida_nalt.get_tinfo(current_type, ea)
+                and current_type.equals_to(tif) and str(current_type)==str(tif)
+                and ida_bytes.get_item_size(ea)==tif.get_size()):
+            edits.pop("ty")
+        else:
+            type_edit = dict(addr=hex(ea), kind="global", ty=edits["ty"])
     protected = {"func_comment": bool(before.get("func_comment")), "name": ida_bytes.has_user_name(flags), "comment": bool(before["comment"]),
                  "ty": ida_nalt.is_userti(ea), "signature": ida_nalt.is_userti(ea)}
     conflicts = [k for k in edits if protected.get(k)]
@@ -158,7 +177,7 @@ def _annotation(item, dry_run, policy, reserved):
 @tool
 @idasync
 def apply_annotations(
-    items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment (instruction), func_comment."],
+    items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), preserve_locals and caller_limit (0..500 for signature changes), ty (global), library, noreturn, comment (instruction), func_comment."],
     dry_run: bool = True, on_conflict: str = "skip", undo_on_error: bool = False,
 ) -> dict:
     """Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. With undo_on_error=true require an IDA undo point and attempt rollback on a failed row. Check rolled_back. Pass undo_token to undo_annotations before any other edits."""

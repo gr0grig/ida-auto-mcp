@@ -2781,7 +2781,8 @@ def recovery_stats(
     addrs: Annotated[str | list[str], "Optional functions"] = "",
     offset: int = 0, count: int = 100, global_start: str = "", code_start: str = "",
     timeout_sec: int = 120, use_cache: bool = False,
-    whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code."] = False,
+    whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the three audit passes."] = False,
+    extended: Annotated[bool, "Include audit, data_audit and hidden_function in a whole database summary"] = True,
     resume: Annotated[dict | None, "Continuation returned by a whole scan. Counts cover only the new portion."] = None,
     examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
 ) -> dict:
@@ -2789,7 +2790,7 @@ def recovery_stats(
     if not 0 <= examples <= 100:
         raise IDAError("Expected examples in 0..100")
     if whole:
-        return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start)
+        return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start, extended)
     if resume:
         raise IDAError("Use resume with whole=true")
     result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=500 if examples else 1,
@@ -2814,7 +2815,7 @@ def _collect_examples(dest, page, cap):
             addresses.append(addr)
 
 
-def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start):
+def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start, extended=True):
     import hashlib
     import json
     from ..identity import read_input_digest
@@ -2823,6 +2824,8 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
     scopes = [kinds]
     if kinds == "all" and not addrs:
         scopes.extend(["globals", "unowned_code"])
+        if extended:
+            scopes.extend(["audit", "data_audit", "hidden_function"])
     stamp = hashlib.sha256(json.dumps([read_input_digest("sha256"), ida_funcs.get_func_qty(), scopes,
                                        addrs, use_cache]).encode()).hexdigest()
     if resume and resume.get("selection") != stamp:

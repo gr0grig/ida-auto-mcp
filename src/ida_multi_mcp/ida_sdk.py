@@ -100,6 +100,12 @@ class SdkAdapter:
             from PyQt5 import QtWidgets
         return QtWidgets
 
+    @staticmethod
+    def calling_convention(details):
+        # The 9.2 wrapper exports get_explicit_cc, 9.5 exports get_cc.
+        getter = getattr(details, "get_explicit_cc", None) or getattr(details, "get_cc", None)
+        return getter() if getter else details.cc
+
     def frame_type(self, frame):
         if self.version != (0, 0, 0) and self.version < (9, 0, 0):
             return None

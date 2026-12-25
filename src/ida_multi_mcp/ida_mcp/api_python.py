@@ -74,6 +74,8 @@ def _python_context_info(context_id: str, record: dict, include_variables: bool 
               "created_at": record["created_at"], "last_used_at": record["last_used_at"],
               "executions": record["executions"], "last_status": record["last_status"],
               "variable_count": len(names)}
+    if record.get("checkpoints"):
+        result["checkpoints"] = {k:dict(next_index=v["next_index"],total=v["total"]) for k,v in record["checkpoints"].items()}
     if include_variables:
         # Do not call repr() on stored IDA objects just to inspect a context.
         result["variables"] = [{"name": name, "type": type(namespace[name]).__name__}
@@ -122,6 +124,7 @@ def py_context(
             return {"context_id": context_id, "deleted": True}
         if action == "reset":
             record.pop("analysis_snapshot", None)
+            record.pop("checkpoints", None)
             record.update(namespace=None, reserved_names=set(), executions=0,
                           last_used_at=None, last_status="new")
         return _python_context_info(context_id, record, include_variables=True)
@@ -283,12 +286,17 @@ def py_eval(
     context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",
     save_as: Annotated[str, "Store the result under this context variable and return a bounded summary"] = "",
     data: Annotated[dict | list | None, "Structured JSON input available as mcp_data for this evaluation"] = None,
+    checkpoint: Annotated[str, "Named resumable list job in this context. Run code per mcp_item and mcp_index. Repeat identical code and data to continue."] = "",
+    batch_size: Annotated[int, "Checkpoint items per call (1..1000)"] = 100,
     timeout_sec: Annotated[int, "Optional per-call timeout in seconds (1..240), otherwise the server default"] = 15,
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
     Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.
     Use save_as with a context to retain the native result and return a bounded summary.
+    For a checkpoint supply context_id and a list in data. Only completed
+    items advance the cursor. Check py_context(inspect) after cancellation.
+    An interrupted item may already have side effects. Reset clears all jobs.
     Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;
     pass a py_context(create) ID to reuse variables, functions and IDA imports.
     Each context belongs to this IDB and is cleared on database close/switch.
@@ -300,6 +308,8 @@ def py_eval(
     # Capture stdout/stderr
     stdout_capture = io.StringIO()
     stderr_capture = io.StringIO()
+    deadline = time.monotonic() + timeout_sec * .8
+    job = None
     old_stream = getattr(_output, "stream", None)
     context = None
 
@@ -427,8 +437,35 @@ def py_eval(
             else:
                 context["namespace"].update(exec_globals)
                 exec_globals = context["namespace"]
+        if checkpoint:
+            import json, hashlib
+            if (not context or not checkpoint.isidentifier() or len(checkpoint)>80 or save_as
+                    or not isinstance(data,list) or not 1<=batch_size<=1000):
+                raise ValueError("A checkpoint needs a context, identifier, list data and batch_size 1..1000, without save_as")
+            jobs = context.setdefault("checkpoints", {})
+            stamp = hashlib.sha256(json.dumps([code,data],sort_keys=True,allow_nan=False).encode()).hexdigest()
+            if checkpoint not in jobs and len(jobs)>=32:
+                raise ValueError("Reset this context before creating additional checkpoints")
+            if checkpoint in jobs and jobs[checkpoint]["stamp"]!=stamp:
+                raise ValueError("Checkpoint code or data changed. Use a new checkpoint name")
+            job = jobs.setdefault(checkpoint,dict(stamp=stamp,next_index=0,total=len(data)))
         with _silent_type_declarations():
-            if save_as:
+            if job:
+                start = job["next_index"]
+                result_value = ""
+                prior = {k:exec_globals[k] for k in ("mcp_index","mcp_item","mcp_data") if k in exec_globals}
+                try:
+                    for idx in range(start,min(len(data),start+batch_size)):
+                        if time.monotonic()>=deadline:
+                            break
+                        exec_globals.update(mcp_index=idx,mcp_item=data[idx],mcp_data=data)
+                        result_value = _execute_py_eval_code(code,exec_globals,persistent=True)
+                        job["next_index"] = idx+1
+                finally:
+                    for key in ("mcp_index","mcp_item","mcp_data"):
+                        exec_globals.pop(key,None)
+                    exec_globals.update(prior)
+            elif save_as:
                 value = _execute_py_eval_code(code, exec_globals, persistent=True, raw=True)
                 exec_globals[save_as] = value
                 summary = {"name": save_as, "type": type(value).__name__}
@@ -454,6 +491,9 @@ def py_eval(
             "stdout": stdout_text,
             "stderr": stderr_text,
         }
+        if job:
+            result.update(checkpoint=checkpoint, next_index=job["next_index"], total=job["total"],
+                          complete=job["next_index"]==job["total"], processed=job["next_index"]-start)
         if context is not None:
             result["context_id"] = context_id
         return result
@@ -466,6 +506,7 @@ def py_eval(
             raise
 
         result = {
+            **({"checkpoint":checkpoint,"next_index":job["next_index"],"complete":False} if job else {}),
             "result": "",
             "stdout": stdout_capture.getvalue(),
             "stderr": stderr_capture.getvalue() + traceback.format_exc(),

@@ -545,7 +545,7 @@
           "items": {
             "type": "object"
           },
-          "description": "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment (instruction), func_comment."
+          "description": "1..100 rows. Each takes addr and optional name, expected_name, signature (function), preserve_locals and caller_limit (0..500 for signature changes), ty (global), library, noreturn, comment (instruction), func_comment."
         },
         "dry_run": {
           "type": "boolean"
@@ -3562,7 +3562,7 @@
   },
   {
     "name": "instance_dialogs",
-    "description": "List visible modal dialogs in this IDA GUI. Only acknowledge a known rename, data-reference or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions.",
+    "description": "List visible modal dialogs in this IDA GUI. Use an explicit token to acknowledge known rename, data-reference or decompiler warnings or answer No to the invalid-digit text search prompt. Never confirm questions, saves or destructive actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4478,7 +4478,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id and a list in data. Only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4507,6 +4507,14 @@
             }
           ],
           "description": "Structured JSON input available as mcp_data for this evaluation"
+        },
+        "checkpoint": {
+          "type": "string",
+          "description": "Named resumable list job in this context. Run code per mcp_item and mcp_index. Repeat identical code and data to continue."
+        },
+        "batch_size": {
+          "type": "integer",
+          "description": "Checkpoint items per call (1..1000)"
         },
         "timeout_sec": {
           "type": "integer",
@@ -4669,7 +4677,11 @@
         },
         "whole": {
           "type": "boolean",
-          "description": "Accumulate pages until completion or timeout. With all, include globals and unowned code."
+          "description": "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the three audit passes."
+        },
+        "extended": {
+          "type": "boolean",
+          "description": "Include audit, data_audit and hidden_function in a whole database summary"
         },
         "resume": {
           "anyOf": [
@@ -5691,7 +5703,7 @@
                   },
                   "preserve_locals": {
                     "type": "boolean",
-                    "description": "Restore displaced user local names only for unique matching storage, width and definition. Excludes arguments."
+                    "description": "Restore displaced user local names only for unique matching storage, width and definition. Preserve user argument names in compatible unnamed prototype positions."
                   },
                   "verify_locals": {
                     "type": "boolean",
@@ -5699,7 +5711,7 @@
                   },
                   "caller_limit": {
                     "type": "integer",
-                    "description": "Include up to 20 direct callers in local comparison (0 disables)"
+                    "description": "Include up to 500 direct callers in local comparison (0 disables)"
                   },
                   "variable": {
                     "type": "string",
@@ -5771,7 +5783,7 @@
                 },
                 "preserve_locals": {
                   "type": "boolean",
-                  "description": "Restore displaced user local names only for unique matching storage, width and definition. Excludes arguments."
+                  "description": "Restore displaced user local names only for unique matching storage, width and definition. Preserve user argument names in compatible unnamed prototype positions."
                 },
                 "verify_locals": {
                   "type": "boolean",
@@ -5779,7 +5791,7 @@
                 },
                 "caller_limit": {
                   "type": "integer",
-                  "description": "Include up to 20 direct callers in local comparison (0 disables)"
+                  "description": "Include up to 500 direct callers in local comparison (0 disables)"
                 },
                 "variable": {
                   "type": "string",

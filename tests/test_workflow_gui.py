@@ -39,8 +39,11 @@ def test_stats_and_reconfirm(build):
         addr = exports(c)["one_value"]
         c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
         page = c.call("recovery_stats", whole=True, count=3, examples=4)
-        assert page["complete"] and len(page["coverage"]) == 3 and page["pages"] > 3, page
-        functions, data, code = page["coverage"]
+        assert page["complete"] and len(page["coverage"]) == 6 and page["pages"] > 3, page
+        functions, data, code, audit, data_audit, hidden = page["coverage"]
+        assert [x["kinds"] for x in (audit, data_audit, hidden)] == ["audit", "data_audit", "hidden_function"]
+        assert audit["functions_scanned"] and data_audit["data_items_scanned"] and hidden["code_spans_scanned"]
+        assert len(c.call("recovery_stats", whole=True, extended=False)["coverage"]) == 3
         assert functions["functions_total"] == functions["functions_scanned"]
         assert data["data_items_scanned"] and code["code_spans_scanned"]
         (row,) = c.scan(addrs=addr, kinds="placeholder_name")["findings"]

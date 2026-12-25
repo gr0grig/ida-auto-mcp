@@ -977,8 +977,12 @@ def _modal_dialogs(dismiss):
                         or ("can't rename" in message and "contains a bad character" in message))
                    and names.count("OK") == 1 and set(names) <= {"OK", "Help"}
                    and buttons[names.index("OK")].isEnabled())
+        decline_search = (widget == app.activeModalWidget() and title == "Please confirm"
+                          and message.startswith("Bad digit found in the input. Do you want to search for it as a text string?")
+                          and sorted(names) == ["No","Yes"] and buttons[names.index("No")].isEnabled())
+        allowed = allowed or decline_search
         if dismiss == token and allowed:
-            buttons[names.index("OK")].click()
+            buttons[names.index("No" if decline_search else "OK")].click()
             return {"dismissed": token}
         rows.append(dict(token=token, title=title, message=message[:1024], buttons=names, dismissible=allowed))
     if dismiss:
@@ -988,7 +992,7 @@ def _modal_dialogs(dismiss):
 
 @tool
 def instance_dialogs(dismiss: Annotated[str, "Exact token of a listed, dismissible warning"] = "") -> dict:
-    """List visible modal dialogs in this IDA GUI. Only acknowledge a known rename, data-reference or decompiler warning with an explicit token. Never confirm questions, saves or destructive actions."""
+    """List visible modal dialogs in this IDA GUI. Use an explicit token to acknowledge known rename, data-reference or decompiler warnings or answer No to the invalid-digit text search prompt. Never confirm questions, saves or destructive actions."""
     import threading
     done = threading.Event()
     reply = {}
