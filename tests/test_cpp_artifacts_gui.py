@@ -1139,11 +1139,18 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                     and descriptor["base_count"] == 3
                 )
             for decoy in ("separate_bases", "separate_fields"):
-                unrelated = c.call(
-                    "cpp_evidence",
-                    scope="function",
-                    addr=hex(image + native[decoy][0]),
-                )
+                # The stripped RV64 sample has two unreferenced negative controls.
+                # Early kernels decode them as code without creating functions.
+                entry = image + native[decoy][0]
+                if "riscv64" in case and "stripped" in case:
+                    c.python(f"""import ida_auto, ida_bytes, ida_funcs
+if ida_funcs.get_func({entry}) is None:
+    assert ida_bytes.is_code(ida_bytes.get_flags({entry}))
+    assert ida_funcs.add_func({entry})
+    ida_auto.auto_wait()
+assert ida_funcs.get_func({entry}).start_ea == {entry}""")
+                unrelated = c.call("cpp_evidence", scope="function", addr=hex(entry))
+                assert unrelated["recognized"] and unrelated["address"] == hex(entry), unrelated
                 assert all(
                     r.get("slot_encoding") != "relative32"
                     for r in unrelated["observations"]
