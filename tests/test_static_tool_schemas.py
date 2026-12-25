@@ -190,6 +190,11 @@ def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):
         server_mod._script_arguments(args)
     monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(folder))
     assert server_mod._script_arguments(args) == dict(code="print(mcp_data)", data={"label": "имя"})
+    (folder / "test.c").write_text("int test(void) {return 1;}",encoding="utf-8")
+    assert server_mod._batch_file("apply_header",{"input_file":"test.c"})["header"].startswith("int test")
+    for tool, filename in [("declare_type","test.c"),("apply_header","../test.c"),("apply_header","test.py")]:
+        with pytest.raises(ValueError):
+            server_mod._batch_file(tool,{"input_file":filename})
     for key, value in (("script_file", "../test.py"), ("script_file", str(folder / "test.py")),
                        ("data", {}), ("code", "0"), ("data_file", "test.py")):
         with pytest.raises(ValueError):

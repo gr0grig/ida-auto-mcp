@@ -31,7 +31,7 @@ _STATIC_IDA_TOOLS_PATH = Path(__file__).parent / "ida_tool_schemas.json"
 _STATIC_IDA_TOOLS: list[dict] | None = None
 
 
-def _script_arguments(arguments, header=False):
+def _script_arguments(arguments, header=False, *, c_source=False):
     """Read opted-in local inputs in the stdio process, never inside IDA."""
     if not ({"script_file", "data_file"} & arguments.keys()):
         return arguments
@@ -46,6 +46,8 @@ def _script_arguments(arguments, header=False):
         name = args.pop(key)
         if field in args:
             raise ValueError(f"Pass either {key} or {field}")
+        if header and c_source and key == "script_file" and isinstance(name, str) and name.lower().endswith(".c"):
+            suffix = ".c"
         if (not isinstance(name, str) or any(c in name for c in "/\\:\0")
                 or Path(name).suffix.lower() != suffix):
             raise ValueError(f"Expected a single {suffix} filename in the configured directory")
@@ -74,7 +76,7 @@ def _batch_file(name, args):
     args = args.copy()
     filename = args.pop("input_file")
     if name in ("declare_type", "apply_header"):
-        args[field] = _script_arguments({"script_file": filename}, header=True)["code"]
+        args[field] = _script_arguments({"script_file": filename}, header=True, c_source=name == "apply_header")["code"]
     else:
         args[field] = _script_arguments({"data_file": filename})["data"]
     return args
@@ -91,7 +93,7 @@ def _file_schema(schema):
     if field in inputs["required"]:
         inputs["required"].remove(field)
         inputs["oneOf"] = [{"required": [field]}, {"required": ["input_file"]}]
-    suffix = ".h" if name in ("declare_type", "apply_header") else ".json"
+    suffix = {"apply_header": ".h or preprocessed .c", "declare_type": ".h"}.get(name, ".json")
     inputs["properties"]["input_file"] = dict(type="string", description=f"UTF-8 {suffix} filename in IDA_AUTO_MCP_SCRIPT_DIR instead of {field}. Max 1 MiB.")
 
 

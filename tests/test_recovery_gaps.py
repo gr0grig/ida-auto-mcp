@@ -148,7 +148,13 @@ def test_149_index_before_image_base(build, tmp_path):
             assert len(findings) == 1 and "target 0x180003000" in findings[0]["evidence"], findings
 
 
-def test_184_prototypes_from_bodies(build):
+def test_184_prototypes_from_bodies(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(tmp_path))
+    source = tmp_path / "definitions.c"
+    source.write_text(
+        "int tagValue(int selector){return selector*2;}\nnot_a_type bad(void){return 9;}\nint callA(void){return tagValue(7);}",
+        encoding="utf-8",
+    )
     with sample(build, fixture="scenarios") as c:
         a = c.exports
 
@@ -166,7 +172,7 @@ def test_184_prototypes_from_bodies(build):
 
         rows = c.call(
             "apply_header",
-            header="int tagValue(int selector){return selector*2;}\nnot_a_type bad(void){return 9;}\nint callA(void){return tagValue(7);}",
+            input_file=source.name,
             bindings=dict(tagValue=a["tagValue"], callA=a["callA"]),
             preview=False,
             overwrite=True,
