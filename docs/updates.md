@@ -6,9 +6,7 @@ Last updated: 2026-12-25
 
 ## From the IDA GUI
 
-Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer published build. This command is separate from the existing server toggle. The [menu handler](../src/ida_multi_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
-
-Older installations without the command need a one-time [package upgrade](installation.md#upgrade-and-reconnect) and a restart of the affected IDA instance.
+Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer build from `main`. This command is separate from the existing server toggle. The [menu handler](../src/ida_multi_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
 
 ## From MCP
 
@@ -25,17 +23,6 @@ The [MCP command](../src/ida_multi_mcp/ida_mcp/api_core.py) runs without dialogs
 The [swap](../src/ida_multi_mcp/hot_reload.py) loads candidate tools and resources separately before replacing the running registries. It keeps the database, listener, PID, instance ID and Python contexts. It preserves disabled tools and headless restrictions. Busy workers reject activation. Wait for other requests to finish and retry. A failed import keeps the previous tools active.
 
 Other open instances retain their current code until reloaded or reopened. Restart the central MCP server to load new server code, instructions and schemas. The `restart_server` field compares the worker's startup version with the installed version. A separate server interpreter or checkout may require its own upgrade. Changes to the loader, GUI hooks, transport, synchronization and native callbacks require reopening the affected worker.
-
-## Switching from the previous test build
-
-An older `0.99` installation may still look for the retired distribution branch. Its built-in updater cannot migrate itself. If you installed that package from GitHub, run these commands once in the same Python environment. The forced reinstall is necessary because both test builds use the same version.
-
-```sh
-python -m pip install --force-reinstall --no-deps git+https://github.com/gr0grig/ida-auto-mcp.git@main
-python -m ida_multi_mcp --verify
-```
-
-For an editable checkout, update the checkout on `main` instead. If verification reports a stale or missing loader, repeat [loader installation](../README.md#3-install-and-verify-the-ida-loader) with the original destination. Restart the central MCP server and reopen the affected IDA instance after saving. Installations already using the new updater need no migration.
 
 ## Distribution and recovery
 
