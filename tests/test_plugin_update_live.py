@@ -8,7 +8,7 @@ import time
 import pytest
 
 from ida_multi_mcp import __version__
-from test_decomp_scan_gui import build, live_session, HEADLESS, pytestmark  # noqa: F401
+from test_decomp_scan_gui import build as build, live_session, HEADLESS, pytestmark  # noqa: F401
 
 
 @pytest.fixture

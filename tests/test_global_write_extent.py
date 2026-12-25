@@ -1,4 +1,4 @@
-from test_decomp_scan_gui import build, live_session, pytestmark
+from test_decomp_scan_gui import build as build, live_session, pytestmark
 
 
 def test_global_copy_uses_destination_extent(build):

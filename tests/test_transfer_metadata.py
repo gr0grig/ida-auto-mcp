@@ -1,7 +1,7 @@
 """Regression for IDB-local type ordinals, dependent types and repeat transfers."""
 import shutil
 
-from test_decomp_scan_gui import build, live_session, pytestmark
+from test_decomp_scan_gui import build as build, live_session, pytestmark
 
 
 def test_transfer_named_dependencies_across_type_ordinals(build, tmp_path):

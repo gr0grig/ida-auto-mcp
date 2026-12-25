@@ -43,10 +43,10 @@ Keep `0.99` during update testing. The first accepted release is `1.0`. Then inc
 
 ## Verification on Windows
 
-On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) exercised the earlier 0.99 test build on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop.
+On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) installed version 0.99 from [main at 16214db](https://github.com/gr0grig/ida-auto-mcp/tree/16214db49c6168c13d6cf88205cccaea221eaeff) on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop.
 
 - Both modes verified an actual change to a tool's output after reload, preserved Python context state, rejection of a broken import and a successful database save. The GitHub test checked a read-only version query, installation, a second install check and reopening with the installed runtime.
 - The GUI observer recorded exactly the two expected nonmodal result windows from explicit menu actions. Both allowed a subsequent MCP call while visible. MCP updates displayed no dialogs.
 - Headless tests also verified that reloading one worker left a second worker unchanged and that a restricted session still rejected Python execution.
 
-The [offline tests](../tests/test_plugin_update.py) cover version ordering, invalid archives, checksum failures, busy workers, publication failure and concurrent installation. The [earlier full regression](remaining-recovery-work.md#full-gui-and-headless-regression) predates the update command.
+The [offline tests](../tests/test_plugin_update.py) cover version ordering, invalid paths and metadata, checksum failures, busy workers, publication failure and concurrent installation. The [earlier full regression](remaining-recovery-work.md#full-gui-and-headless-regression) predates the update command.

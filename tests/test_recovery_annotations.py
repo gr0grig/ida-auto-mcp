@@ -1,7 +1,7 @@
 """Exercise persistent recovery annotations through the MCP server and IDA."""
 import pytest
 
-from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
+from test_decomp_scan_gui import RECOVERY_CASES, build as build, live_session, pytestmark
 
 
 def test_invalid_symbol_rename_preserves_names_and_continues_batch(build):

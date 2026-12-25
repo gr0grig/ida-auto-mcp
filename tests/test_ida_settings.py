@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from test_decomp_scan_gui import build, live_session, pytestmark
+from test_decomp_scan_gui import build as build, live_session, pytestmark
 
 
 def test_call_analysis_failure_identifies_only_a_direct_callee(build):

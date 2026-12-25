@@ -1,7 +1,7 @@
 """Headless regressions from the HD_MCR recovery field log."""
 import pytest
 
-from test_decomp_scan_gui import build, live_session, pytestmark
+from test_decomp_scan_gui import build as build, live_session, pytestmark
 
 
 def test_enum_upsert_signed_retry(build):
