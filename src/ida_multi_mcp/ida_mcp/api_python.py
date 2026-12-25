@@ -166,10 +166,67 @@ def _optional_ida_import(module_name):
     return _OPTIONAL_IDA_MODULE_CACHE[module_name]
 
 
+def _valid_binary_pattern(text, radix, *, nibbles=False):
+    """Reject bad digits before IDA can offer to interpret them as a string."""
+    import re
+
+    digits = {8: "[0-7]", 10: "[0-9]", 16: "[0-9a-fA-F]"}.get(radix)
+    if not digits or not isinstance(text, str):
+        return False
+    half_byte = r"[0-9a-fA-F]\?|\?[0-9a-fA-F]|" if nibbles and radix == 16 else ""
+    token = re.compile(r"(?:" + half_byte + r'''L?"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)'|\?{1,2}|''' + digits + r"+)")
+    separator = re.compile(r"\s*,\s*|\s+")
+    text = text.strip()
+    pos = 0
+    while pos < len(text):
+        match = token.match(text, pos)
+        if not match:
+            return False
+        pos = match.end()
+        if pos == len(text):
+            return True
+        sep = separator.match(text, pos)
+        if not sep:
+            return False
+        pos = sep.end()
+    return False
+
+
+def _quiet_sdk_call(fn, name, owner):
+    # IDAPython exposes both module-level functions and aliases through
+    # idaapi/idc. Preserve signatures and return values of valid calls.
+    def invoke(*args, **kwargs):
+        if threading.get_ident() != owner:
+            return fn(*args, **kwargs)
+
+        def arg(index, key):
+            return args[index] if len(args) > index else kwargs.get(key)
+
+        if name == "parse_binpat_str":
+            from .compat import IDA_VERSION
+
+            if not _valid_binary_pattern(arg(2, "_in"), arg(3, "radix"), nibbles=IDA_VERSION >= (9, 4, 0)):
+                return False
+        elif name == "add_dref":
+            origin = arg(0, "frm")
+            if isinstance(origin, int) and not ida_bytes.is_head(ida_bytes.get_flags(origin)):
+                return False
+        else:
+            index, key = {"parse_decl": (3, "pt_flags"), "idc_parse_decl": (2, "flags"),
+                          "idc_parse_types": (1, "flags")}[name]
+            if len(args) > index:
+                args = (*args[:index], args[index] | ida_typeinf.PT_SIL, *args[index + 1:])
+            elif key in kwargs:
+                kwargs[key] |= ida_typeinf.PT_SIL
+        return fn(*args, **kwargs)
+
+    return invoke
+
+
 @contextmanager
 def _silent_type_declarations(namespace=None):
-    import sys
     """Keep IDAPython's native type class and silence C parsing on the request thread."""
+    import sys
     cls = ida_typeinf.tinfo_t
     original = cls.__init__
     owner = threading.get_ident()
@@ -233,6 +290,16 @@ def _silent_type_declarations(namespace=None):
             if callable(fn):
                 patched.append((module, "set_name",fn))
                 wrappers[id(fn)] = module.set_name = silent(fn)
+        for module in (ida_xref, ida_bytes, ida_typeinf, idaapi, idc):
+            for name in ("parse_binpat_str", "add_dref", "parse_decl", "idc_parse_decl", "idc_parse_types"):
+                if module is idc and name == "parse_decl":
+                    # The IDC wrapper calls ida_typeinf.idc_parse_decl itself.
+                    continue
+                fn = getattr(module, name, None)
+                if callable(fn):
+                    patched.append((module, name, fn))
+                    wrappers[id(fn)] = _quiet_sdk_call(fn, name, owner)
+                    setattr(module, name, wrappers[id(fn)])
         if namespace is not None:
             for key, value in list(namespace.items()):
                 if id(value) in wrappers:

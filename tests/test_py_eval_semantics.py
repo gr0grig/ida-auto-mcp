@@ -155,6 +155,45 @@ class PyEvalSemanticsTest(unittest.TestCase):
             ])
             self.assertIs(TypeInfo.__init__, original)
 
+    def test_binary_pattern_grammar(self):
+        with _loaded_api_python() as api:
+            valid = api._valid_binary_pattern
+            for text in ('CD 21', '21CD', '"Hello", 0', 'L"Hello"', "'x' ? ??", '"a\\"b"'):
+                self.assertTrue(valid(text, 16), text)
+            for text in ('', ' ', 'AA GG', '8?', '?F', '90,', '"unfinished', 'FF,,01'):
+                self.assertFalse(valid(text, 16), text)
+            self.assertTrue(valid("8? ?? ?F", 16, nibbles=True))
+            self.assertFalse(valid("8? ?? ?5", 10, nibbles=True))
+            self.assertTrue(valid("17 07", 8))
+            self.assertFalse(valid("18", 8))
+
+    def test_native_guards_restore_aliases_after_errors_and_ignore_other_threads(self):
+        import threading
+
+        received = []
+        def parse(*args, **kwargs):
+            received.append((args, kwargs))
+            return True
+
+        with _loaded_api_python() as api:
+            api.ida_typeinf.PT_SIL = 4
+            api.ida_typeinf.parse_decl = parse
+            api.idaapi.parse_decl = parse
+            ns = {"alias": parse}
+            with self.assertRaisesRegex(ValueError, "test failure"):
+                with api._silent_type_declarations(ns):
+                    worker = threading.Thread(target=api.idaapi.parse_decl, args=(None, None, "outside", 16))
+                    worker.start()
+                    worker.join()
+                    ns["alias"](None, None, "inside", pt_flags=16)
+                    ns["new"] = api.idaapi.parse_decl
+                    raise ValueError("test failure")
+            self.assertEqual(received, [
+                ((None, None, "outside", 16), {}), ((None, None, "inside"), {"pt_flags": 20}),
+            ])
+            for fn in (ns["alias"], ns["new"], api.idaapi.parse_decl, api.ida_typeinf.parse_decl):
+                self.assertIs(fn, parse)
+
     def test_lazy_import_accepts_standard_import_signature(self):
         with _loaded_api_python() as api_python:
             imported = api_python._lazy_ida_import("ida_gdl", {}, {}, (), 0)
