@@ -2394,6 +2394,10 @@
         "writes_only": {
           "type": "boolean"
         },
+        "depth": {
+          "type": "integer",
+          "description": "Follow argument or global pointer copies and direct calls up to 8 hops, 0 for local evidence"
+        },
         "offset": {
           "type": "integer"
         },
@@ -4357,7 +4361,7 @@
   },
   {
     "name": "propagate_types",
-    "description": "Infer types through explicit direct calls. Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning or cast counts.",
+    "description": "Infer types through direct calls and typed callback operands (to_caller). Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4388,6 +4392,10 @@
         },
         "guard": {
           "type": "boolean"
+        },
+        "majority": {
+          "type": "boolean",
+          "description": "Allow a strict majority of distinct use sites to resolve conflicting types"
         }
       },
       "required": [

@@ -674,6 +674,7 @@ def field_accesses(
     global_addr: str = "",
     argument: int = -1,
     writes_only: bool = False,
+    depth: Annotated[int,"Follow argument or global pointer copies and direct calls up to 8 hops, 0 for local evidence"] = 0,
     offset: int = 0,
     count: int = 10,
 ) -> dict:
@@ -682,6 +683,9 @@ def field_accesses(
         raise IDAError("Expected count 1..100")
     entries, following = _entries(addrs, offset, count)
     target = parse_address(global_addr) if global_addr else None
+    if depth:
+        from .recovery_extended import follow_fields
+        return dict(follow_fields(entries,argument,target,depth,struct,field,writes_only),next_offset=following)
     rows, errors = [], []
     for ea in entries:
         operation_progress(ea)
@@ -845,30 +849,32 @@ def propagate_types(
     names: bool = False,
     rounds: int = 1,
     guard: bool = True,
+    majority: Annotated[bool,"Allow a strict majority of distinct use sites to resolve conflicting types"] = False,
 ) -> dict:
-    """Infer types through explicit direct calls. Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning or cast counts."""
+    """Infer types through direct calls and typed callback operands (to_caller). Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts."""
     from .api_formats import _undoable
 
     if not 1 <= rounds <= 10:
         raise IDAError("Expected 1..10 passes")
     if preview:
-        return _propagate_pass(addrs, direction, True, names)
+        return _propagate_pass(addrs, direction, True, names, majority)
     result = dict(preview=False, proposals=[], passes=0, stable=False)
 
     def quality(ea):
         cf = _tree(ea)
-        return len(cf.get_warnings()), sum(i.op == hx.cot_cast for i in cf.treeitems)
+        return (len(cf.get_warnings()),sum(i.op == hx.cot_cast for i in cf.treeitems),
+                 sum(i.op == hx.cot_ptr for i in cf.treeitems))
 
     def run():
         for i in range(rounds):
-            pending = _propagate_pass(addrs, direction, True, names)["proposals"]
+            pending = _propagate_pass(addrs, direction, True, names, majority)["proposals"]
             targets = {int(row["addr"], 0) for row in pending if "conflict" not in row}
             if not targets:
                 result["stable"] = True
                 result["proposals"].extend(pending)
                 break
             before = {ea: quality(ea) for ea in targets} if guard else {}
-            rows = _propagate_pass(addrs, direction, False, names)["proposals"]
+            rows = _propagate_pass(addrs, direction, False, names, majority)["proposals"]
             result["passes"] += 1
             result["proposals"].extend(dict(row, iteration=i + 1) for row in rows)
             if guard:
@@ -882,7 +888,7 @@ def propagate_types(
                 for ea in targets:
                     new = quality(ea)
                     if any(a > b for a, b in zip(new, before[ea])):
-                        raise IDAError(f"Warnings/casts increased at {ea:#x}: {before[ea]} to {new}")
+                        raise IDAError(f"Warnings/casts/dereferences increased at {ea:#x}: {before[ea]} to {new}")
             if not any(row.get("status") == "applied" or row.get("result", {}).get("ok") for row in rows):
                 break
 
@@ -892,7 +898,8 @@ def propagate_types(
     return result
 
 
-def _propagate_pass(addrs, direction, preview, names):
+def _propagate_pass(addrs, direction, preview, names, majority=False):
+    from .recovery_extended import call_source,choose_evidence
     from .transfer_metadata import _type_at
     from .api_decomp_scan import _function_details
 
@@ -901,7 +908,7 @@ def _propagate_pass(addrs, direction, preview, names):
     entries, following = _entries(addrs, 0, 100)
     if following:
         raise IDAError("At most 100 callers")
-    proposals = defaultdict(dict)
+    proposals = defaultdict(list)
     for ea in entries:
         operation_progress(ea)
         cf = _tree(ea)
@@ -910,10 +917,21 @@ def _propagate_pass(addrs, direction, preview, names):
                 continue
             call = item.cexpr
             target = _bare(call.x)
-            if target.op != hx.cot_obj:
-                continue
-            dest = target.obj_ea
-            declared = _type_at(dest)
+            dest = target.obj_ea if target.op==hx.cot_obj else None
+            declared = _type_at(dest) if dest is not None else None
+            operand=ti.tinfo_t()
+            if direction=="to_caller" and call.ea!=BAD and ida_nalt.get_op_tinfo(operand,call.ea,0) and (operand.is_funcptr() or operand.is_func()):
+                declared=operand
+            elif dest is None:
+                if direction!="to_caller":
+                    continue
+                declared,_=call_source(target)
+                if declared is None and target.op==hx.cot_var:
+                    local=cf.get_lvars()[target.v.idx]
+                    if local.has_user_type and local.type().is_funcptr():
+                        declared=ti.tinfo_t(local.type())
+                if declared is None:
+                    continue
             inferred = {}
             if direction == "to_caller" and not declared:
                 f = ida_funcs.get_func(dest)
@@ -962,15 +980,13 @@ def _propagate_pass(addrs, direction, preview, names):
                         continue
                     key = (dest, index)
                     name = _role_name(var.name) if names and var.has_user_name else None
-                proposals[key][str(typ), name] = dict(ty=str(typ), name=name, site=hex(call.ea))
+                proposals[key].append((str(typ),name,hex(call.ea),index))
     rows, prototypes = [], {}
     for (ea, slot), choices in proposals.items():
-        if len(choices) != 1:
-            rows.append(dict(addr=hex(ea), slot=slot, conflict=list(choices.values())))
-            continue
-        proposal = next(iter(choices.values()))
-        row = dict(addr=hex(ea), slot=slot, **proposal)
+        row=dict(addr=hex(ea),slot=slot,**choose_evidence(choices,majority))
         rows.append(row)
+        if "conflict" in row:
+            continue
         try:
             if direction == "to_caller":
                 if not preview:

@@ -193,3 +193,17 @@ def test_combined_stores(build):
         assert len(result["runs"]) == 1 and result["runs"][0]["data"] == "669090", result
         if decode:
             assert not result["runs"][0]["undecoded"] and len(result["runs"][0]["instructions"]) == 2, result
+
+
+def test_alias_path(build):
+    with database(build("decomp_extended",optimization="/Od"),create=True) as (c,_):
+        a=c.exports=exports(c)
+        c.declare("struct Record { int count; int limit; };",
+                  "struct Ops { int (__cdecl *jump)(Record *record); };")
+        c.types(chain="int __cdecl chain(Record *p)",forward="int __cdecl forward(Record *p)",bump="int __cdecl bump(Record *p)",dispatch="int __cdecl dispatch(Ops **table, void *p)")
+        kw=dict(addrs=a["chain"],argument=0,field="count",writes_only=True)
+        assert not c.call("field_accesses",**kw,depth=1)["rows"]
+        found=c.call("field_accesses",**kw,depth=2)
+        assert found["rows"] and len(found["rows"][0]["path"])==2 and found["rows"][0]["function"]==a["bump"],found
+        r=c.call("propagate_types",addrs=a["dispatch"],names=True)
+        assert any("Record" in x.get("ty","") and x["votes"]==1 for x in r["proposals"]),r

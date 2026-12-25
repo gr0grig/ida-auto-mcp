@@ -397,3 +397,127 @@ def store_runs(rows, decoder):
             )
         result.append(combined)
     return result
+
+
+def alias_origins(cf):
+    """Only propagate whole-pointer copies with a unique, unmodified source."""
+    from collections import defaultdict
+    definitions=defaultdict(list)
+    for item in cf.treeitems:
+        if not item.is_expr():
+            continue
+        expr=item.cexpr
+        if not hx.is_assignment(expr.op) and expr.op not in (hx.cot_preinc,hx.cot_predec,hx.cot_postinc,hx.cot_postdec,hx.cot_ref):
+            continue
+        left=_bare(expr.x)
+        if left.op!=hx.cot_var:
+            continue
+        source=_bare(expr.y) if expr.op==hx.cot_asg else None
+        definitions[left.v.idx].append(source)
+    def origin(node):
+        seen=set()
+        node=_bare(node)
+        while node.op==hx.cot_var:
+            idx=node.v.idx
+            if idx in seen or len(definitions[idx])>1:
+                return None
+            seen.add(idx)
+            if idx in cf.argidx:
+                if definitions[idx]:
+                    return None
+                return ("arg",list(cf.argidx).index(idx))
+            if not definitions[idx] or definitions[idx][0] is None:
+                return None
+            node=definitions[idx][0]
+        if node.op==hx.cot_ref:
+            node=_bare(node.x)
+        if node.op==hx.cot_obj:
+            return ("global",node.obj_ea)
+    return origin
+
+
+def follow_fields(entries,argument,global_ea,depth,struct,field,writes_only):
+    from . import api_workflow as w
+    from .sync import operation_progress,IDASyncError,CancelledError
+    from collections import deque
+    if not 1<=depth<=8 or (argument>=0)==(global_ea is not None):
+        raise w.IDAError("Follow one argument or global at depth 1..8")
+    root=("global",global_ea) if global_ea is not None else ("arg",argument)
+    queue=deque((ea,root,[]) for ea in entries)
+    seen=set()
+    rows,errors=[],[]
+    while queue and len(seen)<200 and len(rows)<1000:
+        ea,wanted,path=queue.popleft()
+        if (ea,wanted) in seen:
+            continue
+        seen.add((ea,wanted))
+        operation_progress(ea)
+        try:
+            cf=w._tree(ea)
+            resolve=alias_origins(cf)
+            parents=w._parents(cf)
+            for item in cf.treeitems:
+                if not item.is_expr():
+                    continue
+                expr=item.cexpr
+                if expr.op==hx.cot_call and len(path)<depth:
+                    callee=_bare(expr.x)
+                    if callee.op!=hx.cot_obj:
+                        continue
+                    target=ida_funcs.get_func(callee.obj_ea)
+                    if not target or target.start_ea!=callee.obj_ea:
+                        continue
+                    for i,arg in enumerate(expr.a):
+                        if resolve(arg)==wanted and len(queue)<2048:
+                            queue.append((target.start_ea,("arg",i),path+[dict(function=hex(ea),site=hex(expr.ea),argument=i)]))
+                    continue
+                member=w._member(expr)
+                if member:
+                    owner,name,pos,typ=member
+                    if (struct and struct!=owner) or (field and field!=name):
+                        continue
+                    row=dict(struct=owner,field=name,offset=pos,type=str(typ))
+                    base=expr.x
+                elif not struct and not field and expr.op in (hx.cot_ptr,hx.cot_idx,hx.cot_obj):
+                    row={}
+                    base=expr if expr.op==hx.cot_obj else expr.x
+                else:
+                    continue
+                if resolve(base)!=wanted:
+                    continue
+                parent=parents.get(expr.index)
+                role=w._access_role(expr,parent)
+                if writes_only and role not in ("write","read_write"):
+                    continue
+                if role in ("write","read_write") and hx.is_assignment(parent.op):
+                    row["value"]=_text(parent.y,cf)
+                rows.append(dict(row,function=hex(ea),ea=w._anchor(expr,parents),path=path,access=role,
+                              expression=_text(parent if parent is not None else expr,cf)))
+                if len(rows)>=1000:
+                    break
+        except (CancelledError,IDASyncError):
+            raise
+        except Exception as exc:
+            errors.append(dict(addr=hex(ea),error=str(exc)))
+    return dict(rows=rows,functions_scanned=len(seen),errors=errors,truncated=bool(queue or len(rows)>=1000))
+
+
+def choose_evidence(votes,majority):
+    """Count each site once per candidate. Ambiguous names cannot win by insertion order."""
+    from collections import defaultdict, Counter
+    groups=defaultdict(dict)
+    for typ,name,site,operand in votes:
+        groups[typ][site,operand]=name
+    candidates=[]
+    for typ,by_site in groups.items():
+        names=Counter(x for x in by_site.values() if x)
+        top=names.most_common(2)
+        chosen=top[0][0] if top and (len(top)==1 or top[0][1]>top[1][1]) else None
+        sites=sorted(set(site for site,_ in by_site))
+        candidates.append(dict(ty=typ,name=chosen,site=sites[0],votes=len(sites),sites=sites[:20]))
+    candidates.sort(key=lambda c:(-c["votes"],c["ty"]))
+    if len(candidates)==1:
+        return candidates[0]
+    if majority and candidates[0]["votes"]>sum(c["votes"] for c in candidates[1:]):
+        return dict(candidates[0],alternatives=candidates[1:])
+    return dict(conflict=candidates)
