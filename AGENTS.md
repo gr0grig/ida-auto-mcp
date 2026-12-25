@@ -20,7 +20,13 @@ Last updated: 2026-12-25
 - Always run GUI checks on a separate Windows desktop. Use `python scripts/ida_gui_tests.py` with pytest arguments, pywin32 and IDA_GUI set to ida.exe. Never switch the user's desktop or fall back to it. Verify the desktop name inside IDA. Test GUI commands and, when explicitly requested, the full suite including invalid parameters. Use disposable databases and close only instances created for the test. Report GUI coverage separately.
 - On this Windows machine each IDA installation has its own `idapro.hexlic`. Run serial GUI checks with `scripts/with_ida_license.ps1 -Version 9.3 -Run { ... }`, selecting the matching version and waiting for all its children before the block returns. Before a temporary switch, preserve the original `%APPDATA%\Hex-Rays\IDA Pro\idapro.hexlic` with its attributes in `backup_idapro.hexlic.bak`. Verify the backup and never overwrite it with a test license. Switch the shared file only between serial runs. Restore the original and verify its contents and attributes afterward. Keep all license files outside the repository.
 
-## 5) Project Profile
+## 5) Versioning and publication
+- Keep the plugin at `0.99` during updater development and testing. Once the updater is accepted, publish `1.0`.
+- After that, increment the minor integer for each subsequent change commit. Include the bump in the same commit, without recursive version-only commits. Examples include `1.1`, `1.124` and `1.4356`. Never treat the version as a decimal or roll over the minor number.
+- Keep `pyproject.toml`, the package version and MCP server versions in sync. Test the committed runtime before publishing an update. Publish only when authorized.
+- Use [the update procedure](docs/updates.md) for the GitHub distribution branch.
+
+## 6) Project Profile
 - CLI-centric project
 - No external HTTP API spec
 - No DB-backed schema docs

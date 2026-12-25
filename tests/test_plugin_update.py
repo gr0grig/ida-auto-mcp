@@ -1,0 +1,129 @@
+"""Offline release checks. No IDA, GitHub or changes to the installed runtime."""
+from io import BytesIO
+import json
+from pathlib import Path
+import stat
+from types import SimpleNamespace
+import tomllib
+from zipfile import ZipFile, ZipInfo
+
+import pytest
+
+import ida_multi_mcp as package
+from ida_multi_mcp import _release, hot_reload, updater
+from ida_multi_mcp.plugin import update_menu
+
+
+def zip_bytes(entries):
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        for name, value in entries:
+            archive.writestr(name, value)
+    return data.getvalue()
+
+
+@pytest.fixture
+def distribution(tmp_path, monkeypatch):
+    folder = tmp_path / "test"
+    monkeypatch.setattr(_release, "update_dir", lambda base: folder)
+    monkeypatch.setattr(updater, "update_dir", lambda base: folder)
+    monkeypatch.setattr(package, "BASE_VERSION", "0.98")
+    files = {k: b"" for k in ("ida_mcp/__init__.py", "ida_mcp/api_core.py", "plugin/ida_multi_mcp.py",
+                               "server.py", "recovery-guide.md", "_release.py", "updater.py", "hot_reload.py",
+                               "__main__.py", "idalib_worker.py")}
+    files["__init__.py"] = b'__version__ = "1.124"\n'
+    files["ida_tool_schemas.json"] = json.dumps([
+        dict(name=name) for name in ("plugin_update", "server_health", "idb_save")]).encode()
+    responses = {
+        updater.MANIFEST: json.dumps(dict(format=1, version="1.124", sha256=_release.digest_files(files))).encode(),
+        updater.ARCHIVE: zip_bytes([(updater.PREFIX + k, v) for k, v in files.items()]),
+    }
+    monkeypatch.setattr(updater, "_download", lambda url, limit: responses[url])
+    return SimpleNamespace(version="0.98"), folder, responses
+
+
+def test_version_and_catalogue():
+    project = Path(__file__).resolve().parents[1]
+    metadata = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
+    assert metadata["project"]["version"] == package.BASE_VERSION
+    versions = ["0.99", "1.0", "1.1", "1.10", "1.124", "1.4356"]
+    assert sorted(reversed(versions), key=_release.version_key) == versions
+
+
+@pytest.mark.parametrize("value", ["01.1", "1", "1.0.0", 1.0, "0.98rc1", "-1.0", "1.02"])
+def test_malformed_version(value):
+    with pytest.raises(ValueError):
+        _release.version_key(value)
+
+
+@pytest.mark.parametrize("name", ["../x.py", "drive:x.py", "a\\b.py", "/root.py", "CON.py", "worker.dll"])
+def test_unsafe_archive(name):
+    # The Windows ZIP writer normalizes backslashes, so inject the raw filename.
+    raw = zip_bytes([(updater.PREFIX + name, b"")])
+    if "\\" in name:
+        raw = raw.replace(b"a/b.py", name.encode())
+    with pytest.raises(ValueError):
+        updater.package_files(raw)
+
+
+def test_links_duplicates_and_limits(monkeypatch):
+    link = ZipInfo(updater.PREFIX + "link.py")
+    link.external_attr = stat.S_IFLNK << 16
+    with pytest.raises(ValueError):
+        updater.package_files(zip_bytes([(link, b"other.py")]))
+    with pytest.raises(ValueError):
+        updater.package_files(zip_bytes([(updater.PREFIX + key, b"") for key in ["a.py", "A.py"]]))
+    monkeypatch.setattr(updater, "MAX_CONTENT", 2)
+    with pytest.raises(ValueError):
+        updater.package_files(zip_bytes([(updater.PREFIX + "x.py", b"123")]))
+
+
+def test_bad_digest_and_unknown_action_do_not_install(distribution):
+    _, folder, responses = distribution
+    responses[updater.ARCHIVE] = zip_bytes([(updater.PREFIX + "wrong.py", b"")])
+    with pytest.raises(ValueError, match="checksum"):
+        updater.prepare("install")
+    with pytest.raises(ValueError, match="check, install or reload"):
+        updater.prepare("https://example.com")
+    assert not folder.exists()
+
+
+def test_check_install_and_shared_runtime(distribution, monkeypatch):
+    server, folder, responses = distribution
+    check = updater.apply("check", updater.prepare("check"), server)
+    assert check["status"] == "available" and not folder.exists()
+    other = SimpleNamespace(version="0.98")
+
+    def activate(target, path, version, *, publish, **kwargs):
+        assert (path / "server.py").is_file()
+        if publish:
+            publish()
+        target.version = version
+
+    monkeypatch.setattr(hot_reload, "activate", activate)
+    result = updater.apply("install", updater.prepare("install"), server)
+    assert result["status"] == "updated" and server.version == "1.124"
+    assert other.version == "0.98" and (folder / "current.json").is_file()
+    responses.pop(updater.ARCHIVE)
+    assert updater.apply("install", updater.prepare("install"), server)["status"] == "current"
+    assert updater.apply("check", updater.prepare("check"), other)["status"] == "reload_required"
+    responses.clear()
+    assert updater.apply("reload", updater.prepare("reload"), other)["status"] == "reloaded"
+    assert other.version == server.version
+    assert _release.installed(package.BASE_PACKAGE, "1.4356") == ("1.4356", package.BASE_PACKAGE)
+
+
+def test_failed_load_keeps_previous_selection(distribution, monkeypatch):
+    server, folder, _ = distribution
+    def fail(*args, **kwargs):
+        raise ImportError("bad candidate")
+    monkeypatch.setattr(hot_reload, "activate", fail)
+    with pytest.raises(ImportError):
+        updater.apply("install", updater.prepare("install"), server)
+    assert server.version == "0.98" and not (folder / "current.json").exists()
+
+
+def test_menu_status_text():
+    assert "already up to date" in update_menu.message(dict(status="current", running_version="1.1"))
+    result = update_menu.message(dict(status="updated", running_version="1.124", restart_server=True))
+    assert "updated to 1.124" in result and "Restart" in result

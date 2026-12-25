@@ -79,6 +79,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         self.instance_id = None
         self.server_port = None
         self.hooks_installed = False
+        self.update_action = self.update_timer = self.update_box = None
         self.startup_ticket = None
         from ida_multi_mcp.gui_startup import OPEN_ENV
         from ida_multi_mcp.manual_reopen import REOPEN_ENV
@@ -117,11 +118,21 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         self.ui_hooks.hook()
         self.hooks_installed = True
 
+        self.install_update_action()
         # If database is already open, start immediately
         if _is_gui_runtime() and not self.launch_request and idaapi.get_input_file_path():
             self.start_server()
 
         return idaapi.PLUGIN_KEEP
+
+    def install_update_action(self):
+        if (_is_gui_runtime() and self.update_action is None
+                and hasattr(ida_kernwin, "register_action")):
+            from ida_multi_mcp.plugin import update_menu
+            try:
+                update_menu.register(self)
+            except Exception as exc:
+                print(f"[ida-auto-mcp] Update action unavailable: {exc}")
 
     def start_server(self):
         """Start the MCP server with all IDA tools and register with registry."""
@@ -277,6 +288,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
     def term(self):
         """Plugin termination — cleanup everything."""
         print("[ida-auto-mcp] Plugin terminating")
+        if self.update_action is not None:
+            from ida_multi_mcp.plugin import update_menu
+            update_menu.unregister(self)
         optimizer = sys.modules.get("ida_multi_mcp.masked_xor")
         if optimizer is not None:
             optimizer.uninstall()
@@ -325,6 +339,10 @@ class UiHooks(idaapi.UI_Hooks):
     def __init__(self, plugin):
         super().__init__()
         self.plugin = plugin
+
+    def ready_to_run(self):
+        self.plugin.install_update_action()
+        return 0
 
     def initing_database(self):
         self.plugin.clear_startup()

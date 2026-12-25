@@ -483,10 +483,12 @@ _SERVER_START_TIME = time.time()
 
 def _build_health_payload() -> dict:
     """Build health/readiness snapshot."""
+    from .rpc import MCP_SERVER
     path = idc.get_idb_path() if hasattr(idc, "get_idb_path") else ""
     module = ida_nalt.get_root_filename() or ""
     return {
         "status": "ok",
+        "plugin_version": MCP_SERVER.version,
         "ida_version": compat.SDK.kernel,
         "sdk_adapter": compat.SDK.name,
         "uptime_sec": round(time.time() - _SERVER_START_TIME, 1),
@@ -506,9 +508,43 @@ def _build_health_payload() -> dict:
 @idasync
 def server_health() -> dict:
     """Health/ready probe for MCP server and current IDB state. Returns
-    IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and
+    plugin version, IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and
     strings cache state."""
     return _build_health_payload()
+
+
+@tool
+def plugin_update(action: Annotated[str, "check, install or reload"] = "check") -> dict:
+    """Check GitHub for ida-auto-mcp updates. install downloads a newer published
+    runtime and hot-swaps this worker's tools. reload swaps in the installed code
+    without network access. No dialogs or database restart. Restart the central
+    MCP server separately for changes to its own code."""
+    from ida_multi_mcp import updater
+    from .sync import _sync_wrapper
+    from .rpc import MCP_SERVER
+    from .zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
+
+    listener = MCP_SERVER._http_server
+    event = get_current_cancel_event()
+
+    def commit():
+        if event is not None and event.is_set():
+            raise RequestCancelledError("Update cancelled")
+        if listener is None or listener is not MCP_SERVER._http_server:
+            raise RuntimeError("The selected IDA session has changed")
+        return updater.apply(action, prepared, MCP_SERVER, from_request=True)
+
+    try:
+        prepared = updater.prepare(action)
+        if action == "check":
+            return updater.apply(action, prepared, MCP_SERVER)
+        # Observe cancellation before activation. A profiling timeout must
+        # never interrupt the atomic pointer/registry change halfway through.
+        return _sync_wrapper(commit)
+    except RequestCancelledError:
+        raise
+    except Exception as exc:
+        raise IDAError(f"Plugin update failed: {exc}") from exc
 
 
 _AUTO_STATE_NAMES = {

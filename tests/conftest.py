@@ -79,7 +79,15 @@ def isolated_gui_profile(request, monkeypatch):
     def verify():
         events = [json.loads(row) for f in profile.glob("*.jsonl")
                   for row in f.read_text(encoding="utf-8").splitlines()]
-        unexpected = [e for e in events if e["event"] not in ("attached", "progress")]
+        dialogs = [e for e in events if e["event"] not in ("attached", "progress")]
+        expected = getattr(request.node, "expected_update_messages", [])
+        if expected:
+            assert len(dialogs) == len(expected), dialogs
+            for event, message in zip(dialogs, expected):
+                assert event["event"] == "dialog" and event["title"] == "ida-auto-mcp"
+                assert message in event["labels"] and event["buttons"] == ["OK"], event
+            return
+        unexpected = dialogs
         assert not unexpected, unexpected
 
     request.addfinalizer(verify)

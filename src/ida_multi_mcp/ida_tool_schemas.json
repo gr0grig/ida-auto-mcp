@@ -4457,6 +4457,23 @@
     }
   },
   {
+    "name": "plugin_update",
+    "description": "Check GitHub for ida-auto-mcp updates. install downloads a newer published\n    runtime and hot-swaps this worker's tools. reload swaps in the installed code\n    without network access. No dialogs or database restart. Restart the central\n    MCP server separately for changes to its own code.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "check, install or reload"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "preview_switch_enum",
     "description": "Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning.",
     "inputSchema": {
@@ -5615,7 +5632,7 @@
   },
   {
     "name": "server_health",
-    "description": "Health/ready probe for MCP server and current IDB state. Returns\n    IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and\n    strings cache state.",
+    "description": "Health/ready probe for MCP server and current IDB state. Returns\n    plugin version, IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and\n    strings cache state.",
     "inputSchema": {
       "type": "object",
       "properties": {},

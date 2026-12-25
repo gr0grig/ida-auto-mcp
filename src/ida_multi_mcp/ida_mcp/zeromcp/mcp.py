@@ -318,6 +318,9 @@ class McpServer:
         self.cors_allowed_origins: Callable[[str], bool] | list[str] | str | None = self.cors_localhost
         self.post_body_limit = 10 * 1024 * 1024  # 10MB
         self._foreground = None
+        self.dispatch_lock = threading.Lock()
+        self.active_dispatches = 0
+        self.allow_unsafe = True
         self.tools = McpRpcRegistry()
         self.resources = McpRpcRegistry()
         self.prompts = McpRpcRegistry()
@@ -359,6 +362,16 @@ class McpServer:
         return self.prompts.method(func)
 
     def dispatch_http(self, body):
+        # A generation switch must never race a queued or running SDK request.
+        with self.dispatch_lock:
+            self.active_dispatches += 1
+        try:
+            return self._dispatch_http(body)
+        finally:
+            with self.dispatch_lock:
+                self.active_dispatches -= 1
+
+    def _dispatch_http(self, body):
         # IDALib requires main-thread SDK access. A small, SDK-free control
         # path must remain responsive while the main thread is in a tool.
         if self._foreground is None:

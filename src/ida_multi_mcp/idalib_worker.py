@@ -129,6 +129,7 @@ def main() -> None:
         masked_xor.install()
 
     # Gate unsafe tools unless --unsafe.
+    MCP_SERVER.allow_unsafe = args.unsafe
     if not args.unsafe:
         for name in list(MCP_UNSAFE):
             MCP_SERVER.tools.methods.pop(name, None)

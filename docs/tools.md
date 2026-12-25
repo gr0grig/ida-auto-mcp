@@ -4,6 +4,10 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [All tools by task](tool-index.md) · [Session checklist](recovery-workflows.md#session-checklist)
 
+## Plugin updates
+
+Use [plugin_update](updates.md#from-mcp) to check GitHub, install a published release or reload local worker tools without closing the database. Only the explicit GUI command shows a window. Read `plugin_version` from `server_health` after activation.
+
 ## IDA 9.0 through 9.5
 
 Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.5](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_multi_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.

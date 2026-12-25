@@ -42,7 +42,7 @@ python -m ida_multi_mcp --install
 python -m ida_multi_mcp --verify
 ```
 
-Without a checkout, use `python -m pip install --upgrade git+https://github.com/gr0grig/ida-multi-mcp.git` for the first step. This requires Git. Use the checkout for local changes that have not been published.
+Without a checkout, use `python -m pip install --upgrade git+https://github.com/gr0grig/ida-auto-mcp.git` for the first step. This requires Git. Use the checkout for local changes that have not been published.
 
 The [installer](../src/ida_multi_mcp/__main__.py) deploys the loader, tries to locate IDA Library and updates detected MCP client configurations. Review its output for skipped or locked files. The loader normally lives in a shared per-user directory.
 
@@ -93,6 +93,8 @@ For a client without access to the terminal's search path, use the absolute Pyth
 | MCP `analysis_wait(instance_id="ID")` | Check `finished` before using function counts. See [analysis readiness](tools.md#analysis-readiness). |
 
 ## Upgrade and reconnect
+
+For installations with the [built-in updater](updates.md), use the menu or `plugin_update` for a published runtime. Follow the steps below for the initial upgrade from an older package or to update the base installation.
 
 1. Reinstall the updated package in each environment that loads it. For an editable checkout, verify the import path using `import ida_multi_mcp` and `print(ida_multi_mcp.__file__)`.
 2. Run `--verify`. If the loader is missing or stale, repeat `--install` with the original destination and verify again. A copied loader can become stale after an upgrade.

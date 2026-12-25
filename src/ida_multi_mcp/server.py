@@ -22,6 +22,7 @@ from .vendor.zeromcp.jsonrpc import (
 from .registry import InstanceRegistry
 from .router import InstanceRouter
 from .health import cleanup_stale_instances, rediscover_instances
+from . import __version__
 from .idalib_manager import IdalibManager
 from .tools import management, idalib as idalib_tools, similarity, database
 from .cache import get_cache, DEFAULT_MAX_OUTPUT_CHARS
@@ -260,7 +261,7 @@ class IdaMultiMcpServer:
         self.registry = InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
         self.server = McpServer(
-            "ida-auto-mcp", version="1.0.0", instructions=_SERVER_INSTRUCTIONS
+            "ida-auto-mcp", version=__version__, instructions=_SERVER_INSTRUCTIONS
         )
 
         # idalib lifecycle manager

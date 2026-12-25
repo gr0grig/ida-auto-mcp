@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [Examples and parameters](tools.md) · [Recovery workflows](recovery-workflows.md)
 
-The [server](../src/ida_multi_mcp/server.py) advertises **142 bundled tools** without IDA Library and **146** when it detects the library. These totals include the same 126 [worker tools](../src/ida_multi_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
+The [server](../src/ida_multi_mcp/server.py) advertises **143 bundled tools** without IDA Library and **147** when it detects the library. These totals include the same 127 [worker tools](../src/ida_multi_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
 
 ## Central server
 
@@ -21,7 +21,7 @@ The central server handles these requests. Some still require one or more live w
 
 | Task | Tools |
 | --- | --- |
-| Session and database | `server_health`, `server_warmup`, `refresh_caches`, `ida_settings`, `operation_status`, `cancel_operation`, `instance_dialogs`, `idb_save`, `ida_close` |
+| Session and database | `server_health`, `server_warmup`, `plugin_update`, `refresh_caches`, `ida_settings`, `operation_status`, `cancel_operation`, `instance_dialogs`, `idb_save`, `ida_close` |
 | Analysis state and Python | `analysis_status`, `analysis_step`, `analysis_snapshot`, `py_context`, `py_eval` |
 | Input and file layout | `survey_binary`, `binary_fingerprint`, `segments`, `imports`, `imports_query`, `pe_metadata`, `embedded_images`, `parser_tables` |
 | Functions and globals | `list_funcs`, `lookup_funcs`, `func_query`, `func_profile`, `select_functions`, `classify_functions`, `list_globals`, `get_global_value`, `data_items` |
@@ -40,4 +40,4 @@ The central server handles these requests. Some still require one or more live w
 
 Every worker call takes an explicit `instance_id`. Tools are discoverable before a worker connects. Execution depends on the selected database, available decompiler and worker settings. In particular, `instance_dialogs` and `ida_close` require a GUI, and a managed headless worker disables `py_eval` by default.
 
-See [Tool Federation v1.5](.ssot/contracts/tool_contract.md), [Routing v2.2](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV covers worker tools only.
+See [Tool Federation v1.5](.ssot/contracts/tool_contract.md), [Routing v2.2](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV records the earlier 126-tool regression. See [update tests](../tests/test_plugin_update_live.py) for the additional `plugin_update` command.

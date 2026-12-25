@@ -19,6 +19,7 @@ See [saving, backups and reconnection](recovery-workflows.md#session-checklist) 
 
 ## Find a tool or workflow
 
+- [GitHub updates and hot reload](updates.md)
 - [All bundled tools by task](tool-index.md) and [parameters, examples and limits](tools.md)
 - [Recovery workflows](recovery-workflows.md) and [the checklist served to MCP clients](../src/ida_multi_mcp/recovery-guide.md#full-recovery-checklist)
 - [Cross-build transfers](tools.md#cross-build-function-transfer), [function similarity](function-similarity-usage.md) and [performance](performance.md)
