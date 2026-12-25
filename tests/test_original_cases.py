@@ -741,6 +741,8 @@ print(sum(i.op==h.cot_asg and i.ea=={row["site"]} for i in cf.treeitems))""")
                 == "2"
             )
 
+        # Wait for the previous frame edit before creating a new undo point.
+        assert c.call("analysis_wait")["finished"]
         result = c.call("reconstruct_stack_store", **kw)
         assert result["applied"], result
         verify(c)
@@ -821,6 +823,10 @@ ctor endp
         def bindings(c):
             return [x for x in c.call("list_locals", addr=ea)["locals"] if x.get("stack_offset") == offset]
 
+        # Decompiling after changing the callees may propagate an argument
+        # name to the stack slot. Record the baseline after propagation.
+        bindings(c)
+        assert c.call("analysis_wait")["finished"]
         (old,) = bindings(c)
         args = dict(addr=ea, local=old["local_id"], at=hex(int(ea, 0) + delta), boundary=mode, new_type=ty)
         assert c.call("split_stack_local", **args, preview=True)["ok"]

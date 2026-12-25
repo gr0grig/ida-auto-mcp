@@ -74,16 +74,20 @@ def _candidate_slot(table, width, opd=None):
     ea = _code_target(table, width, opd=opd)
     if not ea:
         return False
+    flags = ida_bytes.get_flags(ea)
+    # The GUI may turn a referenced RET into a nullsub even though the
+    # preceding instruction still flows into it. That is not independent
+    # evidence of an entry in an unsymbolized PE table.
+    pe = ida_ida.inf_get_filetype() == ida_ida.f_PE and not opd
+    if pe and ida_bytes.is_flow(flags):
+        return False
     func = ida_funcs.get_func(ea)
     if func and func.start_ea == ea:
         return True
     # In a PE without RTTI, a leaf referenced by a table can be left outside
     # all functions or shared as the tail of an adjusting thunk. Never create
     # functions here. _slot_row still reports the actual function_start flag.
-    if ida_ida.inf_get_filetype() != ida_ida.f_PE or opd:
-        return False
-    flags = ida_bytes.get_flags(ea)
-    if not ida_bytes.is_code(flags) or ida_bytes.is_flow(flags):
+    if not pe or not ida_bytes.is_code(flags):
         return False
     chunk = ida_funcs.get_fchunk(ea)
     if chunk and (chunk.start_ea != ea or not ida_funcs.is_func_tail(chunk)):

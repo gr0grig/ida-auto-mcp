@@ -102,7 +102,15 @@ assert xr.add_dref({c.exports["read_index"]},{table},xr.dr_O|xr.XREF_USER)""")
         def inspect(candidates=True):
             return c.call("cpp_evidence", addr=hex(table), include_candidates=candidates)
 
-        assert not inspect()["recognized"]  # Fallthrough into a RET is not an entry.
+        # IDA 9.0 GUI can create a nullsub for a dref to the RET. Force the
+        # same state on other releases, including workers with no GUI.
+        c.python("""import ida_funcs as f, ida_bytes as b
+if not f.get_func(0x5011):
+    assert f.add_func(0x5011, 0x5012)
+assert f.get_func(0x5011).start_ea == 0x5011
+assert b.is_flow(b.get_flags(0x5011))""")
+        result = inspect()
+        assert not result["recognized"], result
         c.python(f"""import ida_xref as xr, ida_bytes as b
 xr.del_dref({table + 4},0x5011)
 b.patch_dword({table + 4},0x5010)""")
