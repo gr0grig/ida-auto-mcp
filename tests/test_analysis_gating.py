@@ -252,6 +252,10 @@ def test_instructions_are_advertised_on_initialize(srv):
     assert "always GUI for the primary database" in result["instructions"]
     assert "Only one agent may work on a given IDB at a time" in result["instructions"][:1000]
     assert "Concurrent access by multiple agents can cause IDA to hang" in result["instructions"]
+    opening = result["instructions"].split("## Full recovery checklist")[0]
+    assert "Always use `idb_save(instance_id=...)`" in opening
+    assert "Always use `ida_close(instance_id=..., expected_path=...)`" in opening
+    assert "Use `idalib_close` for managed headless sessions" in opening
     assert "official upstream repositories" in result["instructions"]
     for heading in ("Full recovery checklist", "Structures and unions", "Global names and types", "Cross-module evidence"):
         assert heading in result["instructions"]
