@@ -1670,7 +1670,7 @@ def _referenced_layout(tif, cache):
     return name, cache[name]
 
 
-def _snapshot_function(cf, layout_cache):
+def _snapshot_function(cf, layout_cache, *, explicit_callees=False):
     from .utils import local_id
 
     layouts = {}
@@ -1693,6 +1693,8 @@ def _snapshot_function(cf, layout_cache):
         if expr.op == ida_hexrays.cot_call:
             target = expr.x
             declared = idc.get_type(target.obj_ea) if target.op == ida_hexrays.cot_obj else None
+            if declared and explicit_callees and ida_nalt.is_type_guessed_by_hexrays(target.obj_ea):
+                declared = None
             calls.setdefault(hex(expr.ea), []).append([str(target.type), declared])
     sections = {"prototype": str(cf.type), "locals": locals_, "layouts": layouts,
                 "calls": calls, "warnings": _function_warnings(cf), "pseudocode": str(cf)}

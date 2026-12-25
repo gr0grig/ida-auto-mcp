@@ -141,7 +141,14 @@ def test_convention(build):
         site = c.call("call_arguments", addr=a, mode="outgoing")["calls"][0]["site"]
         r = c.call("apply_call_types", addrs=a, sites=[site], convention="cdecl")
         assert r["evidence"] and r["evidence"][0]["origin"] == "Ops.jump" and r["results"][0]["ok"], r
-        assert not c.scan(addrs=a, kinds="calling_convention")["errors"]
+        assert not c.scan(addrs=a, kinds="calling_convention")["findings"]
+        kw = dict(addrs=a, sites=[site], preview=False)
+        assert c.call("apply_call_types", **kw, convention="stdcall")["results"][0]["applied"]
+        r = c.scan(addrs=a, kinds="calling_convention")
+        assert "declared cdecl, effective stdcall" in r["findings"][0]["evidence"], r
+        assert not c.call("apply_call_types", **kw, convention="cdecl")["results"]
+        r = c.call("apply_call_types", **kw, convention="cdecl", replace_override=True)
+        assert r["results"][0]["applied"] and not c.scan(addrs=a, kinds="calling_convention")["findings"], r
 
 
 def test_split_success(build):
@@ -243,3 +250,118 @@ def test_secondary_receiver(build):
             preview=False,
         )
         assert r["applied"] and "__shifted" in r["proposed"], r
+
+
+def test_missing_store(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        c.exports = exports(c)
+        addr = c.exports["recover_store"]
+        c.declare("struct Inner { short low; short high; };", "struct Pair { Inner first; int second; };")
+        assert c.call("merge_stack_locals", addr=addr, offset=0, ty="Pair", name="pair", preview=False)[
+            "applied"
+        ]
+        plan = c.call("reconstruct_stack_store", addr=addr)
+        row = plan["rows"][0]
+        assert row["assignments"] == ["pair.first.low = 0x7;", "pair.first.high = 0x0;"], plan
+        r = c.scan(addrs=addr, kinds="stack_offset_conflict")
+        assert any(f["ea"] == row["site"] for f in r["findings"]), r
+        args = dict(addr=addr, sites=[row["site"]], preview=False)
+        out = c.call("reconstruct_stack_store", **args)
+        assert out["applied"] and row["comment"] in c.code("recover_store"), out
+        assert c.call("reconstruct_stack_store", **args)["unchanged"]
+        assert c.call("undo_annotations", undo_token=out["undo_token"])["rolled_back"]
+        assert row["comment"] not in c.code("recover_store")
+
+
+def test_string_table(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        c.exports = a = exports(c)
+        c.types(call_table="int __cdecl call_table(const void *p, int count, int size)")
+        addr = a["blob"]
+        c.python(
+            f"ea={addr}; ida_bytes.del_items(ea,0,3); ida_bytes.patch_bytes(ea,b'Hi\\x00'); assert ida_bytes.create_strlit(ea,3,0)"
+        )
+        r = c.scan(addrs=a["table_caller"], kinds="table_argument")
+        assert any("128 bytes" in v["evidence"] for v in r["findings"]), r
+
+
+def test_session_and_queries(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        a = exports(c)
+        addr = a["bump"]
+        assert c.call("server_warmup")["ok"]
+        assert c.call("analysis_step")["finished"]
+        assert c.call("analysis_status")["queue_empty"]
+        assert c.call("refresh_caches")["functions"] > 5
+        assert c.call("list_funcs", queries=dict(count=1))[0]["data"]
+        assert c.call("list_globals", queries=dict(count=1))[0]["data"]
+        assert c.call("lookup_funcs", queries=addr)[0]["fn"]["name"] == "bump"
+        assert not c.call("find", type="immediate", targets=1)[0].get("error")
+        assert "matches" in c.call("find_regex", pattern="bump")
+        assert c.call("int_convert", inputs=dict(text="0x10"))[0]["result"]["decimal"] == "16"
+        assert (
+            c.call("imports", offset=0, count=1)["data"]
+            == c.call("imports_query", queries=dict(count=1))[0]["data"]
+        )
+        assert c.call("xrefs_to", addrs=addr)[0]["xrefs"]
+        assert c.call("xrefs_from", addrs=addr)[0]["xrefs"]
+        assert c.call("xref_query", queries=dict(addr=addr))[0]["data"]
+        assert c.call("trace_data_flow", addr=addr, direction="backward")["edges"]
+        assert c.call("basic_blocks", addrs=addr)[0]["blocks"][0]["start"] == addr
+        assert c.call("func_tokens", addrs=addr)["tokens"][addr]
+        assert c.call("func_features", addrs=addr)["functions"][0]["addr"] == addr
+        assert c.call("analyze_batch", addrs=addr)[0]["decompiled"]
+        row = next(r for r in c.call("transfer_features")["rows"] if r["addr"] == addr)
+        guard = dict(
+            addr=addr,
+            input_hash=c.python("import ida_nalt;print(ida_nalt.retrieve_input_file_sha256().hex())"),
+            digest=row["digest"],
+        )
+        assert c.call("transfer_annotations", **guard)["values"]["name"] == "bump"
+        assert c.call("transfer_instruction_window", **guard)["chunks"]
+        ctx = c.call("py_context", action="create")["context_id"]
+        assert c.call("analysis_snapshot", context_id=ctx, action="capture", addrs=addr)["captured"]
+        assert c.call("analysis_snapshot", context_id=ctx, action="compare")["changed"] == []
+        c.declare("struct Record { int count; int limit; };")
+        assert c.call("xrefs_to_field", queries=dict(struct="Record", field="limit"))[0]["xrefs"] == []
+
+
+def test_synthetic_items(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        a = exports(c)
+        frame = a["recover_store"]
+        local = c.call("stack_frame", addrs=frame)[0]["vars"][0]["name"]
+        assert c.call("delete_stack", items=dict(addr=frame, name=local))[0]["ok"]
+        assert local not in [r["name"] for r in c.call("stack_frame", addrs=frame)[0]["vars"]]
+        addr = a["blob"]
+        assert c.call("undefine", items=dict(addr=addr, size=2))[0]["size"] == 2
+        assert c.call("put_int", items=dict(addr=addr, ty="u8", value="144"))[0]["ok"]
+        assert c.python(f"print(ida_bytes.get_byte({addr}))") == "144"
+        assert c.call("patch_asm", items=dict(addr=addr, asm="ret"))[0]["ok"]
+        assert c.python(f"print(ida_bytes.get_byte({addr}))") == "195"
+        assert c.call("define_code", items=dict(addr=addr))[0]["length"] == 1
+        end = hex(int(addr, 0) + 1)
+        assert c.call("define_func", items=dict(addr=addr, end=end))[0]["end"] == end
+        assert c.call("lookup_funcs", queries=addr)[0]["fn"]["addr"] == addr
+
+
+def test_repeat_annotations_preserve_reviews(build):
+    with database(build("decomp_extended"), create=True) as (c, _):
+        a = exports(c)
+        addrs = [a[k] for k in ("bump", "chain", "forward", "dispatch", "read_index", "zero", "table_caller")]
+        for i, addr in enumerate(addrs):
+            c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_{i + 1}')")
+        r = c.scan(addrs=addrs, kinds="placeholder_name")
+        assert len(r["findings"]) == len(addrs)
+        assert len(
+            c.call("review_batch", items=[dict(f, note="Synthetic") for f in r["findings"]])["reviews"]
+        ) == len(addrs)
+        kw = dict(
+            items=[dict(addr=addr, func_comment="Notes on a synthetic fixture") for addr in addrs],
+            dry_run=False,
+            on_conflict="overwrite",
+        )
+        assert c.call("apply_annotations", **kw)["ok"]
+        repeat = c.call("apply_annotations", **kw)
+        assert repeat["ok"] and all(not row["changes"] for row in repeat["results"]), repeat
+        assert not c.scan(addrs=addrs, kinds="placeholder_name")["findings"]

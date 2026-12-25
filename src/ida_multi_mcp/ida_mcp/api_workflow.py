@@ -1257,6 +1257,9 @@ def apply_call_types(
     repair_stack: Annotated[
         bool, "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
     ] = False,
+    replace_override: Annotated[
+        bool, "Allow replacing existing call operand types only at explicitly selected sites"
+    ] = False,
 ) -> dict:
     """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
     entries, more = _entries(addrs, 0, 100)
@@ -1264,6 +1267,8 @@ def apply_call_types(
         raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
     from .recovery_extended import call_analysis, call_source, corrected_pointer
 
+    if replace_override and not sites:
+        raise IDAError("Select exact sites before replacing operand types")
     if (repair_stack or convention) and (not sites or by_value):
         raise IDAError("Select explicit sites without a selector map for ABI corrections")
     allowed = {parse_address(s) for s in sites} if sites is not None else None
@@ -1310,7 +1315,7 @@ def apply_call_types(
                     expression=_text(expr, cf),
                 )
             )
-            if not stored:
+            if not stored or (replace_override and str(current) != ty):
                 edits.append(
                     dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview, verify_narrow=fixed)
                 )
@@ -1693,12 +1698,15 @@ def register_evidence(
         str, "preview or apply explicit __spoils for verified typed x86/x64 leaves, separately from offsets"
     ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
+    caller_limit: Annotated[int, "Direct sites to inspect for missing register results, 1..512"] = 64,
 ) -> dict:
     """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
     from .recovery_evidence import machine, located
     from .api_operand_offset import operand_offset
 
     entries, more = _entries(addrs, 0, 100)
+    if not 1 <= caller_limit <= 512:
+        raise IDAError("Expected 1..512 caller sites")
     if more or offsets not in ("inspect", "preview", "apply") or (offsets != "inspect" and not sites):
         raise IDAError("Select 1..100 functions. Provide exact sites before preview or apply.")
     if spoils:
@@ -1715,7 +1723,9 @@ def register_evidence(
         if not f or f.start_ea != ea:
             raise IDAError(f"Expected a function at {ea:#x}")
         typ = ti.tinfo_t()
-        row = machine(f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None)
+        row = machine(
+            f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None, caller_limit
+        )
         row["stores"] = [dict(addr=hex(a), offset=p, width=w) for a, p, w in row["stores"]]
         if row["image_offsets"] or row["offsets_without_load"]:
             try:
@@ -1951,3 +1961,46 @@ def constant_stores(
 
         result["runs"] = store_runs(rows, disassembler)
     return result
+
+
+@tool
+@idasync
+def reconstruct_stack_store(addr: str, sites: list[str] | None = None, preview: bool = True) -> dict:
+    """Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Does not change code, insert ctree statements, suppress findings or overwrite existing notes."""
+    from .recovery_evidence import store_plan
+    from .api_formats import _undoable
+
+    func = api_recovery._entry(parse_address(addr))
+    ea = func.start_ea
+    selected = {parse_address(s) for s in sites} if sites else None
+    if not preview and not selected or selected and len(selected) > 100:
+        raise IDAError("Select 1..100 exact machine stores to annotate")
+    cf = _tree(ea)
+    rows = store_plan(cf, func, selected)
+    result = dict(rows=rows[:100], truncated=len(rows) > 100, preview=preview, applied=False)
+    if preview:
+        return result
+    if (
+        len(rows) != len(selected)
+        or {int(r["site"], 0) for r in rows} != selected
+        or any("reason" in r for r in rows)
+    ):
+        return dict(result, reason="Missing, ambiguous or unsupported sites")
+    pending = [r for r in rows if not r["already_visible"]]
+    if not pending:
+        return dict(result, unchanged=True)
+
+    def install():
+        for r in pending:
+            x, y = int(r["site"], 0), int(r["anchor"], 0)
+            text = r["comment"]
+            old = ida_bytes.get_cmt(x, False) or ""
+            if not ida_bytes.set_cmt(x, text, False) or not api_modify._set_tree_comment(cf, y, x, old, text):
+                raise IDAError("Failed to place the store note")
+        fresh = str(_tree(ea))
+        for r in rows:
+            text = r["comment"]
+            if text != ida_bytes.get_cmt(int(r["site"], 0), False) or text not in fresh:
+                raise IDAError("Store note failed readback")
+
+    return _undoable(result, install)

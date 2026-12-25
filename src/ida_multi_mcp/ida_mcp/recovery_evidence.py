@@ -91,13 +91,15 @@ def located(typ):
     return details if typ.is_func() and typ.get_func_details(details) else None
 
 
-def machine(func, details=None):
+def machine(func, details=None, caller_limit=64):
     if ida_ida.inf_get_procname() != "metapc":
         raise IDAError("Machine register evidence requires x86 or x86-64")
     entry = func.start_ea
     size = 8 if ida_ida.inf_is_64bit() else 4
     base = ida_nalt.get_imagebase()
-    eax = ida_idp.str2reg("eax")
+    result_reg = (
+        details.retloc.reg1() if details is not None and details.retloc.is_reg1() else ida_idp.str2reg("eax")
+    )
     sp, bp = ida_idp.str2reg("esp"), ida_idp.str2reg("ebp")
     written, incomplete, calls = set(), [], []
     from .register_flow import RegisterFlow
@@ -144,7 +146,7 @@ def machine(func, details=None):
                         op.n == 0
                         and mnemonic.startswith("mov")
                         and ida_bytes.is_stkvar(flags, 0)
-                        and ida_ua.get_dtype_size(op.dtype) in (2, 4, 8, 16)
+                        and ida_ua.get_dtype_size(op.dtype) in (1, 2, 4, 8, 16)
                     ):
                         pos = ida_frame.calc_stkvar_struc_offset(func, ins, 0)
                         stores.append((ea, pos, ida_ua.get_dtype_size(op.dtype)))
@@ -162,7 +164,7 @@ def machine(func, details=None):
                 continue
             reads, writes = access
             written.update(writes)
-            if eax in writes:
+            if result_reg in writes:
                 defined = True
             flow.instruction(ins, reads, writes, _image_load(ins, base, size))
         path[block.id] = defined
@@ -182,7 +184,8 @@ def machine(func, details=None):
                 missing.append(hex(ea))
                 break
             work.extend(links[node])
-    observed = _consumers(entry, {eax}).get(eax) if missing else None
+    coverage = {}
+    observed = _consumers(entry, {result_reg}, caller_limit, coverage).get(result_reg) if missing else None
     consumer = dict(call=hex(observed[0]), read=hex(observed[1])) if observed else None
     gp = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"] if size == 8 else ["eax", "ecx", "edx"]
     offsets, unproven = flow.offsets()
@@ -200,6 +203,8 @@ def machine(func, details=None):
         overwritten=overwritten,
         unassigned_returns=missing,
         consumer=consumer,
+        return_register=ida_idp.get_reg_name(result_reg, size),
+        caller_search=coverage,
         calls=calls[:50],
         undecoded=incomplete[:50],
         written=[s for s in gp if ida_idp.str2reg(s) in written],
@@ -244,7 +249,6 @@ def inspect(scan, exprs):
         details is not None
         and (details.rettype.is_integral() or details.rettype.is_ptr())
         and details.retloc.is_reg1()
-        and details.retloc.reg1() == ida_idp.str2reg("eax")
     ):
         for ea in report["unassigned_returns"]:
             consumer = report["consumer"]
@@ -253,38 +257,159 @@ def inspect(scan, exprs):
                 if consumer
                 else "No read confirmed within 64 direct sites and 64 steps per caller"
             )
-            scan.add("unused_return", int(ea, 0), f"Path from entry without a result register write. {why}")
-    casts = defaultdict(dict)
-    for e in exprs:
-        if e.op == hx.cot_cast and e.type.is_ptr() and e.type.get_pointed_object().is_udt():
-            source = _bare(e.x)
-            if source.op == hx.cot_var and scan.locals[source.v.idx].is_reg_var():
-                casts[source.v.idx][str(e.type)] = scan.anchor(e)
-    for idx, types in casts.items():
-        var = scan.locals[idx]
-        if var.type().is_ptr() and var.type().get_pointed_object().is_udt():
-            types.setdefault(str(var.type()), var.defea)
-        if len(types) > 1:
             scan.add(
-                "local_lifetime_conflict",
-                min(types.values()),
-                "Register local has different record views: "
-                + ", ".join(f"{ty} at {ea:#x}" for ty, ea in types.items()),
-                subject=var.name or str(idx),
+                "unused_return",
+                int(ea, 0),
+                f"Path from entry without a result register write ({report['return_register']}). {why}",
             )
+
+    casts = defaultdict(dict)
+
+    def remember(var, ty, ea, scalar=False):
+        if var.op != hx.cot_var:
+            return
+        local = scan.locals[var.v.idx]
+        if not (local.is_reg_var() or local.is_stk_var()):
+            return
+        if ty.is_ptr():
+            pointee = ty.get_pointed_object()
+            if pointee.is_udt() or pointee.is_func():
+                casts[var.v.idx].setdefault(str(ty).replace("const ", "").replace("volatile ", ""), ea)
+        elif scalar and ty.is_integral():
+            casts[var.v.idx].setdefault("integer", ea)
+
+    if "local_lifetime_conflict" in scan.selected:
+        for e in exprs:
+            if e.op == hx.cot_cast:
+                remember(_bare(e.x), e.type, scan.anchor(e))
+            elif e.op == hx.cot_asg and e.x.op == hx.cot_var:
+                rhs = _bare(e.y)
+                remember(
+                    e.x,
+                    rhs.type,
+                    scan.anchor(e),
+                    rhs.op in (hx.cot_call, hx.cot_var) and not e.y.type.is_ptr(),
+                )
+            elif e.op == hx.cot_call:
+                details = located(e.a.functype)
+                if details:
+                    for arg, param in zip(e.a, details):
+                        remember(_bare(arg), param.type, scan.anchor(e))
+        for idx, types in casts.items():
+            var = scan.locals[idx]
+            if var.type().is_ptr() and var.type().get_pointed_object().is_udt():
+                types.setdefault(str(var.type()).replace("const ", "").replace("volatile ", ""), var.defea)
+            if len(types) > 1:
+                storage = "Register" if var.is_reg_var() else "Stack"
+                scan.add(
+                    "local_lifetime_conflict",
+                    min(types.values()),
+                    storage
+                    + " local has different record views: "
+                    + ", ".join(f"{ty} at {ea:#x}" for ty, ea in types.items()),
+                    subject=var.name or str(idx),
+                )
     if "stack_offset_conflict" in scan.selected:
         assignments = {scan.anchor(e) for e in exprs if hx.is_assignment(e.op)}
-        for ea, offset, width in report["stores"]:
-            if ea in assignments or offset % width == 0:
+        for ea, var, pos, width in missing_stores(scan.cf, report, assignments):
+            alignment = "Unaligned " if pos % width else ""
+            scan.add(
+                "stack_offset_conflict",
+                ea,
+                f"{alignment}{width}-byte store into {var.name}+{pos:#x} has no assignment at this ctree address. Check merged stores.",
+                subject=var.name,
+            )
+
+
+def missing_stores(cf, report, assignments):
+    for ea, offset, width in report["stores"]:
+        if ea in assignments:
+            continue
+        for var in cf.get_lvars():
+            if not var.is_stk_var() or not (var.type().is_udt() or var.type().is_array()):
                 continue
-            for var in scan.locals:
-                if not var.is_stk_var() or not var.type().is_udt():
-                    continue
-                start = var.get_stkoff() - scan.cf.get_stkoff_delta()
-                if start <= offset and offset + width <= start + var.width:
-                    scan.add(
-                        "stack_offset_conflict",
-                        ea,
-                        f"Unaligned {width}-byte store into {var.name}+{offset - start:#x} has no assignment at this ctree address. Check merged stores.",
-                        subject=var.name,
-                    )
+            start = var.get_stkoff() - cf.get_stkoff_delta()
+            if start <= offset and offset + width <= start + var.width:
+                yield ea, var, offset - start, width
+
+
+def _leaf(typ, name, pos):
+    for _ in range(16):
+        if typ.is_array():
+            typ = typ.get_array_element()
+            if not 0 < typ.get_size() <= 0x7FFFFFFF:
+                return
+            index, pos = divmod(pos, typ.get_size())
+            name += f"[{index}]"
+        elif typ.is_udt() and not typ.is_union():
+            _, field = typ.get_udm_by_offset(pos * 8)
+            if (
+                not field
+                or not field.name
+                or field.offset % 8
+                or field.offset > pos * 8
+                or field.size != 8 * field.type.get_size()
+            ):
+                return
+            name += "." + field.name
+            pos -= field.offset // 8
+            typ = field.type
+        elif pos == 0 and typ.is_integral() and 0 < typ.get_size() <= 8:
+            return name, typ.get_size()
+        else:
+            return
+
+
+def store_plan(cf, func, sites):
+    from .api_workflow import _parents, _anchor
+
+    parents = _parents(cf)
+    assigned = {
+        int(x, 0)
+        for i in cf.treeitems
+        if i.is_expr() and hx.is_assignment(i.op) and (x := _anchor(i.cexpr, parents))
+    }
+    rows = []
+    blocks = [(b.start_ea, b.end_ea) for b in ida_gdl.FlowChart(func)]
+    for ea, var, pos, width in missing_stores(cf, machine(func), assigned):
+        if sites is not None and ea not in sites:
+            continue
+        row = dict(site=hex(ea), local=var.name, offset=pos, width=width, instruction=_line(ea))
+        rows.append(row)
+        ins = ida_ua.insn_t()
+        if (
+            not ida_ua.decode_insn(ins, ea)
+            or ins.get_canon_mnem() != "mov"
+            or ins.ops[1].type != ida_ua.o_imm
+            or width > 8
+            or not var.name
+        ):
+            row["reason"] = "Expected a named aggregate and an immediate MOV"
+            continue
+        value = ins.ops[1].value & ((1 << (8 * width)) - 1)
+        fields = []
+        n = 0
+        while n < width:
+            leaf = _leaf(var.type(), var.name, pos + n)
+            if not leaf or n + leaf[1] > width:
+                break
+            key, size = leaf
+            fields.append(f"{key} = {(value >> (8 * n)) & ((1 << (8 * size)) - 1):#x};")
+            n += size
+        end = next((end for start, end in blocks if start <= ea < end), ea)
+        anchor = min((x for x in assigned if ea < x < end), default=None)
+        if n != width or len(fields) > 8 or not anchor:
+            row["reason"] = "Need exact integer fields and a following assignment in this basic block"
+            continue
+        text = f"Machine store +{ea - func.start_ea:#x}: " + " ".join(fields)
+        existing = ida_bytes.get_cmt(ea, False) or ""
+        if existing and text != existing:
+            row["reason"] = "Existing instruction comment"
+            continue
+        row.update(
+            anchor=hex(anchor),
+            comment=text,
+            assignments=fields,
+            already_visible=bool(existing) and text in str(cf),
+        )
+    return rows

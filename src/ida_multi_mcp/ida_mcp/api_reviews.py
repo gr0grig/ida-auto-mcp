@@ -58,7 +58,10 @@ def _entity(ea, detailed, cache, legacy=False):
         return cache[key]
     name = ida_name.get_ea_name(start)
     ranges = idautils.Chunks(start) if func else [(start, start + ida_bytes.get_item_size(start))]
-    state = [name, idc.get_type(start), [_range_digest(a, b) for a, b in ranges]]
+    # First decompilation may populate a previously absent guessed prototype.
+    # The detailed snapshot already covers the effective ctree type.
+    guessed = func and not legacy and ida_nalt.is_type_guessed_by_hexrays(start)
+    state = [name, None if guessed else idc.get_type(start), [_range_digest(a, b) for a, b in ranges]]
     if detailed and not func:
         from .api_analysis import _referenced_layout
 
@@ -74,7 +77,7 @@ def _entity(ea, detailed, cache, legacy=False):
             cf = None
         if cf:
             cf.get_pseudocode()
-            state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}).items()
+            state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}, explicit_callees=not legacy).items()
                           if legacy or k != "pseudocode"})
         else:
             state.append("decompilation unavailable")
@@ -200,6 +203,16 @@ def _record_many(items, records, *, persist=True):
         scanned[entry] = scan.rows.values()
         if getattr(scan, "cf", None):
             cache[("cf", entry)] = scan.cf
+
+    # A name-only inspection need not decompile. Stabilize auto prototypes
+    # before capturing any callers of other functions in this batch.
+    if persist and len(grouped)>1:
+        for entry in grouped:
+            if ("cf",entry) not in cache and not idc.get_type(entry):
+                try:
+                    hx.decompile(entry)
+                except hx.DecompilationFailure:
+                    pass
 
     result, seen = [], set()
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):

@@ -81,7 +81,7 @@ def test_bulk_reviews_and_literals(build, tmp_path):
         assert c.call("review_finding", action="list", count=1)["total"] == 4000
 
 
-@pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires an idalib source and GUI target")
+@pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires two idalib workers")
 def test_bulk_local_transfer(build, tmp_path):
     import shutil
     from test_decomp_scan_gui import live_session
@@ -185,7 +185,7 @@ def test_repeated_reopen(build):
 
 
 @pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires idalib")
-def test_fresh_gui_snapshots(build, tmp_path):
+def test_fresh_idalib_snapshots(build, tmp_path):
     """Route three independent scans immediately after reopening each new snapshot."""
     with database(build("decomp_callsite"), create=True) as (c, db):
         call = c.server.server.registry.methods["tools/call"]

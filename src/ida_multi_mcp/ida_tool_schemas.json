@@ -623,6 +623,10 @@
         "repair_stack": {
           "type": "boolean",
           "description": "Use verified Win64 local types to correct wide reads of narrow integer stack arguments"
+        },
+        "replace_override": {
+          "type": "boolean",
+          "description": "Allow replacing existing call operand types only at explicitly selected sites"
         }
       },
       "required": [
@@ -4670,6 +4674,40 @@
     }
   },
   {
+    "name": "reconstruct_stack_store",
+    "description": "Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Does not change code, insert ctree statements, suppress findings or overwrite existing notes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "sites": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "recovery_stats",
     "description": "Summarize recovery coverage. Default is one page. whole=true reports per-scope totals, examples and a continuation when incomplete. Do not count reviewed findings as open defects.",
     "inputSchema": {
@@ -4802,6 +4840,10 @@
             }
           ],
           "description": "Required exact instruction addresses for offset edits"
+        },
+        "caller_limit": {
+          "type": "integer",
+          "description": "Direct sites to inspect for missing register results, 1..512"
         }
       },
       "required": [

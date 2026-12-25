@@ -26,9 +26,17 @@ def _access(ins, reg):
     return read, write, full
 
 
-def _consumers(entry, registers):
+def _consumers(entry, registers, limit=64, stats=None):
     seen = {}
-    for site in islice(idautils.CodeRefsTo(entry, False), 64):
+    if stats is not None:
+        stats.update(sites=0, site_limit=limit, step_limit=64, truncated=False)
+    for index, site in enumerate(islice(idautils.CodeRefsTo(entry, False), limit+1)):
+        if index == limit:
+            if stats is not None:
+                stats["truncated"] = True
+            break
+        if stats is not None:
+            stats["sites"] += 1
         ins = ida_ua.insn_t()
         if not ida_ua.decode_insn(ins, site) or not ida_idp.is_call_insn(ins):
             continue
@@ -64,6 +72,8 @@ def _consumers(entry, registers):
                     pending.remove(reg)
             if not ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP):
                 work.append((ea + ins.size, pending))
+        if work and stats is not None:
+            stats["truncated"] = True
         if len(seen) == len(registers):
             break
     return seen
