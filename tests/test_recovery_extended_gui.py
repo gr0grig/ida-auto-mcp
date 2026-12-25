@@ -365,3 +365,61 @@ def test_repeat_annotations_preserve_reviews(build):
         repeat = c.call("apply_annotations", **kw)
         assert repeat["ok"] and all(not row["changes"] for row in repeat["results"]), repeat
         assert not c.scan(addrs=addrs, kinds="placeholder_name")["findings"]
+
+
+def test_management_headless(build, tmp_path, monkeypatch):
+    import shutil
+    import pytest
+    from test_decomp_scan_gui import HEADLESS
+
+    if not HEADLESS:
+        pytest.skip("IDL and non-interactive process checks")
+    from ida_multi_mcp.tools import database as db
+
+    first = build("decomp_extended")
+    second = tmp_path / "other.dll"
+    shutil.copyfile(first, second)
+    with database(first, create=True) as (c, path), database(second, create=True) as (d, other):
+        call = c.server.server.registry.methods["tools/call"]
+
+        def run(name, **args):
+            r = call(name, args)
+            assert not r["isError"], r
+            return r["structuredContent"]
+
+        assert run("refresh_tools")["refreshed"]
+        assert run("get_instructions")["text"]
+        assert "entries" in run("list_cached_outputs")
+        assert call("get_cached_output", dict(cache_id="absent"))["isError"]
+        assert run("list_instances")["count"] >= 2
+        assert run("compare_binaries", instance_id_a=c.instance, instance_id_b=d.instance)["entrypoints"][
+            "common"
+        ]
+        assert run("index_functions", instance_id=c.instance, background=False)["function_count"]
+        assert run("index_status", instance_id=c.instance)["indexed"]
+        addr = exports(c)["bump"]
+        assert run("similar_functions", instance_id=c.instance, func=addr)["gallery_size"]
+        score = run(
+            "compare_functions",
+            a=dict(instance_id=c.instance, func=addr),
+            b=dict(instance_id=d.instance, func=addr),
+        )
+        assert score["score"] > 0.95
+        assert call("instance_register", {})["isError"]
+        assert call("ida_close", dict(instance_id=c.instance, expected_path=str(path)))["isError"]
+        monkeypatch.setattr(db, "_open", lambda *a: pytest.fail("Unexpected attempt to open a GUI"))
+        assert call("gui_open", dict(path="invalid"))["isError"]
+        snapshot = tmp_path / "проверка.i64"
+        assert c.call("idb_save", path=str(snapshot))["ok"]
+        version = c.call("server_health")["ida_version"]
+        assert db._executable(version, False).stem == "idat"
+        report = c.call("idb_verify", path=str(snapshot), version=version)
+        assert (
+            report["compared"] and report["ok"] and report["functions"] > 0 and report["version"] == version
+        ), report
+        iid = run("idalib_open", input_path=str(snapshot))["instance_id"]
+        try:
+            assert run("idalib_list")["count"] >= 1
+            assert iid in str(run("idalib_status", instance_id=iid))
+        finally:
+            assert run("idalib_close", instance_id=iid)["ok"]

@@ -16,7 +16,7 @@ Last updated: 2026-12-25
 - Keep roadmap and PRD synchronized with repository reality.
 
 ## 4) Test databases
-- Use headless IDA Library workers only for tests, including synthetic IDBs and schema generation. Set `IDA_HEADLESS=1` and select the installation with `IDADIR`. Use a private registry per run. Do not start a GUI for tests. Report GUI-only coverage separately.
+- Use headless IDA Library workers for tests, including synthetic IDBs and schema generation. The idb_verify tool uses the headless idat CLI for its disposable verification copy. Set `IDA_HEADLESS=1` and select the installation with `IDADIR`. Use a private registry per run. Do not start a GUI for tests. Report GUI-only coverage separately.
 
 ## 5) Project Profile
 - CLI-centric project
