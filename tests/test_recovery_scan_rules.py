@@ -89,7 +89,7 @@ def test_opt_in_lifetimes_and_signature_evidence(scanner):
     rules = {"stack_offset_conflict", "local_lifetime_conflict", "unused_argument",
              "unused_return", "image_base_offset", "prototype_mismatch"}
     scan = scanner["Inspection"](Obj(start_ea=0x1000), rules, set())
-    scanner.update(hx=Obj(cot_var=1, cot_num=2, cot_call=3, cot_obj=4, cot_add=5, cot_idx=6, cit_expr=7),
+    scanner.update(hx=Obj(cot_var=1, cot_num=2, cot_call=3, cot_obj=4, cot_add=5, cot_idx=6, cit_expr=7, cot_ref=8),
                    _declared_type=lambda ea: Obj(is_func=lambda: True, equals_to=lambda other: False),
                    _bare=lambda e: e, _text=lambda e, cf: "sample()", _number=lambda e: 0x4321,
                    ida_nalt=Obj(get_imagebase=lambda: 0x400000),
@@ -99,13 +99,13 @@ def test_opt_in_lifetimes_and_signature_evidence(scanner):
     scan.locals = [Obj(is_arg_var=True, name="unused"),
                    Obj(is_arg_var=False, name="first", width=4, is_stk_var=lambda: True, get_stkoff=lambda: 8),
                    Obj(is_arg_var=False, name="second", width=4, is_stk_var=lambda: True, get_stkoff=lambda: 10)]
-    scan.parents = {1: Obj(op=5)}
+    scan.parents = {1: Obj(op=5,x=Obj(op=4,obj_ea=0x400000))}
     exprs = [Obj(ea=ea, op=1, v=Obj(idx=idx)) for ea, idx in [(10, 1), (12, 2), (14, 1)]]
     exprs.append(Obj(op=2, ea=0x1001, index=1))
     scan.audit(exprs)
     assert {r["rule"] for r in scan.rows.values()} == rules
     scan.rows.clear()
-    scan.parents.clear()
+    scan.parents[1].x.obj_ea = 0x401000  # mapped displacement alone is insufficient
     exprs[1].ea = 20
     scan.audit(exprs)
     assert {r["rule"] for r in scan.rows.values()} == rules - {"image_base_offset", "local_lifetime_conflict"}

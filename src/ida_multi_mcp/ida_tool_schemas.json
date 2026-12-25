@@ -4515,6 +4515,51 @@
     }
   },
   {
+    "name": "register_evidence",
+    "description": "Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack offset conflicts and image-base loads. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "offsets": {
+          "type": "string"
+        },
+        "sites": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required exact instruction addresses for offset edits"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "rename",
     "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local.",
     "inputSchema": {

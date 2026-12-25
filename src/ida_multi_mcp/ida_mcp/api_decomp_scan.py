@@ -1216,7 +1216,14 @@ class Inspection:
                         continue
             else:
                 rule = "warning"
-            row = self.add(rule, w.ea, w.text or f"Hex-Rays warning {w.id}")
+            evidence = w.text or f"Hex-Rays warning {w.id}"
+            if ("optimized away" in evidence.lower() and rule in self.selected and w.ea != BAD
+                    and ida_ida.inf_get_procname()=="metapc"):
+                from .recovery_evidence import context
+                previous = context(w.ea)
+                if previous:
+                    evidence += ". Earlier comparisons and writes (linear window): " + " / ".join(previous)
+            row = self.add(rule, w.ea, evidence)
             if row and rule == "uninitialized_local" and w.ea != BAD:
                 self.undefined_warnings[w.ea, w.text] = row
         if self.selected & {
@@ -1285,6 +1292,10 @@ class Inspection:
                     )
         if self.selected.intersection(GROUPS["audit"]):
             self.audit(exprs)
+            if self.selected.intersection({"image_base_offset","unused_return","unused_argument",
+                                           "local_lifetime_conflict","stack_offset_conflict"}):
+                from .recovery_evidence import inspect as inspect_machine
+                inspect_machine(self,exprs)
         if "missing_nan_call" in self.selected and ida_ida.inf_get_procname() == "metapc":
             self.check_nan_calls(exprs)
         if ("missing_x87_env_store" in self.selected and ida_ida.inf_is_32bit_exactly()
@@ -1298,12 +1309,38 @@ class Inspection:
             self.check_x87_rounding_casts(exprs)
         if "callback_prototype" in self.selected:
             self.local_occurrences = Counter(e.v.idx for e in exprs if e.op == hx.cot_var)
+            sources = defaultdict(list)
+            for e in exprs:
+                if e.op == hx.cot_asg and e.x.op == hx.cot_var:
+                    sources[e.x.v.idx].append(_bare(e.y))
+                elif e.op == hx.cot_ref and e.x.op == hx.cot_var:
+                    sources[e.x.v.idx].append(None)
+            self.field_callbacks = {}
+            for idx, values in sources.items():
+                var = self.locals[idx]
+                if (var.is_arg_var or var.has_user_type or not var.type().is_funcptr()
+                        or any(v is None or v.op not in (hx.cot_memptr,hx.cot_memref) for v in values)):
+                    continue
+                types = [self.callback_storage(v)[1] for v in values]
+                if all(t is not None and t.is_funcptr() and t.equals_to(var.type()) for t in types):
+                    self.field_callbacks[idx] = types[0]
         for e in exprs:
             self.expression(e)
         if self.conditions:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    @staticmethod
+    def image_root(expr, base):
+        for _ in range(8):
+            expr = _bare(expr)
+            if expr.op == hx.cot_obj:
+                return expr.obj_ea == base
+            if expr.op not in (hx.cot_add, hx.cot_idx, hx.cot_ref):
+                return False
+            expr = expr.x
+        return False
 
     def audit(self, exprs):
         declared = _declared_type(self.ea)
@@ -1319,7 +1356,7 @@ class Inspection:
                 parent = self.parents.get(e.index)
                 if (value is not None and 0x1000 <= value < BAD - base and not ida_bytes.is_mapped(value)
                         and parent is not None and parent.op in (hx.cot_add, hx.cot_idx)
-                        and ida_bytes.is_mapped(base + value)):
+                        and ida_bytes.is_mapped(base + value) and self.image_root(parent,base)):
                     self.add("image_base_offset", self.anchor(e), f"Possible RVA {hex(value)} points to {hex(base + value)}")
             elif e.op == hx.cot_call and e.x.op == hx.cot_obj:
                 typ = _declared_type(e.x.obj_ea)
@@ -2160,6 +2197,8 @@ class Inspection:
             idx = source.v.idx
             var = self.locals[idx]
             declared = var.type() if var.has_user_type else self.argument_types.get(idx)
+            if declared is None:
+                declared = self.field_callbacks.get(idx)
             subject = f"{'argument' if var.is_arg_var else 'local'} {var.name or idx}"
         elif source.op == hx.cot_obj:
             func = ida_funcs.get_func(source.obj_ea)
@@ -2345,10 +2384,17 @@ class Inspection:
         details = ida_typeinf.func_type_data_t()
         if tif.is_func() and tif.get_func_details(details):
             if not tif.is_vararg_cc() and len(details) != len(e.a):
+                hidden = [i for i,a in enumerate(details) if a.flags & ida_typeinf.FAI_HIDDEN]
+                visible = [a.type for i,a in enumerate(details) if i not in hidden]
+                if (hidden and len(visible)==len(e.a) and
+                        all(a.equals_to(b.type) for a,b in zip(visible,e.a))):
+                    return
+                actual = ", ".join(str(a.type) for a in e.a)
                 self.add(
                     "call_signature",
                     self.anchor(e),
-                    f"Declared {len(details)} arguments, ctree passes {len(e.a)}",
+                    f"Declared {len(details)} arguments, ctree passes {len(e.a)}. Target {tif}. "
+                    f"Effective arguments ({actual}), hidden indices {hidden}. Call: {_text(e,self.cf)}",
                 )
         elif target.op != hx.cot_obj:
             self.add(

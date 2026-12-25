@@ -309,3 +309,25 @@ def test_parser_tables_and_embedded_image(build):
         assert result["rows"][0]["addr"] == hex(addr+192) and result["rows"][0]["symbol"] == "_run"
         assert not result["rows"][0]["eligible"]
         assert not c.call("embedded_images",start=hex(addr),end=hex(addr+160))["images"]
+
+
+def test_machine_evidence(build):
+    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.types(no_result="int __cdecl no_result(void)")
+        names = ["via_base","via_field","no_result","reader"]
+        addrs = [s[n] for n in names]
+        rows = c.call("register_evidence",addrs=addrs)["rows"]
+        by_addr = {int(r["addr"],0):r for r in rows}
+        base, field, missing, reader = [by_addr[int(addr,0)] for addr in addrs]
+        assert base["image_offsets"] and not field["image_offsets"], str(rows)[:900]
+        assert missing["unassigned_returns"] and missing["consumer"], missing
+        assert reader["calls"] and not reader["leaf_complete"]
+        result = c.scan(addrs=addrs,kinds="audit")
+        rvas = [r for r in result["findings"] if r["rule"]=="image_base_offset"]
+        assert {int(r["function"],0) for r in rvas} == {int(s["via_base"],0)}, rvas
+        assert any(r["rule"]=="unused_return" and "Direct caller" in r["evidence"] for r in result["findings"])
+        item = base["image_offsets"][0]
+        if not item["formatted"]:
+            row = c.call("register_evidence",addrs=s["via_base"],sites=[item["addr"]],offsets="preview")["rows"][0]
+            assert "result" in row["image_offsets"][0], row

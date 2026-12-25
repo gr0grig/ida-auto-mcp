@@ -1135,3 +1135,41 @@ def apply_constants(addrs: list[str] | str, enum_name: str, members: list[str] |
             row.update(ok=False, reason=str(exc))
     return dict(preview=preview, results=rows, total=len(sites),
                 next_offset=offset+count if offset+count < len(sites) else None)
+
+
+@tool
+@idasync
+def register_evidence(addrs: list[str] | str, offsets: str = "inspect",
+                      sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None) -> dict:
+    """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack offset conflicts and image-base loads. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
+    from .recovery_evidence import machine, located
+    from .api_operand_offset import operand_offset
+    entries, more = _entries(addrs,0,100)
+    if more or offsets not in ("inspect","preview","apply") or (offsets!="inspect" and not sites):
+        raise IDAError("Select 1..100 functions. Provide exact sites before preview or apply.")
+    rows, changes = [], []
+    selected = {parse_address(s) for s in sites or []}
+    for ea in entries:
+        operation_progress(ea)
+        f = ida_funcs.get_func(ea)
+        if not f or f.start_ea != ea:
+            raise IDAError(f"Expected a function at {ea:#x}")
+        typ = ti.tinfo_t()
+        row = machine(f,located(typ) if ida_nalt.get_tinfo(typ,ea) and typ.is_func() else None)
+        row["stores"] = [dict(addr=hex(a),offset=p,width=w) for a,p,w in row["stores"]]
+        rows.append(row)
+        for item in row["image_offsets"]:
+            if not item["formatted"] and int(item["addr"],0) in selected:
+                changes.append(item)
+    if offsets!="inspect":
+        if len(changes)!=len(selected) or {int(x["addr"],0) for x in changes}!=selected:
+            raise IDAError("Missing or ambiguous address proof. Inspect the sites again.")
+        for item in changes:
+            try:
+                item["result"] = operand_offset.__wrapped__(item["addr"],item["operand"],action=offsets,
+                                                           target=item["target"],base=item["base"])
+            except (CancelledError,IDASyncError):
+                raise
+            except Exception as exc:
+                item["reason"] = str(exc)
+    return dict(rows=rows, offsets=offsets)

@@ -27,3 +27,29 @@ API int dispatch_id(int k, int v) {
 
 
 __declspec(dllexport) unsigned char fixture_data[1024] = {1};
+
+
+#if defined(_M_IX86)
+__declspec(dllexport) __declspec(naked) int __cdecl via_base(int key) {
+    __asm {
+        mov eax, 10000000h
+        mov edx, [esp+4]
+        mov eax, [eax+edx*4+1000h]
+        ret
+    }
+}
+__declspec(dllexport) __declspec(naked) int __cdecl via_field(int *record) {
+    __asm {
+        mov eax, [esp+4]
+        mov eax, [eax+1000h]
+        ret
+    }
+}
+__declspec(dllexport) __declspec(naked) int __cdecl no_result(void) {
+    __asm {
+        mov ecx, 20
+        ret
+    }
+}
+API int result_user(void) { return no_result() + 2; }
+#endif
