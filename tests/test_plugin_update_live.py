@@ -12,15 +12,33 @@ from test_decomp_scan_gui import build as build, live_session, HEADLESS, pytestm
 
 
 @pytest.fixture
-def isolated_package(tmp_path, monkeypatch):
+def package_path(tmp_path, monkeypatch):
     folder = tmp_path / "package"
     root = folder / "ida_auto_mcp"
+    folder.mkdir()
+    return configure_imports(folder, root, monkeypatch)
+
+
+@pytest.fixture
+def isolated_package(package_path):
+    root = package_path
     src = Path(__file__).resolve().parents[1] / "src" / "ida_auto_mcp"
     shutil.copytree(src, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    # Installation discovery in the child must never select the user's real update directory.
+    return isolate_update_state(root)
+
+
+def isolate_update_state(root):
+    # IDA itself needs the original Windows profile. Redirect only the plugin's
+    # state location in the disposable base installation.
     bootstrap = root / "_release.py"
-    bootstrap.write_text(bootstrap.read_text("utf-8").replace(
-        'Path.home() / ".ida-mcp"', 'Path(__file__).parent.parent / "test-state"'), encoding="utf-8")
+    source = bootstrap.read_text("utf-8")
+    assert 'Path.home() / ".ida-mcp"' in source
+    bootstrap.write_text(source.replace('Path.home() / ".ida-mcp"',
+                                        'Path(__file__).parent.parent / "test-state"'), encoding="utf-8")
+    return root
+
+
+def configure_imports(folder, root, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(folder), prepend=os.pathsep)
     # An editable .pth file may put the developer checkout ahead of PYTHONPATH.
     if HEADLESS:
@@ -62,47 +80,72 @@ def test_swap_worker_without_closing_database(build, isolated_package):
         assert c.call("idb_save")["ok"]
 
 
-def emulate_older_install(root):
-    init = root / "__init__.py"
-    init.write_text(init.read_text("utf-8").replace(f'__version__ = "{__version__}"',
-                                                   '__version__ = "0.98"'), encoding="utf-8")
+@pytest.fixture
+def previous_release(package_path):
+    """Run the actual 0.99 GitHub payload with a disposable per-user update store."""
+    import hashlib
+    from urllib.request import urlopen
+    from ida_auto_mcp import updater
+
+    with urlopen(f"{updater.RELEASES}/download/v0.99/{updater.ASSET}", timeout=40) as response:
+        payload = response.read(updater.MAX_ARCHIVE + 1)
+    assert hashlib.sha256(payload).hexdigest() == "21909fddd995926cca38a990a64db4cb4dabfb304c5f75cea8435a59a4966f81"
+    info, files = updater._read_release(payload, "0.0", True)
+    assert info["version"] == "0.99"
+    root = package_path
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return isolate_update_state(root)
+
+
+def assert_worker_version(c, expected):
+    from scripts.dump_tool_schemas import fetch_schemas
+    health = c.call("server_health")
+    assert health["plugin_version"] == expected
+    tools = {t["name"] for t in fetch_schemas(c.instance)}
+    assert ("saved_local_names" in tools) == (expected != "0.99")
+    if expected != "0.99":
+        addr = c.python("print(hex(ida_funcs.getn_func(0).start_ea))")
+        assert "names" in c.call("saved_local_names", addr=addr)
+    return health
 
 
 @pytest.mark.skipif(not os.getenv("IDA_UPDATE_NETWORK"), reason="explicit GitHub publication test")
-def test_github_install_and_reopen(build, isolated_package):
-    root = isolated_package
-    emulate_older_install(root)
+def test_github_install_and_reopen(build, previous_release):
+    root = previous_release
     target = build("decomp_callsite")
     with live_session(target, load_exports=False) as c:
-        before = c.call("server_health")
-        assert before["plugin_version"] == "0.98"
+        before = assert_worker_version(c, "0.99")
+        pid = c.server.registry.get_instance(c.instance)["pid"]
         assert c.call("plugin_update")["status"] == "available"
         assert not list(root.parent.rglob("current.json"))
         result = c.call("plugin_update", action="install")
         assert result["status"] == "updated" and result["running_version"] == __version__, result
         assert result["restart_server"] is True
-        assert c.call("server_health")["idb_path"] == before["idb_path"]
+        assert assert_worker_version(c, __version__)["idb_path"] == before["idb_path"]
+        assert c.server.registry.get_instance(c.instance)["pid"] == pid
         assert c.call("plugin_update", action="install")["status"] == "current"
         assert c.call("idb_save")["ok"]
     assert len(list(root.parent.rglob("current.json"))) == 1
     with live_session(Path(before["idb_path"]), load_exports=False) as c:
-        assert c.call("server_health")["plugin_version"] == __version__
+        assert_worker_version(c, __version__)
         assert c.call("plugin_update", action="reload")["running_version"] == __version__
 
 
 @pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_NETWORK"), reason="interactive GitHub update")
-def test_menu_update_messages(request, build, isolated_package):
+def test_menu_update_messages(request, build, previous_release):
     from ida_auto_mcp.plugin.update_menu import ACTION
     from test_gui_exit import database
 
-    emulate_older_install(isolated_package)
     request.node.expected_update_messages = [
         f"ida-auto-mcp updated to {__version__}. The tools in this IDA session are ready."
         "\nRestart the central MCP server to load its new code.",
         f"ida-auto-mcp {__version__} is already up to date.",
     ]
     with database(build("decomp_callsite"), create=True) as (c, path):
-        assert c.call("server_health")["plugin_version"] == "0.98"
+        assert_worker_version(c, "0.99")
         pid = c.server.registry.get_instance(c.instance)["pid"]
         log = Path(os.environ["MCP_TEST_DIALOG_DIR"]) / f"{pid}.jsonl"
         for index, expected in enumerate(request.node.expected_update_messages):
@@ -121,7 +164,8 @@ def test_menu_update_messages(request, build, isolated_package):
                 time.sleep(.15)
             else:
                 pytest.fail(f"No update dialog. Observed {rows}")
-            assert c.call("server_health")["plugin_version"] == __version__
+            assert_worker_version(c, __version__)
+            assert c.server.registry.get_instance(c.instance)["pid"] == pid
         assert c.call("server_health")["idb_path"] == str(path)
 
 
@@ -133,6 +177,7 @@ def test_reload_keeps_unsafe_tools_disabled(build, isolated_package):
 
     manager = IdalibManager(InstanceRegistry())
     session = manager.spawn_session(str(build("decomp_callsite")), unsafe=False)
+    assert "instance_id" in session, session
     instance = session["instance_id"]
     try:
         c = Client(instance)

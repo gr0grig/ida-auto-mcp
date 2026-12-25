@@ -40,7 +40,7 @@ The [bootstrap](../src/ida_auto_mcp/_release.py) selects a newer per-user runtim
 
 ## Maintainers
 
-The first test release is `0.99`. Use `1.0` for the first accepted build, then increment the minor integer under the [project rules](../AGENTS.md). Use a new version for each new release. Pushing commits to `main` alone does not publish an update.
+The updater test release was `0.99`. The first stable release is `1.0`. For subsequent changes increment the minor integer under the [project rules](../AGENTS.md). Use a new version for each new release. Pushing commits to `main` alone does not publish an update.
 
 1. Set the version in `pyproject.toml` and `src/ida_auto_mcp/__init__.py`. Stage new and removed runtime paths, then run [`python scripts/prepare_update.py`](../scripts/prepare_update.py). Commit the checksums in `pyproject.toml` with the source.
 2. Run `python scripts/prepare_update.py --check` and [offline checks](../tests/test_plugin_update.py). Build from a clean checkout of the tested commit with `python scripts/prepare_update.py --archive dist`. Verify that pip can install `dist/ida-auto-mcp.zip` in a clean environment.

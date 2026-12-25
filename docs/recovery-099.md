@@ -4,7 +4,7 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [Tool Federation v1.6](.ssot/contracts/tool_contract.md) · [Routing v2.3](.ssot/contracts/routing_contract.md)
 
-These notes describe the working tree after the first 0.99 test release. The published test ZIP predates these fixes. Restart the central MCP server and reload or reopen the selected worker when testing a local checkout. Existing running processes retain their loaded code.
+These fixes ship in [1.0](https://github.com/gr0grig/ida-auto-mcp/releases/tag/v1.0). The original 0.99 test ZIP predates them. Restart the central MCP server and reload or reopen the selected worker when testing a local checkout. Existing running processes retain their loaded code.
 
 ## Scanner rule changes
 
