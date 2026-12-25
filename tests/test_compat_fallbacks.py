@@ -288,6 +288,9 @@ def test_adapters_keep_worker_dependencies_separate(load):
     right = load(kernel_version="9.5")
     assert left.SDK.types is not right.SDK.types
     assert left.SDK.name == "ida-9.2" and right.SDK.name == "ida-9.5"
+    old, new = "_task_Z_coro_frame_ty", "?task@Z.coro_frame_ty"
+    assert left.SDK.coroutine_frame_names("?task@Z") == (old, new)
+    assert right.SDK.coroutine_frame_names("?task@Z") == (new, old)
     assert left.function_signature.__self__ is left.SDK
     assert right.function_signature.__self__ is right.SDK
 

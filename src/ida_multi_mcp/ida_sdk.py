@@ -21,6 +21,10 @@ class SdkAdapter:
         self.version = parse_kernel_version(kernel)
         self.types = types
 
+    def coroutine_frame_names(self, raw):
+        """Prefer the legacy spelling, including for previously saved IDBs."""
+        return (re.sub(r"[^\w]", "_", raw) + "_coro_frame_ty", raw + ".coro_frame_ty")
+
     def declare_segmented_callback(self, declaration):
         """Return None to let the regular declaration parser handle this block."""
         return None
@@ -133,6 +137,10 @@ class Ida92(SdkAdapter):
 
 class Ida95(SdkAdapter):
     name = "ida-9.5"
+
+    def coroutine_frame_names(self, raw):
+        # The 9.5 PDB loader keeps the decorated symbol and suffix separator.
+        return super().coroutine_frame_names(raw)[::-1]
 
     def declare_segmented_callback(self, declaration):
         # 9.5 can report a parser error but still install a default-width

@@ -11,6 +11,7 @@ import ida_typeinf
 import ida_ua as ua
 import idautils
 
+from . import compat
 from .cpp_rtti import read_pointer
 
 
@@ -32,7 +33,7 @@ def _frame_type(raw, owner, size):
     # DIA can merge overlapping MSVC fields into a short byte array. MSVC's
     # explicit helper symbols and the native stores establish the two slots.
     names = [
-        (re.sub(r"[^\w]", "_", raw) + "_coro_frame_ty", "__resume_fn"),
+        *((name, "__resume_fn") for name in compat.SDK.coroutine_frame_names(raw)),
         (owner + "::__l3::__coro_frame_type", "__resume_address"),
     ]
     for name, field in names:
