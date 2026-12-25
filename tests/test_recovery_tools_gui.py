@@ -1,4 +1,5 @@
 """Live GUI regressions restricted to fresh synthetic fixtures and a private registry."""
+import ast
 import concurrent.futures
 from pathlib import Path
 import time
@@ -102,3 +103,62 @@ def test_batch_review(build):
         assert c.scan(addrs=addr, kinds=kinds)["reviewed_omitted"] == 2
         assert c.python(f"print(ida_name.set_name({addr}, 'unknown_libname_998'))") == "True"
         assert c.scan(addrs=addr, kinds=kinds)["findings_total"] == 2
+
+
+def exports(c):
+    return {name.lstrip("_").split("@")[0]: hex(ea)
+            for _, _, ea, name in ast.literal_eval(c.python("import idautils\nprint(list(idautils.Entries()))"))}
+
+
+def test_annotations_and_flags(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        symbols = exports(c)
+        addr = symbols["one_value"]
+        items = [dict(addr=addr, name="fixture_value", library=True, comment="проверка",
+                      signature="int __cdecl fixture_value(int value);"),
+                 dict(addr=symbols["active_kernel"], name="fixture_global", ty="unsigned int")]
+        assert c.call("apply_annotations", items=items, on_conflict="overwrite")["ok"]
+        assert c.python(f"print(ida_name.get_ea_name({addr}))") != "fixture_value"
+        result = c.call("apply_annotations", items=items, dry_run=False, on_conflict="overwrite")
+        assert result["ok"], result
+        skipped = c.call("apply_annotations", items=[dict(addr=addr, name="other")], dry_run=False)
+        assert skipped["results"][0]["skipped"]
+        assert c.call("func_query", queries={"library": True, "filter": "fixture_value"})[0]["data"]
+        c.edit("set_func_flags", addrs=addr, library=False, preview=False)
+        assert not c.call("func_query", queries={"library": True, "filter": "fixture_value"})[0]["data"]
+
+
+def test_layout_tools(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        addr = exports(c)["one_value"]
+        seg = dict(start="0x50000000", end="0x50001000", name="fixture_data")
+        assert not c.call("segments", action="create", **seg)["applied"]
+        assert c.call("segments", action="create", preview=False, **seg)["ok"]
+        assert c.call("segments", action="edit", start=seg["start"], name="fixture2",
+                      permissions="r", preview=False)["ok"]
+        assert c.call("segments")["segments"][-1]["name"] == "fixture2"
+        c.declare("struct EntryRecord { int x; void *dest; };")
+        assert c.call("rename_field", struct="EntryRecord", field="x", name="counter", preview=False)["ok"]
+        c.python(f"ida_bytes.patch_dword(0x50000004, {addr})")
+        rows = c.call("read_table", addr=seg["start"], struct="EntryRecord", count=2)["records"]
+        assert rows[0]["members"][0]["name"] == "counter"
+        ptr = rows[0]["members"][1]
+        assert ptr["target"] == addr and "one_value" in ptr["target_name"]
+        info = c.call("edit_func", addr=addr, action="delete")
+        assert not info["applied"] and info["before"] == info["current"]
+        assert c.call("edit_func", addr=addr, action="delete", preview=False)["ok"]
+
+
+def test_ctree_usage(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        symbols = exports(c)
+        caller = symbols["separate_caller"]
+        local = c.call("list_locals", addr=caller)["locals"][0]["local_id"]
+        uses = c.call("local_usage", addr=caller, local=local)
+        assert uses["total"] and uses["lifetimes"][local]["counts"] and uses["uses"]
+        outgoing = c.call("call_arguments", addr=caller, mode="outgoing")["calls"]
+        assert outgoing and outgoing[0]["arguments"]
+        incoming = c.call("call_arguments", addr=outgoing[0]["target"])
+        assert outgoing[0] in incoming["calls"] and len(incoming["calls"]) >= 2
+        indirect = c.call("call_arguments", addr=symbols["one_value"], mode="outgoing")
+        assert indirect["calls"][0]["arguments"]

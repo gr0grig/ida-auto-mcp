@@ -535,6 +535,34 @@
     }
   },
   {
+    "name": "apply_annotations",
+    "description": "Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. Flags are explicit. Non-atomic, check each row and applied fields.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "1..100 rows. Each takes addr and optional name, expected_name, signature (function), ty (global), library, noreturn, comment."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "on_conflict": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "basic_blocks",
     "description": "Get control flow graph basic blocks for functions",
     "inputSchema": {
@@ -636,6 +664,33 @@
         "arch"
       ],
       "additionalProperties": false
+    }
+  },
+  {
+    "name": "call_arguments",
+    "description": "Inspect effective argument types and expressions. callers pages direct code references to addr and reports unresolved sites. outgoing pages all calls in one caller, including indirect calls.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {
@@ -1652,6 +1707,37 @@
     }
   },
   {
+    "name": "edit_func",
+    "description": "Preview or apply resize, delete (remove function metadata), append_tail or remove_tail. addr must be an entry, end is exclusive. No instruction or byte deletion.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "tail_start": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addr",
+        "action"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "enum_upsert",
     "description": "Create or extend local enums in an idempotent way. Creates the enum if\n    it doesn't exist, then upserts each member: skips if name+value already match,\n    reports conflict if name or value collides with a different entry. Never\n    destructively replaces existing members. A signed value and its bit pattern\n    at the enum's width identify the same member.",
     "inputSchema": {
@@ -2066,7 +2152,7 @@
               "type": "object"
             }
           ],
-          "description": "Function query: filter, name_regex, min_size, max_size, has_type, sort_by, descending, offset, count"
+          "description": "Function query: filter, name_regex, min_size, max_size, has_type, library, sort_by, descending, offset, count"
         }
       },
       "required": [
@@ -3053,6 +3139,35 @@
     }
   },
   {
+    "name": "local_usage",
+    "description": "Inspect one storage location in a fresh ctree, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "local": {
+          "type": "string",
+          "description": "Exact local_id or unique local name"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addr",
+        "local"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "lookup_funcs",
     "description": "Resolve functions by address or by name; the form is auto-detected.\n\n    Accepts 0x-prefixed addresses, sub_XXXX names, or exact IDB names. Also accepts the undecorated C name from pseudocode when IDA confirms the typed function's spelling.",
     "inputSchema": {
@@ -3540,6 +3655,37 @@
     }
   },
   {
+    "name": "read_table",
+    "description": "Read 1..100 consecutive typed records without applying a type. stride defaults to sizeof(struct), offset counts records. Resolve pointer fields to IDA names.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "struct": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "stride": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addr",
+        "struct"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "recovery_stats",
     "description": "Summarize one scan page without finding text. Counts are per page. Follow the returned cursor until null. Errors and unexamined pages preclude a clean verdict.",
     "inputSchema": {
@@ -3841,6 +3987,35 @@
     }
   },
   {
+    "name": "rename_field",
+    "description": "Rename one direct field of a named structure or union. Verify that every member retains its bit offset, size and type.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "struct": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "struct",
+        "field",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "review_batch",
     "description": "Revalidate all findings grouped by function, then save decisions in one IDB write. Ambiguous, stale or duplicate entries abort the batch.",
     "inputSchema": {
@@ -3966,6 +4141,53 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "segments",
+    "description": "List, create or edit segments. Create takes start, exclusive end, name, optional permissions (rwx) and segment_class. Edit at exact start changes metadata only. Writes require preview=false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "permissions": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "segment_class": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {
@@ -4099,6 +4321,68 @@
             },
             "required": [],
             "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "result"
+      ]
+    }
+  },
+  {
+    "name": "set_func_flags",
+    "description": "Preview or update FUNC_LIB and FUNC_NORET on 1..100 exact entries. Omitted flags are preserved. Check prototypes and callers before changing noreturn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "library": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "noreturn": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "array",
+          "items": {
+            "type": "object"
           }
         }
       },

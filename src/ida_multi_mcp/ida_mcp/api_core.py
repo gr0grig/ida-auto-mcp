@@ -701,7 +701,7 @@ def _collect_imports() -> list[dict]:
 @tool_timeout(60.0)
 def func_query(
     queries: Annotated[list[dict] | dict,
-        "Function query: filter, name_regex, min_size, max_size, has_type, sort_by, descending, offset, count"],
+        "Function query: filter, name_regex, min_size, max_size, has_type, library, sort_by, descending, offset, count"],
 ) -> list[dict]:
     """Query functions with richer filtering than list_funcs. Supports regex
     name filter, size range, type filter, sort by size/name/addr, and pagination.
@@ -749,6 +749,10 @@ def func_query(
         max_size = query.get("max_size")
         if max_size is not None:
             filtered = [f for f in filtered if f["size_int"] <= int(max_size)]
+
+        if "library" in query:
+            filtered = [row for row in filtered if bool(ida_funcs.get_func(int(row["addr"], 16)).flags
+                                                       & ida_funcs.FUNC_LIB) == query["library"]]
 
         # has_type filter: compute only for the already name/size-narrowed set.
         if "has_type" in query:

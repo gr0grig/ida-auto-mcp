@@ -364,7 +364,7 @@ def list_locals(
             "next_offset": end if end < len(vars_) else None}
 
 
-def _stack_use_page(cf, location, offset, limit):
+def _stack_use_page(cf, location, offset, limit, summarize=False):
     """Report the ctree's binding at each occurrence and its native control-flow context."""
     from bisect import bisect_right
     import ida_gdl
@@ -379,6 +379,8 @@ def _stack_use_page(cf, location, offset, limit):
     context = {}
     rows = []
     total = 0
+
+    lifetimes = {}
 
     def block_context(ea):
         index = bisect_right(starts, ea) - 1
@@ -404,7 +406,7 @@ def _stack_use_page(cf, location, offset, limit):
             if e.op != h.cot_var or e.v.idx not in variables:
                 return 0
             total += 1
-            if not offset < total <= offset + limit:
+            if not summarize and not offset < total <= offset + limit:
                 return 0
             parents = [p for p in reversed(self.parents) if p is not None]
             owner = next((p for p in parents if p.is_expr()), None)
@@ -419,6 +421,14 @@ def _stack_use_page(cf, location, offset, limit):
                     role = "write" if op.op == h.cot_asg else "read_write"
                 elif op.op in (h.cot_preinc, h.cot_predec, h.cot_postinc, h.cot_postdec):
                     role = "read_write"
+            if summarize:
+                stats = lifetimes.setdefault(local, {"counts": {}})
+                stats["counts"][role] = stats["counts"].get(role, 0) + 1
+                if addr is not None:
+                    stats["first"] = hex(min(addr, int(stats.get("first", hex(addr)), 16)))
+                    stats["last"] = hex(max(addr, int(stats.get("last", hex(addr)), 16)))
+                if not offset < total <= offset + limit:
+                    return 0
             row = {"local_id": local, "name": name, "access": role, "ea": hex(addr) if addr is not None else None,
                    "expression": compat.pseudocode_text((owner.cexpr if owner else e).print1(cf))}
             if addr is not None:
@@ -428,6 +438,7 @@ def _stack_use_page(cf, location, offset, limit):
 
     Uses(h.CV_PARENTS).apply_to(cf.body, None)
     return {"uses": rows, "blocks": list(context.values()), "total": total,
+            **({"lifetimes": lifetimes} if summarize else {}),
             "next_offset": offset + limit if offset + limit < total else None}
 
 
