@@ -106,6 +106,7 @@ def _loaded_api_python():
         )
         for name in ida_modules:
             sys.modules[name] = _module(name, MARKER=name)
+        sys.modules["ida_kernwin"].is_idaq = lambda: False
         sys.modules["ida_typeinf"].tinfo_t = type("tinfo_t", (), {})
 
         spec = importlib.util.spec_from_file_location(

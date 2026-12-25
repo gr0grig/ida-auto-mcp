@@ -95,6 +95,12 @@ class InstanceRouter:
                    and instance_info.get("type", "gui") in ("gui", "idalib"))
         problem = self._identity_error(instance_id, instance_info, control=control)
         args = params.get("arguments", {})
+        if (problem in {"loaded_identity_missing", "registration_missing_identity"} and control
+                and params.get("name") == "operation_status" and instance_info.get("type","gui") == "gui"):
+            listener = query_binary_identity(instance_info.get("host","127.0.0.1"), instance_info["port"], control=True)
+            if (listener and listener.get("pid") == instance_info.get("pid")
+                    and listener.get("idb_path") and listener["idb_path"] == instance_info.get("idb_path")):
+                problem = None
         if closing and args.get("save") is False:
             path = args.get("expected_path")
             if (not path or not isinstance(path,str) or not os.path.isabs(path)

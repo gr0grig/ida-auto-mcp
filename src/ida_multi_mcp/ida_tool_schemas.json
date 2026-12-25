@@ -4053,6 +4053,10 @@
         "prototypes": {
           "type": "boolean"
         },
+        "include_inferred": {
+          "type": "boolean",
+          "description": "Opt in on export to include reviewed IDA-inferred function types, including PDB prototypes that IDA marks as guessed. Excludes Hex-Rays guesses."
+        },
         "metadata": {
           "type": "boolean",
           "description": "Include referenced globals, user locals and dependent types. Use the same option when exporting and previewing."

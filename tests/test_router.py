@@ -256,3 +256,16 @@ def test_discard_missing_metadata(router_env,tmp_path):
             assert route()["sent"]
         with patch.object(router,"_identity_error",return_value="identity_mismatch"):
             assert route()["reason"]=="identity_mismatch"
+
+
+def test_missing_identity_status_requires_exact_listener(router_env):
+    reg,router,_=router_env
+    iid=reg.register(pid=45,port=7004,idb_path="/broken.i64",binary_name="unknown")
+    def route(name):
+        return router.route_request("tools/call",dict(name=name,arguments=dict(instance_id=iid)))
+    listener={"pid":45,"idb_path":"/broken.i64","input_fingerprint":None}
+    with patch("ida_multi_mcp.router.query_binary_identity",return_value=listener),patch.object(router,"_send_request",return_value={"sent":True}):
+        assert route("operation_status")["sent"]
+        assert route("cancel_operation")["reason"]=="registration_missing_identity"
+        listener["pid"]=46
+        assert route("operation_status")["reason"]=="registration_missing_identity"

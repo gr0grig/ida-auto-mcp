@@ -31,6 +31,7 @@ def _load_plugin_module(monkeypatch, *, is_idaq: bool, input_path: str = "sample
 
     ida_kernwin = types.ModuleType("ida_kernwin")
     ida_kernwin.is_idaq = lambda: is_idaq
+    ida_kernwin.register_timer = MagicMock()
     monkeypatch.setitem(sys.modules, "ida_kernwin", ida_kernwin)
 
     registration = types.ModuleType("ida_multi_mcp.plugin.registration")
@@ -114,6 +115,11 @@ def test_start_server_passes_input_fingerprint_to_registry(monkeypatch):
     plugin.start_server()
 
     assert module.register_instance.call_args.kwargs["input_fingerprint"] == fingerprint
+    interval,callback=module.ida_kernwin.register_timer.call_args.args
+    assert callback()==interval==250
+    server.thread_heartbeat.assert_called_once()
+    plugin.mcp_server=None
+    assert callback()==-1
 
 
 def test_database_close_clears_python_contexts_before_stopping_server(monkeypatch):

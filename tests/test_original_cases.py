@@ -18,6 +18,7 @@ def sample(build, arch="x86", fixture="decomp_extended"):
 
 def test_locals(build):
     with sample(build) as c:
+        c.types(observe="void __cdecl observe(unsigned *counter)")
         addr = c.exports["read_index"]
         pages = []
         while True:
@@ -28,6 +29,10 @@ def test_locals(build):
         expected = c.python(
             f"import ida_hexrays as h\ncf=h.decompile({addr})\ncf.get_pseudocode()\nprint(sum(x.op==h.cot_var for x in cf.treeitems))"
         )
+        assert any(
+            row.get("parameter") == "counter" and row["argument_index"] == 0 and "observe" in row["call"]
+            for row in pages
+        ), pages
         assert int(expected) == len(pages) == page["total"]
         assert {r["local_id"] for r in page["bindings"]} == {
             r["local_id"] for r in c.call("list_locals", addr=addr)["locals"]
@@ -54,16 +59,35 @@ def test_selectors(build):
             assert any(r["definition"] == e["definition"] and "unsigned" in r["type"] for r in rows), rows
 
 
-def test_table(build):
-    with sample(build, "x64") as c:
+def test_table(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """.code
+useApi proc
+    sub rsp,28h
+    mov rax,rcx
+    mov ecx,edx
+    mov rdx,r8
+    call qword ptr [rax+580h]
+    add rsp,28h
+    ret
+useApi endp
+""",
+        "useApi",
+    )
+    with database(dll, create=True) as (c, _):
+        c.exports = exports(c)
         c.declare(
             "struct Api { " + " ".join(f"int (__stdcall *fn{i})(int i, void *p);" for i in range(177)) + " };"
         )
+        c.types(useApi="int __fastcall useApi(Api *api,int value,void *arg)")
+        assert "api->fn176)(" in c.code("useApi"), c.code("useApi")
         kw = dict(struct="Api", source="stdcall", convention="fastcall")
         p = c.call("table_convention", **kw)
         assert p["total"] == 177, p
         r = c.call("table_convention", **kw, preview=False)
         assert r["applied"], r.get("reason")
+        assert "api->fn176(value, arg)" in c.code("useApi"), c.code("useApi")
         assert not c.call("table_convention", **kw)["total"]
         assert (
             c.python("""import ida_typeinf as t
@@ -325,39 +349,52 @@ assert ida_xref.add_cref({c.exports["action_0"]},base+4,ida_xref.fl_CN|ida_xref.
 def test_closed_build_transfer(build, tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_AUTO_MCP_LIBRARY_DIR", str(tmp_path / "library"))
 
-    def compile_version(name, constant):
-        src = tmp_path / (name + ".c")
+    import os
+    from pathlib import Path
+    import subprocess
+
+    def make_pdb(name, constant, pdb):
+        root = tmp_path
+        src = root / (name + ".c")
         src.write_text(
-            f"""__declspec(noinline) int transform(int a) {{
-    int b = 0;
-    for (int i=1;i<20;i++) {{
-        b += a * i;
-        b = b * {constant} + a;
-        if (b < a) b = i;
-    }}
-    return b+2;
-}}
-__declspec(dllexport) int start(int a) {{return transform(a)+1;}}
-""",
-            encoding="ascii",
+            f"__declspec(noinline) int computeValue(int inputValue) {{ int b=0; for(int i=1;i<20;i++) {{ b+=inputValue*i; b=b*{constant}+inputValue; if(b<inputValue)b=i; }} return b+2; }} __declspec(dllexport) int start(int a){{return computeValue(a)+1;}}"
         )
-        return build(str(src), optimization="/Od")
+        tools = Path(os.environ["MSVC_X86_BIN"])
+        subprocess.run([tools / "cl.exe", "/nologo", "/Z7", "/c", "/GS-", "/Od", src], cwd=root, check=True)
+        subprocess.run(
+            [
+                tools / "link.exe",
+                "/nologo",
+                "/dll",
+                "/noentry",
+                "/nodefaultlib",
+                "/incremental:no",
+                *(["/debug:full"] if pdb else []),
+                name + ".obj",
+            ],
+            cwd=root,
+            check=True,
+        )
+        return root / (name + ".dll")
 
     def inner(c):
         return c.python(
             f"print(hex(next(r for i in idautils.FuncItems({exports(c)['start']}) for r in idautils.CodeRefsFrom(i,False))))"
         )
 
-    with database(compile_version("source", 17), create=True) as (c, _):
+    with database(make_pdb("source", 17, True), create=True) as (c, _):
         a = inner(c)
-        c.python(f"assert ida_name.set_name({a},'computeValue',ida_name.SN_NOWARN)")
-        c.edit(
-            "set_type",
-            edits=dict(kind="function", addr=a, signature="int __cdecl computeValue(int inputValue)"),
+        assert (tmp_path / "source.pdb").exists()
+        assert "inputValue" in c.python(f"print(idc.get_type({a}))")
+        assert (
+            c.call("name_library", library="built", action="export", addrs=a, include_inferred=True)[
+                "exported"
+            ]
+            == 1
         )
-        assert c.call("name_library", library="built", action="export", addrs=a)["exported"] == 1
-    with database(compile_version("target", 19), create=True) as (c, _):
+    with database(make_pdb("target", 19, False), create=True) as (c, _):
         a = inner(c)
+        assert "computeValue" not in c.call("decompile", addr=a)["code"]
         kw = dict(library="built", addrs=a)
         assert not c.call("name_library", action="preview", normalized=True, **kw)["candidates"]
         p = c.call("name_library", action="preview", fuzzy=True, **kw)
@@ -1003,3 +1040,52 @@ def test_narrow_stack(call_dll):
             and "*(__int64 *)&" not in code
         ), code
         assert not c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
+
+
+def test_missing_identity_refresh(build, tmp_path, monkeypatch):
+    from ida_multi_mcp.registry import InstanceRegistry
+    from ida_multi_mcp.router import InstanceRouter
+    from ida_multi_mcp import health
+    from ida_multi_mcp.tools import database as db
+
+    with database(build("decomp_extended"), create=True) as (c, path):
+        active = InstanceRegistry().get_instance(c.instance)
+        pid, port = active["pid"], active["port"]
+        # Simulate GUI process enumeration only. Both metadata reads hit this private IDALib listener.
+        monkeypatch.setattr(health, "_find_ida_listening_ports", lambda: [(pid, port)])
+        registry = InstanceRegistry(str(tmp_path / "missing.json"))
+        iid = registry.register(
+            pid=pid, port=port, idb_path=str(path), binary_name="unknown", input_fingerprint=None
+        )
+        router = InstanceRouter(registry)
+
+        def read():
+            return router.route_request(
+                "tools/call", dict(name="server_health", arguments=dict(instance_id=iid))
+            )
+
+        assert read()["reason"] == "registration_missing_identity"
+        out = db.dispatch(router, "instance_register", dict(pid=pid, port=port))
+        assert out["refreshed"] and out["instance_id"] == iid, out
+        assert registry.get_instance(iid)["input_fingerprint"] == active["input_fingerprint"]
+        assert read()["structuredContent"]["idb_path"] == str(path)
+
+
+def test_script_deadline(build):
+    with sample(build, fixture="scenarios") as c:
+        addresses = [int(c.exports[f"action_{i}"], 0) for i in range(60)]
+        ctx = c.call("py_context", action="create")["context_id"]
+        code = f"""import ida_hexrays as h
+done=[]
+for ea in {addresses}:
+    cf=h.decompile(ea,None,h.DECOMP_NO_CACHE)
+    cf.get_pseudocode()
+    assert len(cf.treeitems)>0
+    sum(range(3000000))
+    done.append(ea)
+print(done=={addresses})"""
+        kw = dict(context_id=ctx, code=code, checkpoint="timed", batch_size=100)
+        partial = c.call("py_eval", **kw, timeout_sec=1)
+        assert not partial["complete"] and 0 < partial["next_index"] < 60, partial
+        final = c.call("py_eval", **kw, timeout_sec=60)
+        assert final["complete"] and final["stdout"].strip() == "True", final

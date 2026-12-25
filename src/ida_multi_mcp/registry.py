@@ -380,6 +380,25 @@ class InstanceRegistry:
         """
         return self._snapshot()["instances"]
 
+    def fill_missing_identity(self, instance_id, expected, module, fingerprint):
+        """Compare and update an incomplete registration without replacing the listener."""
+        from .identity import normalize_fingerprint
+
+        value = normalize_fingerprint(fingerprint)
+        if not value or not module or module == "unknown":
+            return False
+        with FileLock(self.lock_path):
+            data = self._load()
+            row = data["instances"].get(instance_id)
+            keys = ("pid", "port", "registered_at", "host", "idb_path", "type")
+            if not row or any(row.get(k) != expected.get(k) for k in keys):
+                return False
+            if row.get("input_fingerprint") is not None or row.get("binary_name") not in (None, "", "unknown", module):
+                return False
+            row.update(binary_name=module, input_fingerprint=value)
+            self._save(data)
+            return True
+
     def update_heartbeat(self, instance_id: str) -> bool:
         """Update the last heartbeat timestamp for an instance.
 

@@ -44,10 +44,14 @@ def operation_identity_resource() -> dict:
 @idasync
 def idb_identity_resource() -> dict:
    """Lightweight identity of the loaded input, independent of on-disk changes."""
-   return {
-      "module": ida_nalt.get_root_filename(),
-      "input_fingerprint": read_input_fingerprint(),
-   }
+   result = {"module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint()}
+   from .rpc import MCP_SERVER
+   listener = MCP_SERVER._http_server
+   previous = getattr(listener, "operation_identity", None)
+   if (previous and previous.get("input_fingerprint") is None and result["input_fingerprint"]
+           and previous.get("module") in (None, "", "unknown", result["module"])):
+      listener.operation_identity = {**previous, **result}
+   return result
 
 
 @resource("ida://idb/metadata")

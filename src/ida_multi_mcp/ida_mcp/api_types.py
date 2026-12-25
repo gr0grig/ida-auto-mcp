@@ -530,6 +530,26 @@ def _stack_use_page(cf, location, offset, limit, summarize=False):
                     return 0
             row = {"local_id": local, "name": name, "access": role, "ea": hex(addr) if addr is not None else None,
                    "expression": compat.pseudocode_text((owner.cexpr if owner else e).print1(cf))}
+            if summarize:
+                child=e
+                for p in parents:
+                    if not p.is_expr():
+                        break
+                    parent=p.cexpr
+                    if parent.op==h.cot_call:
+                        from .api_decomp_scan import _function_details
+                        slot=next((i for i,a in enumerate(parent.a) if a.index==child.index),None)
+                        if slot is not None:
+                            row.update(call=compat.pseudocode_text(parent.print1(cf)),argument_index=slot)
+                            details=_function_details(parent.a.functype)
+                            if details and slot<len(details):
+                                row["parameter"]=details[slot].name
+                        break
+                    if h.is_assignment(parent.op):
+                        row["assignment"]=compat.pseudocode_text(parent.print1(cf))
+                    if parent.op in (h.cot_memptr,h.cot_memref):
+                        row["field_expression"]=compat.pseudocode_text(parent.print1(cf))
+                    child=parent
             if addr is not None:
                 row["block"] = block_context(addr)
             rows.append(row)

@@ -176,6 +176,7 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
                 # must remain reachable while execute_sync is occupied.
                 self.mcp_server._http_server.operation_identity = {
                     "module": metadata["binary_name"], "input_fingerprint": metadata.get("input_fingerprint"),
+                    "pid": os.getpid(), "idb_path": metadata["idb_path"],
                 }
 
                 # Register with central instance registry

@@ -25,7 +25,7 @@ _PATH = dict(type="string", description="Absolute local .i64 or .idb path")
 _VERSION = dict(type="string", description="IDA version, e.g. 9.2 or 9.5. Defaults to configured installation.")
 _TIMEOUT = dict(type="integer", minimum=1, maximum=240, default=60)
 SCHEMAS = {
-    "instance_register": _schema("instance_register", "Re-register one running local IDA GUI by PID and/or port. Requires a unique IDA listener and consistent loaded input identity.", [],
+    "instance_register": _schema("instance_register", "Re-register one running local IDA GUI by PID and/or port. Reread metadata and fill a missing registration digest only for the same process, listener and IDB path. Requires a unique IDA listener and consistent loaded input identity.", [],
                                  pid=dict(type="integer", minimum=1), port=dict(type="integer", minimum=1, maximum=65535)),
     "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. A timeout leaves the GUI open. Existing sessions are reused by exact path.",
                         ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
@@ -194,8 +194,13 @@ def _register(registry, args):
         raise ValueError("No matching loaded database and input identity")
     for iid, info in registry.list_instances().items():
         if info.get("pid") == pid and info.get("port") == port:
-            if (normalize_fingerprint(info.get("input_fingerprint")) != digest
-                    or Path(info.get("idb_path") or "") != Path(metadata["path"])):
+            if Path(info.get("idb_path") or "") != Path(metadata["path"]):
+                raise ValueError("Existing registration differs. Check the owning database first.")
+            if info.get("input_fingerprint") is None:
+                if not registry.fill_missing_identity(iid, info, identity["module"], digest):
+                    raise ValueError("The registration changed while refreshing input metadata")
+                return dict(instance_id=iid,reused=True,refreshed=True,pid=pid,port=port)
+            if normalize_fingerprint(info.get("input_fingerprint")) != digest:
                 raise ValueError("Existing registration differs. Check the owning database first.")
             return dict(instance_id=iid, reused=True, pid=pid, port=port)
     iid = registry.register(pid=pid, port=port, host=host, idb_path=metadata["path"],

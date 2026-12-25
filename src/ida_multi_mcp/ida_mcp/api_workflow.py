@@ -83,6 +83,10 @@ def name_library(
         bool, "Include mutual, unambiguous cross-build sketch matches for review. Requires fresh exports."
     ] = False,
     prototypes: bool = True,
+    include_inferred: Annotated[
+        bool,
+        "Opt in on export to include reviewed IDA-inferred function types, including PDB prototypes that IDA marks as guessed. Excludes Hex-Rays guesses.",
+    ] = False,
     metadata: Annotated[
         bool,
         "Include referenced globals, user locals and dependent types. Use the same option when exporting and previewing.",
@@ -113,6 +117,8 @@ def name_library(
         raise IDAError("A stored input SHA-256 is required")
     arch = _arch()
     exporting = action == "export"
+    if include_inferred and (not exporting or not prototypes):
+        raise IDAError("include_inferred requires prototype export")
     if exporting:
         folder.mkdir(parents=True, exist_ok=True)
     elif not path.is_file():
@@ -153,6 +159,16 @@ def name_library(
             addr = hex(ea)
             name = ida_name.get_ea_name(ea)
             typ = _type_at(ea)
+            if (
+                include_inferred
+                and typ is None
+                and ida_nalt.is_type_guessed_by_ida(ea)
+                and not ida_nalt.is_type_guessed_by_hexrays(ea)
+            ):
+                inferred = ti.tinfo_t()
+                if ida_nalt.get_tinfo(inferred, ea) and inferred.is_func():
+                    typ = inferred
+                    result.setdefault("inferred_prototypes", []).append(addr)
             prototype = _decl(typ) if typ and typ.is_func() else None
             if exporting and (
                 not name or AUTO_FN.fullmatch(name) or ida_bytes.has_dummy_name(ida_bytes.get_flags(ea))
@@ -167,6 +183,8 @@ def name_library(
                 encoded = None
                 if metadata:
                     packet = transfer_metadata(ea, opts, None, False)["metadata"]
+                    if include_inferred and prototype:
+                        packet["prototype"] = prototype
                     encoded = json.dumps(packet, sort_keys=True)
                     if len(encoded) > 4 * 1024 * 1024:
                         raise IDAError(f"Metadata exceeds 4 MiB at {addr}")

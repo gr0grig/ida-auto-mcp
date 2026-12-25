@@ -2,19 +2,13 @@
 
 If the end marker is missing, call `get_instructions()`, then pass each `next_offset` as `offset` until it is null. The complete guide is also available at `ida-auto-mcp://recovery-guide`. Neither requires an IDA instance.
 
-## Use the built-in tools first
-
-- Wait for autoanalysis with `analysis_wait`. Inspect the kernel problem list with `decomp_scan(kinds="ida_problem")`.
-- Use `analyze_batch` for several functions or `decompile_to_file` for a longer listing. Use `xref_query` for references and call sites.
-- Declare records, enums and callback types with `declare_type`. For a function note use `append_comments` with `scope="func"`. To replace a note use `apply_annotations` with `func_comment`.
-
 ## Select the database
 
 **Primary database.** Always work on the primary database through the interactive IDA GUI. Route all MCP reads, edits and saves for that database to its GUI instance. Never open the primary IDB in CLI, headless or idalib mode. Reserve those modes for separate reference databases and temporary copies.
 
-**Test databases.** Open test inputs, disposable copies and schema-generation databases headlessly, without any GUI. Use an isolated IDA Library worker for each test database. Set `IDA_HEADLESS=1` for the regression suite. Use `idb_verify` for a disposable headless CLI check of a packed snapshot. Keep the primary database separate.
-
 **One agent per database.** Only one agent may work on a given IDB at a time, even for read-only queries. Concurrent access by multiple agents can cause IDA to hang. Wait until the current agent has finished all pending operations and explicitly handed over the database before taking over.
+
+**Test databases.** Open test inputs, disposable copies and schema-generation databases headlessly, without any GUI. Use an isolated IDA Library worker for each test database. Set `IDA_HEADLESS=1` for the regression suite. Use `idb_verify` for a disposable headless CLI check of a packed snapshot. Keep the primary database separate.
 
 **Required MCP commands for saving and closing.** Always use `idb_save(instance_id=...)` to save the open database or `idb_save(instance_id=..., path=...)` to write a backup. Check `ok=true`. Always use `ida_close(instance_id=..., expected_path=...)` for normal GUI exit without dialogs. It saves in place before closing, so no separate save is needed. Use `idalib_close` for managed headless sessions. Do not use GUI automation, keyboard shortcuts or `py_eval` for these operations.
 
@@ -24,6 +18,12 @@ Before calling `ida_close`, verify the PID with `list_instances` and pass the ex
 2. On a newly opened binary, call `analysis_wait` before surveying it. While analysis is running, functions, references and strings can be INCOMPLETE. Repeat a timed-out wait and recheck after edits that queue analysis. Use `analysis_status` for a nonblocking check.
 3. Call `survey_binary` for an overview. If comparing another build or emulating instructions, verify the input hash and use the bytes of the build under review.
 4. When selecting an instance, record its process ID, launch mode (GUI or CLI/headless), and the absolute path of the open IDB. If it remains unresponsive for more than five consecutive minutes, restart only that instance. Measure from the first failed responsiveness check and retry during that interval. A long-running operation that continues to report progress is healthy. Confirm the process ID before restarting. Relaunch in the original mode (always GUI for the primary database) and reopen the exact database copy at the recorded IDB path, even if other copies of the same binary exist. Repeat the checks in step 1 and use the new `instance_id`.
+
+## Use the built-in tools first
+
+- Wait for autoanalysis with `analysis_wait`. Inspect the kernel problem list with `decomp_scan(kinds="ida_problem")`.
+- Use `analyze_batch` for several functions or `decompile_to_file` for a longer listing. Use `xref_query` for references and call sites.
+- Declare records, enums and callback types with `declare_type`. For a function note use `append_comments` with `scope="func"`. To replace a note use `apply_annotations` with `func_comment`.
 
 ## Full recovery checklist
 

@@ -28,6 +28,7 @@ def stubbed_worker_env(monkeypatch):
 
     ida_mcp = types.ModuleType("ida_multi_mcp.ida_mcp")
     ida_mcp.MCP_SERVER = MagicMock()
+    ida_mcp.ctree_repairs = MagicMock()
     ida_mcp.MCP_UNSAFE = set()
     monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp", ida_mcp)
 
