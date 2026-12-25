@@ -149,7 +149,11 @@ def declare_type(
                     results.append({"decl": decl, "error": "No IDA C++ parser is registered"})
                     continue
             elif language == "c":
-                errors = ida_typeinf.parse_decls(None, decl, None, ida_typeinf.HTI_DCL)
+                errors = None
+                if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
+                    errors = compat.SDK.declare_segmented_callback(decl)
+                if errors is None:
+                    errors = ida_typeinf.parse_decls(None, decl, None, ida_typeinf.HTI_DCL)
             else:
                 results.append({"decl": decl, "error": "language must be 'c' or 'c++'"})
                 continue

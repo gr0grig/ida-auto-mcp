@@ -21,6 +21,10 @@ class SdkAdapter:
         self.version = parse_kernel_version(kernel)
         self.types = types
 
+    def declare_segmented_callback(self, declaration):
+        """Return None to let the regular declaration parser handle this block."""
+        return None
+
     def parse_type(self, declaration, *, library=None, type_only=False):
         """Return a populated tinfo_t or None. A successful parse may have no name."""
         t = self.types
@@ -129,6 +133,36 @@ class Ida92(SdkAdapter):
 
 class Ida95(SdkAdapter):
     name = "ida-9.5"
+
+    def declare_segmented_callback(self, declaration):
+        # 9.5 can report a parser error but still install a default-width
+        # pointer for a 16-bit callback. Build the function and pointer separately.
+        match = re.fullmatch(
+            r"\s*typedef\s+([^;{}()]+?)\s*\(\s*"
+            r"(?:(__(?:cdecl|pascal|stdcall|fastcall))\s+)?"
+            r"(__near|__far)\s*\*\s*([A-Za-z_]\w*)\s*\)\s*(\([^;{}]*\))\s*;\s*",
+            declaration,
+        )
+        if not match:
+            return None
+        result, cc, distance, name, args = match.groups()
+        width = 2 if distance == "__near" else 4
+        t = self.types
+        named, fn = self.named_function(f"{result} {cc or ''} {distance} {name}{args};")
+        ptr, previous = t.tinfo_t(), t.tinfo_t()
+        if named != name or fn is None or not ptr.create_ptr(fn, width) or ptr.get_size() != width:
+            raise ValueError(f"Cannot construct the {distance} callback {name}")
+        if previous.get_named_type(name):
+            if previous.get_size() == width and previous.equals_to(ptr):
+                return 0
+            raise ValueError(f"Different type already exists for {name}")
+        if ptr.set_named_type(None, name) != t.TERR_OK:
+            raise ValueError(f"Failed to install {name}")
+        saved = t.tinfo_t()
+        if (not saved.get_named_type(name) or not saved.is_funcptr() or saved.get_size() != width
+                or not saved.get_pointed_object().equals_to(fn)):
+            raise ValueError(f"Callback readback failed for {name}")
+        return 0
 
     def _signature(self, text, original):
         # Abstract signatures can silently lose parameter names. A named
