@@ -256,3 +256,136 @@ raise AssertionError("qexit returned")
     assert path.read_bytes() == before
     with database(path) as (c, _):
         assert c.python(f"print(ida_bytes.get_cmt({ea},0))") != "discard me"
+
+
+def test_alias_writes(build):
+    with sample(build, fixture="scenarios") as c:
+        a = c.exports
+        c.declare("struct Entry { int kind; int amount; };", "struct Box { int marker; Entry items[3]; };")
+        c.types(
+            assign_entry="void __cdecl assign_entry(Entry *entry)",
+            select_entry="void __cdecl select_entry(Box *box)",
+        )
+        c.edit("set_type", edits=dict(kind="global", addr=a["ledger"], ty="Box"))
+        args = dict(
+            addrs=a["update_ledger"], global_addr=a["ledger"], depth=2, field="amount", writes_only=True
+        )
+        r = c.call("field_accesses", **args)
+        assert not r["errors"] and len(r["rows"]) == 1, (r, c.code("select_entry"))
+        item = r["rows"][0]
+        assert item["value"] == "37" and item["function"] == a["assign_entry"], item
+        assert item["path"][1]["expression"] and len(item["path"]) == 2
+        assert not c.call("field_accesses", **dict(args, global_addr=a["weights"]))["rows"]
+
+
+@pytest.mark.parametrize("source,target,way", [(0, 13, "to_caller"), (13, 0, "to_callee")])
+def test_graph(build, source, target, way):
+    with sample(build, fixture="scenarios") as c:
+        c.declare("struct Entry { int kind; int amount; };")
+        c.types(**{f"layer{source}": f"int __cdecl layer{source}(Entry *record)"})
+        args = dict(whole=True, until_stable=True, direction=way, names=True)
+        r = c.call("propagate_types", **args, preview=False)
+        assert r["applied"] and r["stable"] and r["passes"] == 13, (
+            r.get("reason"),
+            r["passes"],
+            r["proposals"][-2:],
+        )
+        code = c.code(f"layer{target}")
+        assert "Entry" in code and "record" in code, code
+        assert not c.call("propagate_types", **args)["proposals"]
+
+
+def test_record_functions(build):
+    with sample(build, fixture="scenarios") as c:
+        start = int(c.exports["weights"], 0) + 32
+        c.python(f"""import ida_funcs,ida_ua,ida_xref
+base={start}
+ida_bytes.del_items(base,0,8*364)
+ida_bytes.patch_bytes(base,bytes([7,0,0,0,195,0,0,0])*364)
+for i in range(364):
+    ea=base+8*i+4
+    assert ida_ua.create_insn(ea)
+    assert ida_funcs.add_func(ea,ea+1)
+assert ida_xref.add_cref({c.exports["action_0"]},base+4,ida_xref.fl_CN|ida_xref.XREF_USER)""")
+        r = c.call(
+            "find_tables",
+            start=hex(start),
+            end=hex(start + 8 * 364),
+            stride=8,
+            fields=[dict(offset=0, width=4, equals=7), dict(offset=4, width=4, max=255)],
+            check_functions=True,
+        )
+        assert r["tables"], r
+        (row,) = r["tables"]
+        assert row["count"] == 364
+        entries = row["uncalled_entries"]
+        assert {int(x, 0) for x in entries} == {start + i * 8 + 4 for i in range(1, 364)}, len(entries)
+
+
+def test_closed_build_transfer(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_LIBRARY_DIR", str(tmp_path / "library"))
+
+    def compile_version(name, constant):
+        src = tmp_path / (name + ".c")
+        src.write_text(
+            f"""__declspec(noinline) int transform(int a) {{
+    int b = 0;
+    for (int i=1;i<20;i++) {{
+        b += a * i;
+        b = b * {constant} + a;
+        if (b < a) b = i;
+    }}
+    return b+2;
+}}
+__declspec(dllexport) int start(int a) {{return transform(a)+1;}}
+""",
+            encoding="ascii",
+        )
+        return build(str(src), optimization="/Od")
+
+    def inner(c):
+        return c.python(
+            f"print(hex(next(r for i in idautils.FuncItems({exports(c)['start']}) for r in idautils.CodeRefsFrom(i,False))))"
+        )
+
+    with database(compile_version("source", 17), create=True) as (c, _):
+        a = inner(c)
+        c.python(f"assert ida_name.set_name({a},'computeValue',ida_name.SN_NOWARN)")
+        c.edit(
+            "set_type",
+            edits=dict(kind="function", addr=a, signature="int __cdecl computeValue(int inputValue)"),
+        )
+        assert c.call("name_library", library="built", action="export", addrs=a)["exported"] == 1
+    with database(compile_version("target", 19), create=True) as (c, _):
+        a = inner(c)
+        kw = dict(library="built", addrs=a)
+        assert not c.call("name_library", action="preview", normalized=True, **kw)["candidates"]
+        p = c.call("name_library", action="preview", fuzzy=True, **kw)
+        assert len(p["candidates"]) == 1 and p["candidates"][0]["match"] == "similar", p
+        r = c.call("name_library", action="import", fuzzy=True, token=p["token"], **kw)
+        assert r["candidates"][0]["result"]["ok"], r
+        code = c.call("decompile", addr=a)["code"]
+        assert "computeValue" in code and "inputValue" in code, code
+
+
+def test_over_fifty(build, tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.setenv("IDA_AUTO_MCP_LIBRARY_DIR", str(tmp_path / "library"))
+    first = build("scenarios", optimization="/Od")
+    second = tmp_path / "second.dll"
+    shutil.copyfile(first, second)
+    with database(first, create=True) as (c, _):
+        a = exports(c)
+        kw = dict(library="sixty", addrs=[a[f"action_{i}"] for i in range(60)])
+        for addr in kw["addrs"]:
+            c.edit(
+                "set_type",
+                edits=dict(kind="function", addr=addr, signature="unsigned __cdecl f(unsigned value)"),
+            )
+        assert c.call("name_library", action="export", **kw)["exported"] == 60
+    with database(second, create=True) as (c, _):
+        p = c.call("name_library", action="preview", **kw)
+        r = c.call("name_library", action="import", token=p["token"], **kw)
+        assert r["candidate_count"] == r["ok_count"] == 60, r
+        c.python(f"for addr in {kw['addrs']!r}:\n    assert 'unsigned' in idc.get_type(int(addr,0))")

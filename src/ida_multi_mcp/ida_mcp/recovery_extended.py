@@ -422,23 +422,24 @@ def alias_origins(cf):
         source = _bare(expr.y) if expr.op == hx.cot_asg else None
         definitions[left.v.idx].append(source)
 
-    def origin(node):
-        seen = set()
+    def origin(node, seen=frozenset()):
         node = _bare(node)
-        while node.op == hx.cot_var:
+        if node.op == hx.cot_var:
             idx = node.v.idx
-            if idx in seen or len(definitions[idx]) > 1:
+            if idx in seen or len(seen) >= 32:
                 return None
-            seen.add(idx)
             if idx in cf.argidx:
                 if definitions[idx]:
                     return None
                 return ("arg", list(cf.argidx).index(idx))
-            if not definitions[idx] or definitions[idx][0] is None:
+            if not definitions[idx] or any(d is None for d in definitions[idx]):
                 return None
-            node = definitions[idx][0]
-        if node.op == hx.cot_ref:
-            node = _bare(node.x)
+            roots = {origin(d, seen | {idx}) for d in definitions[idx]}
+            return roots.pop() if len(roots) == 1 else None
+        if node.op in (hx.cot_ref, hx.cot_memref, hx.cot_memptr):
+            return origin(node.x, seen)
+        if node.op in (hx.cot_add, hx.cot_sub, hx.cot_idx) and _bare(node.y).op == hx.cot_num:
+            return origin(node.x, seen)
         if node.op == hx.cot_obj:
             return ("global", node.obj_ea)
 
@@ -483,7 +484,15 @@ def follow_fields(entries, argument, global_ea, depth, struct, field, writes_onl
                                 (
                                     target.start_ea,
                                     ("arg", i),
-                                    path + [dict(function=hex(ea), site=hex(expr.ea), argument=i)],
+                                    path
+                                    + [
+                                        dict(
+                                            function=hex(ea),
+                                            site=hex(expr.ea),
+                                            argument=i,
+                                            expression=_text(arg, cf),
+                                        )
+                                    ],
                                 )
                             )
                     continue

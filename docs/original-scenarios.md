@@ -15,10 +15,10 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 194 | Restore a lost unaligned store in actual pseudocode | Pending |
 | 45–50 | Guide users to existing tools | 9.2 + 9.5 · `test_guide` |
 | 20 | Suppress modal prompts during evaluation | 9.2 + 9.5 · `test_silent_prompts` · Python calls, no interactive window |
-| 35 | Follow pointer chains and writes | Pending |
-| 37/143 | Transfer across different builds with the source closed | Pending |
-| 108 | Stabilize types through a large call graph | Pending |
-| 110 | Find spurious functions inside record tables | Pending |
+| 35 | Follow pointer chains and writes | 9.2 + 9.5 · `test_alias_writes` · nested array, global and two hops |
+| 37/143 | Transfer across different builds with the source closed | 9.2 + 9.5 · `test_over_fifty`, `test_closed_build_transfer` · 60 signatures and a recompiled function, explicit source declaration |
+| 108 | Stabilize types through a large call graph | 9.2 + 9.5 · `test_graph` · two directions, 13 layers, over 100 functions |
+| 110 | Find spurious functions inside record tables | 9.2 + 9.5 · `test_record_functions` · 363 uncalled entries, one excluded |
 | 111 | Resume a long Python traversal | 9.2 + 9.5 · `test_resume_ctree` · 60 distinct functions |
 | 124 | Extract lexer rules and parser symbols | Pending |
 | 128 | Narrow base receivers through casts | Pending |

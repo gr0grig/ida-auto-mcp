@@ -79,6 +79,9 @@ def name_library(
         bool, "Allow reviewed instruction-shape matches in addition to exact bytes"
     ] = False,
     token: str = "",
+    fuzzy: Annotated[
+        bool, "Include mutual, unambiguous cross-build sketch matches for review. Requires fresh exports."
+    ] = False,
     prototypes: bool = True,
     metadata: Annotated[
         bool,
@@ -88,7 +91,8 @@ def name_library(
 ) -> dict:
     """Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Enable metadata on export and preview to include type definitions and unambiguous variable matches. Inspect field conflicts before importing with the same options."""
     import sqlite3
-    from .api_similarity import _arch
+    from .api_similarity import _arch, _transfer_record
+    from ..tools.build_match import match_functions
     from .transfer_metadata import _type_at, _decl, transfer_metadata
 
     if types and (not metadata or action != "export" or len(types) > 100):
@@ -126,6 +130,21 @@ def name_library(
         columns = {r[1] for r in db.execute("PRAGMA table_info(symbols_v1)")}
         if exporting and "metadata" not in columns:
             db.execute("ALTER TABLE symbols_v1 ADD COLUMN metadata TEXT")
+        if exporting and "features" not in columns:
+            db.execute("ALTER TABLE symbols_v1 ADD COLUMN features TEXT")
+        fuzzy_pairs = {}
+        if fuzzy and not exporting:
+            if "features" not in columns:
+                raise IDAError("Re-export for fuzzy matching")
+            indexed = []
+            for rid, features in db.execute("SELECT rowid,features FROM symbols_v1 WHERE arch=?", (arch,)):
+                if not features:
+                    raise IDAError("Re-export all sources before fuzzy matching")
+                indexed.append(dict(json.loads(features), addr=str(rid)))
+            queries = [_transfer_record(ea) for ea in entries]
+            for pair in match_functions([r for r in queries if "digest" in r], indexed):
+                if pair["kind"] == "similar":
+                    fuzzy_pairs[pair["source"]] = pair
         if metadata and not exporting and "metadata" not in columns:
             raise IDAError("Re-export with metadata=true before requesting metadata")
         projection = "metadata" if metadata else "NULL"
@@ -152,8 +171,18 @@ def name_library(
                     if len(encoded) > 4 * 1024 * 1024:
                         raise IDAError(f"Metadata exceeds 4 MiB at {addr}")
                 db.execute(
-                    "INSERT OR REPLACE INTO symbols_v1(arch,source,addr,raw,shape,name,prototype,metadata) VALUES(?,?,?,?,?,?,?,?)",
-                    (arch, source, addr, raw, shape, name, prototype if prototypes else None, encoded),
+                    "INSERT OR REPLACE INTO symbols_v1(arch,source,addr,raw,shape,name,prototype,metadata,features) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        arch,
+                        source,
+                        addr,
+                        raw,
+                        shape,
+                        name,
+                        prototype if prototypes else None,
+                        encoded,
+                        json.dumps(_transfer_record(ea)),
+                    ),
                 )
                 continue
             state.append((addr, raw, name, prototype))
@@ -167,6 +196,12 @@ def name_library(
                 ).fetchall()
                 if matches:
                     break
+            if not matches and addr in fuzzy_pairs:
+                key = "similar"
+                matches = db.execute(
+                    f"SELECT name,prototype,{projection} FROM symbols_v1 WHERE arch=? AND rowid=?",
+                    (arch, int(fuzzy_pairs[addr]["target"])),
+                ).fetchall()
             if not matches:
                 skipped.append(addr)
                 continue
@@ -185,6 +220,9 @@ def name_library(
                     continue
                 item["name"] = wanted
             row = dict(match=key, item=item)
+            if key == "similar":
+                pair = fuzzy_pairs[addr]
+                row.update(shared=pair["shared"], runner_up=pair["runner_up"])
             if metadata:
                 packets = {m[2] for m in matches}
                 if len(packets) != 1 or None in packets:
@@ -212,7 +250,7 @@ def name_library(
             conflicts.append(dict(addr=item["addr"], reason="ambiguous target"))
         else:
             candidates.append(row)
-    guard = _digest([source, arch, library, normalized, metadata, prototypes, state, candidates])
+    guard = _digest([source, arch, library, normalized, fuzzy, metadata, prototypes, state, candidates])
     if action == "import" and (not token or token != guard):
         raise IDAError("Preview missing or stale. Preview the same page before importing.")
     reserved = set()
@@ -234,7 +272,21 @@ def name_library(
             )
         except (ValueError, KeyError, IDAError) as exc:
             row["result"] = dict(ok=False, error=str(exc))
-    return dict(result, token=guard, candidates=candidates, conflicts=conflicts, skipped=skipped)
+    # Do not repeat every signature in annotation readback for large pages.
+    # Keep the proposal and any failure diagnostics intact.
+    if len(candidates) > 32:
+        for row in candidates:
+            if row["result"].get("ok"):
+                row["result"] = {"ok": True}
+    return dict(
+        result,
+        token=guard,
+        candidates=candidates,
+        conflicts=conflicts,
+        skipped=skipped,
+        candidate_count=len(candidates),
+        ok_count=sum(bool(r["result"].get("ok")) for r in candidates),
+    )
 
 
 @tool
@@ -346,8 +398,9 @@ def find_tables(
         "Custom constraints with offset, width, kind number/pointer/function/rva/string, min/max/equals, length_at and length_width for strings",
     ] = None,
     alignment: int = 0,
+    check_functions: bool = False,
 ) -> dict:
-    """Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records."""
+    """Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records. Set check_functions with explicit fields to flag uncalled functions wholly inside validated records. Review evidence before editing."""
     width = width or (8 if ida_ida.inf_is_64bit() else 4)
     if layout not in ("code", "ptr_length", "length_ptr") or width not in (4, 8):
         raise IDAError("Unknown layout or word width")
@@ -358,6 +411,8 @@ def find_tables(
 
         size, custom = matcher(fields)
         layout = "custom"
+    if check_functions and not custom:
+        raise IDAError("Supply verified record constraints first")
     alignment = alignment or width
     if alignment not in (1, 2, 4, 8, 16):
         raise IDAError("Expected alignment 1, 2, 4, 8 or 16")
@@ -401,6 +456,23 @@ def find_tables(
                     labeled_string=ida_bytes.is_strlit(ida_bytes.get_flags(origin)),
                 )
             )
+            if check_functions:
+                end_record = min(stop, origin + n * stride)
+                suspect = []
+                for candidate in idautils.Functions(origin, end_record):
+                    if (
+                        ida_bytes.has_user_name(ida_bytes.get_flags(candidate))
+                        or any(b > end_record or a < origin for a, b in idautils.Chunks(candidate))
+                        or any(
+                            True
+                            for site in idautils.FuncItems(candidate)
+                            for src in idautils.CodeRefsTo(site, False)
+                            if not ida_funcs.func_contains(ida_funcs.get_func(candidate), src)
+                        )
+                    ):
+                        continue
+                    suspect.append(hex(candidate))
+                tables[-1]["uncalled_entries"] = suspect
         else:
             ea = origin + alignment
         budget -= ea - origin
@@ -680,7 +752,7 @@ def field_accesses(
     offset: int = 0,
     count: int = 10,
 ) -> dict:
-    """Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Does not resolve aliases through arbitrary memory."""
+    """Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Follow unambiguous aliases, embedded fields and constant array offsets. Each path includes the forwarded expression. Does not resolve aliases through arbitrary memory."""
     if not 1 <= count <= 100:
         raise IDAError("Expected count 1..100")
     entries, following = _entries(addrs, offset, count)
@@ -848,21 +920,31 @@ def _entry_flags(ea):
 @tool
 @idasync
 def propagate_types(
-    addrs: str | list[str],
+    addrs: str | list[str] | None = None,
     direction: str = "to_caller",
     preview: bool = True,
     names: bool = False,
     rounds: int = 1,
     guard: bool = True,
+    whole: bool = False,
+    until_stable: bool = False,
     majority: Annotated[
         bool, "Allow a strict majority of distinct use sites to resolve conflicting types"
     ] = False,
 ) -> dict:
-    """Infer types through direct calls and typed callback operands (to_caller). Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts."""
+    """Infer types through direct calls and typed callback operands (to_caller). Choose to_caller, to_callee or both. Pass explicit caller addresses or whole=true to include all functions. Preview shows the first pass only. Apply rounds=1..10 or until_stable=true for a fixed point. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts."""
     from .api_formats import _undoable
 
     if not 1 <= rounds <= 10:
         raise IDAError("Expected 1..10 passes")
+    if whole == (addrs is not None):
+        raise IDAError("Specify either addrs or whole=true")
+    if whole:
+        addrs = [hex(ea) for ea in idautils.Functions()]
+    if not addrs:
+        raise IDAError("No callers selected")
+    if until_stable:
+        rounds = max(10, 2 * (len(addrs) if isinstance(addrs, list) else 1) + 2)
     if preview:
         return _propagate_pass(addrs, direction, True, names, majority)
     result = dict(preview=False, proposals=[], passes=0, stable=False)
@@ -876,6 +958,7 @@ def propagate_types(
         )
 
     def run():
+        baseline = {}
         for i in range(rounds):
             pending = _propagate_pass(addrs, direction, True, names, majority)["proposals"]
             targets = {int(row["addr"], 0) for row in pending if "conflict" not in row}
@@ -883,7 +966,10 @@ def propagate_types(
                 result["stable"] = True
                 result["proposals"].extend(pending)
                 break
-            before = {ea: quality(ea) for ea in targets} if guard else {}
+            if guard:
+                for ea in targets:
+                    if ea not in baseline:
+                        baseline[ea] = quality(ea)
             rows = _propagate_pass(addrs, direction, False, names, majority)["proposals"]
             result["passes"] += 1
             result["proposals"].extend(dict(row, iteration=i + 1) for row in rows)
@@ -895,14 +981,22 @@ def propagate_types(
                     for row in rows
                 ):
                     raise IDAError("A proposed type could not be verified")
-                for ea in targets:
+                # An intermediate signature can introduce a cast until the next edge is updated.
+                for ea in () if until_stable else targets:
                     new = quality(ea)
-                    if any(a > b for a, b in zip(new, before[ea])):
+                    if any(a > b for a, b in zip(new, baseline[ea])):
                         raise IDAError(
-                            f"Warnings/casts/dereferences increased at {ea:#x}: {before[ea]} to {new}"
+                            f"Warnings/casts/dereferences increased at {ea:#x}: {baseline[ea]} to {new}"
                         )
             if not any(row.get("status") == "applied" or row.get("result", {}).get("ok") for row in rows):
                 break
+        if until_stable and not result["stable"]:
+            raise IDAError("Propagation did not reach a fixed point")
+        if until_stable and guard:
+            for ea, old in baseline.items():
+                new = quality(ea)
+                if any(a > b for a, b in zip(new, old)):
+                    raise IDAError(f"Warnings/casts/dereferences increased at {ea:#x}: {old} to {new}")
 
     if guard:
         return _undoable(result, run)
@@ -915,11 +1009,20 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
     from .transfer_metadata import _type_at
     from .api_decomp_scan import _function_details
 
+    if direction == "both":
+        rows = []
+        for way in ("to_caller", "to_callee"):
+            part = _propagate_pass(addrs, way, preview, names, majority)
+            rows.extend(dict(r, direction=way) for r in part["proposals"])
+        return dict(preview=preview, proposals=rows)
     if direction not in ("to_caller", "to_callee"):
         raise IDAError("Expected to_caller or to_callee")
-    entries, following = _entries(addrs, 0, 100)
-    if following:
-        raise IDAError("At most 100 callers")
+    entries = []
+    following = 0
+    while following is not None:
+        page, following = _entries(addrs, following, 500)
+        entries.extend(page)
+    entries = dict.fromkeys(entries)
     proposals = defaultdict(list)
     for ea in entries:
         operation_progress(ea)
@@ -976,7 +1079,11 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                     if inferred and index not in inferred:
                         continue
                     param_type, param_name = inferred.get(index, (param.type, param.name))
-                    if var.has_user_type or (byref and not param_type.is_ptr()):
+                    if (
+                        (source.v.idx in cf.argidx and _type_at(ea))
+                        or var.has_user_type
+                        or (byref and not param_type.is_ptr())
+                    ):
                         continue
                     typ = param_type.get_pointed_object() if byref else param_type
                     if typ.get_size() != var.width or not var.accepts_type(typ):
@@ -988,7 +1095,8 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                         else None
                     )
                 else:
-                    if not var.has_user_type:
+                    explicit_parameter = source.v.idx in cf.argidx and _type_at(ea) is not None
+                    if not var.has_user_type and not explicit_parameter:
                         continue
                     typ = ti.tinfo_t(var.type())
                     if byref:
@@ -996,7 +1104,9 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                     if typ.get_size() != param.type.get_size():
                         continue
                     key = (dest, index)
-                    name = _role_name(var.name) if names and var.has_user_name else None
+                    name = (
+                        _role_name(var.name) if names and (var.has_user_name or explicit_parameter) else None
+                    )
                 proposals[key].append((str(typ), name, hex(call.ea), index))
     rows, prototypes = [], {}
     for (ea, slot), choices in proposals.items():

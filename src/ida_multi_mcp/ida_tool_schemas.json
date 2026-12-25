@@ -2369,7 +2369,7 @@
   },
   {
     "name": "field_accesses",
-    "description": "Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Does not resolve aliases through arbitrary memory.",
+    "description": "Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Follow unambiguous aliases, embedded fields and constant array offsets. Each path includes the forwarded expression. Does not resolve aliases through arbitrary memory.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2561,7 +2561,7 @@
   },
   {
     "name": "find_tables",
-    "description": "Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records.",
+    "description": "Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records. Set check_functions with explicit fields to flag uncalled functions wholly inside validated records. Review evidence before editing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2602,6 +2602,9 @@
         },
         "alignment": {
           "type": "integer"
+        },
+        "check_functions": {
+          "type": "boolean"
         }
       },
       "required": []
@@ -4028,6 +4031,10 @@
         "token": {
           "type": "string"
         },
+        "fuzzy": {
+          "type": "boolean",
+          "description": "Include mutual, unambiguous cross-build sketch matches for review. Requires fresh exports."
+        },
         "prototypes": {
           "type": "boolean"
         },
@@ -4412,7 +4419,7 @@
   },
   {
     "name": "propagate_types",
-    "description": "Infer types through direct calls and typed callback operands (to_caller). Choose to_caller or to_callee. Preview shows the first pass only. For apply, use rounds=1..10 to repeat until stable. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts.",
+    "description": "Infer types through direct calls and typed callback operands (to_caller). Choose to_caller, to_callee or both. Pass explicit caller addresses or whole=true to include all functions. Preview shows the first pass only. Apply rounds=1..10 or until_stable=true for a fixed point. The default guard requires undo and rolls back on errors or increased warning, raw dereference or cast counts.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4426,6 +4433,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            {
+              "type": "null"
             }
           ]
         },
@@ -4444,14 +4454,18 @@
         "guard": {
           "type": "boolean"
         },
+        "whole": {
+          "type": "boolean"
+        },
+        "until_stable": {
+          "type": "boolean"
+        },
         "majority": {
           "type": "boolean",
           "description": "Allow a strict majority of distinct use sites to resolve conflicting types"
         }
       },
-      "required": [
-        "addrs"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object"

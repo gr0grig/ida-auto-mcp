@@ -12,3 +12,15 @@ ACTION(80) ACTION(81) ACTION(82) ACTION(83) ACTION(84) ACTION(85) ACTION(86) ACT
 ACTION(90) ACTION(91) ACTION(92) ACTION(93) ACTION(94) ACTION(95) ACTION(96) ACTION(97) ACTION(98) ACTION(99)
 ACTION(100) ACTION(101) ACTION(102) ACTION(103) ACTION(104) ACTION(105) ACTION(106) ACTION(107) ACTION(108) ACTION(109)
 ACTION(110) ACTION(111) ACTION(112) ACTION(113) ACTION(114) ACTION(115) ACTION(116) ACTION(117) ACTION(118) ACTION(119)
+
+
+typedef struct Entry { int kind; int amount; } Entry;
+typedef struct Box { int marker; Entry items[3]; } Box;
+__declspec(dllexport) Box ledger = {1};
+API void assign_entry(Entry *p) { p->amount = 37; }
+API void select_entry(Box *box) { Entry *alias=&box->items[2]; assign_entry(alias); }
+API void update_ledger(void) { select_entry(&ledger); }
+API int layer0(Entry *p) { return p->amount; }
+#define LAYER(i,j) API int layer##i(Entry *p) { return layer##j(p)+i; }
+LAYER(1,0) LAYER(2,1) LAYER(3,2) LAYER(4,3) LAYER(5,4) LAYER(6,5) LAYER(7,6) LAYER(8,7) LAYER(9,8) LAYER(10,9) LAYER(11,10) LAYER(12,11) LAYER(13,12)
+__declspec(dllexport) unsigned char weights[8192] = {1,2,3};
