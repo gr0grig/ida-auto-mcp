@@ -6,6 +6,8 @@ The 26 audit entries below refer to line numbers in the 2026-12-25 08:00 wishlis
 
 ## Verification
 
+The [follow-up audit](remaining-recovery-work.md) covers 23 additional requirements and the IDA 9.0–9.5 headless run. The original measurements below remain historical.
+
 Run the [headless selections](recovery-workflows.md#implementation-and-regression-tests) separately for each IDA installation. Keep `IDA_GUI` unset. Set `IDA_TEST_CAPSTONE=1` for instruction decoding. The live tests use a private registry per run. Use the other installation for `IDADIR_OTHER` in the [workload suite](recovery-workflows.md#workload-checks).
 
 Results on 2026-12-25 across revisions through `a18cae8`. The rows below overlap. Counts are separate runs or selections.
@@ -29,7 +31,7 @@ The client recorded all 145 advertised tool names on each version, including 20 
 | 71 | Main-thread response independent of operation progress | 9.2 + 9.5 · `test_busy_and_cancel` · IDALib dispatcher |
 | 113 | Every local and all uses | 9.2 + 9.5 · `test_locals` · count every ctree reference and bind argument to a named parameter |
 | 131 | Correct 177 callback field conventions | 9.2 + 9.5 · `test_table` · all 177 x64 fields and removal of the cast at slot 176 |
-| 134 | Create eight missing entries from two embedded Mach-O images | 9.2 + 9.5 · `test_embedded` · opt-in straight-line entries, matching x86 CPU only |
+| 134 | Create eight missing entries from two embedded Mach-O images | 9.2 + 9.5 · `test_embedded` · opt-in entries, including bounded forward branches in the follow-up audit, matching x86 CPU only |
 | 139/172 | Explicitly discard without saving a damaged session | 9.2 + 9.5 · `test_missing_identity_refresh`, `test_discard`, `test_busy_and_cancel` · live identity reads, real qexit and byte comparison, simulated GUI queue and listener discovery |
 | 159 | Join split string items | 9.2 + 9.5 · `test_strings` · UTF-8 and unreferenced controls |
 | 194 | Restore a lost unaligned store in actual pseudocode | 9.2 + 9.5 · `test_unaligned_store` · lost qword, two real ctree assignments, undo, reopen and byte invalidation |

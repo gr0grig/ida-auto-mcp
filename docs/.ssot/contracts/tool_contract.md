@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-25
-Version: v1.4
+Version: v1.5
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -14,8 +14,9 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Worker SDK selection
 
 - The [worker compatibility module](../../../src/ida_multi_mcp/ida_mcp/compat.py) selects an [SDK adapter](../../../src/ida_multi_mcp/ida_sdk.py) in its own IDA process. The central server never selects a version on behalf of a worker.
-- `server_health` returns the kernel string as `ida_version` and the selected implementation as `sdk_adapter`. The identifiers `ida-9.2` and `ida-9.5` match exact major and minor releases, including patch and service pack variants. Other releases select `generic`. This indicates capability checks, without a claim of full support.
+- `server_health` returns the kernel string as `ida_version` and the selected implementation as `sdk_adapter`. The identifiers `ida-9.0`, `ida-9.1`, `ida-9.2`, `ida-9.3`, `ida-9.4` and `ida-9.5` match exact major and minor releases, including patch and service pack variants. Other releases select `generic`. This indicates capability checks, without a claim of full support.
 - The same tool names and parameter schemas apply to all workers. Version-specific SDK return values are normalized before reaching the tools. A declaration with a populated type and an empty identifier can succeed. Resolving a named header function additionally requires an identifier.
+- IDA 9.0 SP0 accepts an undo record in bytes and lacks a readable action label. Its adapter keeps only the last guarded token within the worker and invalidates it on IDB edits. Later versions verify the top label through the SDK. Neither mechanism is a backup.
 - See [adapter tests](../../../tests/test_compat_fallbacks.py) and [live worker checks](../../../tests/test_coverage_gui.py).
 
 ## Conditional file inputs
@@ -43,6 +44,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - Contexts belong to the owning IDA process and open IDB. Closing the database invalidates all its contexts, including closing and reopening the same file. A changed IDB path or stored input digest also invalidates them before reuse.
 - Contexts survive MCP client reconnects while their IDA process/IDB remains open. They are in-memory state, never pickle files or automatic replayable snapshots. At most 32 contexts may exist per IDB.
 - Execution uses the same restricted builtins and IDA import policy in both modes. Prebound helpers and builtins are refreshed per call. Main-thread serialization applies to context operations as to all IDA calls.
+- With a checkpoint, completed units advance the in-memory cursor. A failed unit blocks automatic continuation. Inspect `actions`, `next_index` and side effects before choosing `retry` for a list item, `skip` for a suspended iteration or item, or `restart` to explicitly replay from the beginning. An exhausted generator after a failure outside a loop requires a restart. `skipped` identifies omitted units even after completion.
 - Failed or cancelled execution may leave partial Python bindings and IDB mutations. `last_status` reports `new`, `running`, `ok`, `error`, or `cancelled`; it does not imply rollback.
 
 Implementation and verification: `src/ida_multi_mcp/ida_mcp/api_python.py`, `src/ida_multi_mcp/plugin/ida_multi_mcp.py`, `tests/test_python_contexts.py`, `tests/test_py_eval_semantics.py`, and `tests/test_plugin_headless_detection.py`.
