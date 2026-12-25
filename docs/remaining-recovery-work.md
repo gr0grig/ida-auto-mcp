@@ -4,7 +4,32 @@ Last updated: 2026-12-25
 
 The [original recovery scenarios](original-scenarios.md) and this follow-up use the 2026-12-25 08:00 edition of `НЕ_ХВАТАЕТ_В_MCP.md`. Parenthesized numbers refer to lines in that document. The original audit of `9286839` reproduced eight gaps outside the repository suite and identified fifteen additional checks. This page records the resulting tests and the supported boundaries. No project-specific headers or dictionaries are required.
 
-## Verification
+## Full GUI and headless regression
+
+The Windows suite collected 1,596 cases per release and mode. Counts below use the latest result for each case, including targeted reruns after fixes. They include shared Python tests. The [tool coverage table](tool-test-coverage.csv) lists one example pytest case per mode for each of the 126 IDA worker tools in the [catalogue](../src/ida_multi_mcp/ida_tool_schemas.json). Coverage requires an observed structured reply without a transport or tool error, except for the two explicit refusals described below. A successful example does not exercise every argument combination.
+
+| IDA | Headless passed / skipped | GUI passed / skipped | Headless tools | GUI tools | Unexpected GUI dialogs on final runs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 9.0 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+| 9.1 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+| 9.2 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+| 9.3 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+| 9.4 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+| 9.5 | 1,590 / 6 | 1,587 / 9 | 124 + 2 refusals | 126 | 0 |
+
+Headless workers rejected `ida_close` and `instance_dialogs` as expected. GUI tests exercised both commands. The three GUI-only cases cover registration, opening and verification, and saving and closing. Six cases require a managed headless session. Three Unix process checks skipped in both Windows modes passed separately under Ubuntu WSL. The [earlier focused matrix](#earlier-focused-verification) lists the 30 directional headless transfer checks.
+
+### What the GUI run checked
+
+The [GUI harness](recovery-workflows.md#gui-dialog-checks) used disposable databases on isolated Windows desktops. Tests checked the desktop name in each worker. On each release the observer attached to 1,487 GUI process launches in the final results. It recorded Qt dialog and modal window show events, including short-lived windows. It logged ordinary progress windows separately. Detection starts at plugin load. Automatic input loading can suppress processor tips before the test starts. The actual calls ran with interactive prompts enabled.
+
+- A preliminary run reproduced prompts for an invalid data reference, a malformed byte pattern and two invalid declaration calls. [Invalid-input tests](../tests/test_dialog_regressions.py) now check rejection, valid calls and persistent Python aliases. They also cover invalid names, warnings and questions.
+- IDA 9.4 displayed eight startup warnings on synthetic x64 PE samples missing unwind information. The assembly fixtures now generate unwind records. The observer still treats these warnings as failures.
+- Some packed databases on 9.4 and 9.5 initially registered without an input name or fingerprint under parallel load. Affected cases passed on fresh launches. The cause of the intermittent startup issue is unresolved. [GUI registration](recovery-workflows.md) reports the incomplete identity and PID so the caller can verify the database before saving.
+- On 9.5, native bitfield accesses can encode bit offsets directly. [Packed record tests](../tests/test_decomp_scan_gui.py) verify the offset and width of unnamed bitfields on x86 and x64 at two optimization levels. The SDK adapter retains the byte-offset fallback for older versions.
+- The [cancellation case](../tests/test_original_cases.py) checks for an unresponsive main thread during a busy loop, cancels the exact operation, runs another Python call and checks responsiveness again. A completed main-thread call now refreshes the status even if the GUI timer has yet to fire.
+
+## Earlier focused verification
 
 Run the [headless workflow](recovery-workflows.md#implementation-and-regression-tests) with a fresh private registry per run. Set `IDA_HEADLESS=1`, set `IDADIR` to the release under test, unset `IDA_GUI` and set `IDA_TEST_CAPSTONE=1`. Every database is disposable. [Snapshot verification](../src/ida_multi_mcp/tools/database.py) uses a separate headless `idat` process on a temporary copy.
 

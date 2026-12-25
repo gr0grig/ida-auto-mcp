@@ -13,6 +13,7 @@ This document is the entry point for the `ida-auto-mcp` documentation.
 - [Recovery workflows, coverage and limits](recovery-workflows.md)
 - [Original recovery scenarios and headless checks by IDA release](original-scenarios.md)
 - [Recovery audit results and cross-version regression matrix](remaining-recovery-work.md)
+- [Headless and GUI test examples for all 126 IDA worker tools](tool-test-coverage.csv)
 - [C++ compiler and target test matrix](compiler-test-matrix.md)
 - [Troubleshooting](troubleshooting.md)
 - [Architecture](architecture.md)
