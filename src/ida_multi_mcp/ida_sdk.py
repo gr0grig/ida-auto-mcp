@@ -272,8 +272,13 @@ class Ida90(Ida91):
                 raise ValueError(f"Invalid type declaration: {text}")
 
         def alignment(obj):
-            rows = t.udt_type_data_t()
-            return rows.effalign if obj.get_udt_details(rows) else 0
+            import ida_pro
+
+            # 9.0 returns the effective alignment through get_size's out parameter.
+            result = ida_pro.uint32_pointer()
+            result.assign(0)
+            obj.get_size(result.cast())
+            return result.value()
 
         def named(library, name):
             item = t.tinfo_t()

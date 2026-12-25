@@ -243,7 +243,9 @@ def test_mixed_versions(build, tmp_path, monkeypatch):
                 return result["structuredContent"]["sdk_adapter"]
 
             adapters = health(left.instance), health(right.instance)
-            assert set(adapters) == {"ida-9.2", "ida-9.5"}
+            expected_adapters = tuple("ida-" + client.python("print(idaapi.get_kernel_version())")
+                                      for client in (left, right))
+            assert adapters == expected_adapters and adapters[0] != adapters[1]
             addr = left.python("print(hex(idc.get_name_ea_simple('read_word')))")
             left.declare(
                 "enum PageIndex { PageZero=0, PageTwo=2 };",

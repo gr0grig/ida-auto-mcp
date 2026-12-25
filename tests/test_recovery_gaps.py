@@ -104,8 +104,13 @@ def test_dataflow_and_export(build, tmp_path, check):
 
             assert all(len(read(fn)["rows"]) == 1 for fn in ["routeA", "routeB"])
             assert read("dynamic")["rows"][0]["value_known"] is False
+            clipped = c.call(
+                "field_accesses", addrs=a["joinRoutes"], argument=0, depth=1, field="value", writes_only=True
+            )
+            assert clipped["truncated"] and not clipped["rows"], clipped
             result = read("joinRoutes")
             assert not result["truncated"] and not result["errors"]
+            assert len({r["path"][0]["site"] for r in result["rows"]}) == 2
             assert len(result["rows"]) == 2 and {r["value"] for r in result["rows"]} == {"14", "25"}, result
         else:
             dest = tmp_path / "view"
@@ -138,8 +143,9 @@ def test_149_index_before_image_base(build, tmp_path):
             return c.call("decomp_scan", kinds="image_base_offset", addrs=a[fn])["findings"]
 
         assert not inspect("getC")
-        assert inspect("getB")
-        assert inspect("getA"), c.code("getA")
+        for name in ("getA", "getB"):
+            findings = inspect(name)
+            assert len(findings) == 1 and "target 0x180003000" in findings[0]["evidence"], findings
 
 
 def test_184_prototypes_from_bodies(build):
@@ -641,6 +647,8 @@ useSlots endp""",
 
         r = status()
         assert r["active"] == 11 and r["encoded_bytes"] > 1000 and not r["inactive"], r
+        refused = c.call("resolve_virtual_call", site=sites[-1], table="BaseTable", preview=False)
+        assert not refused["applied"] and status()["active"] == 11
         code = c.call("decompile", addr=ea)["code"]
         assert code.count("->init(") == 10 and "->other(" in code, code
         c.python("import ida_typeinf as ti\nassert ti.del_named_type(None,'OtherTable',ti.NTF_TYPE)")
