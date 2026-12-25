@@ -31,6 +31,48 @@ _STATIC_IDA_TOOLS_PATH = Path(__file__).parent / "ida_tool_schemas.json"
 _STATIC_IDA_TOOLS: list[dict] | None = None
 
 
+def _script_arguments(arguments):
+    """Read opted-in local inputs in the stdio process, never inside IDA."""
+    if not ({"script_file", "data_file"} & arguments.keys()):
+        return arguments
+    directory = os.getenv("IDA_AUTO_MCP_SCRIPT_DIR")
+    if not directory or not Path(directory).is_absolute():
+        raise ValueError("Configure an absolute IDA_AUTO_MCP_SCRIPT_DIR on the MCP server")
+    base = Path(directory).resolve(strict=True)
+    args = arguments.copy()
+    for key, field, suffix in (("script_file", "code", ".py"), ("data_file", "data", ".json")):
+        if key not in args:
+            continue
+        name = args.pop(key)
+        if field in args:
+            raise ValueError(f"Pass either {key} or {field}")
+        if (not isinstance(name, str) or any(c in name for c in "/\\:\0")
+                or Path(name).suffix.lower() != suffix):
+            raise ValueError(f"Expected a single {suffix} filename in the configured directory")
+        path = (base / name).resolve(strict=True)
+        if path.parent != base or not path.is_file():
+            raise ValueError("Expected a regular file in the configured directory")
+        with path.open("rb") as f:
+            raw = f.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError(f"{key} exceeds 1 MiB")
+        text = raw.decode("utf-8-sig")
+        args[field] = json.loads(text) if field == "data" else text
+        if field == "data" and not isinstance(args[field], (dict, list)):
+            raise ValueError("Expected a JSON object or array")
+    return args
+
+
+def _script_schema(schema):
+    if not os.getenv("IDA_AUTO_MCP_SCRIPT_DIR"):
+        return
+    inputs = schema["inputSchema"]
+    inputs["required"] = [key for key in inputs.get("required", []) if key != "code"]
+    inputs["oneOf"] = [{"required": ["code"]}, {"required": ["script_file"]}]
+    inputs["properties"]["script_file"] = dict(type="string", description="UTF-8 .py filename under IDA_AUTO_MCP_SCRIPT_DIR instead of code. Max 1 MiB.")
+    inputs["properties"]["data_file"] = dict(type="string", description="UTF-8 .json object or array filename in the same folder instead of data. Max 1 MiB.")
+
+
 def _load_static_ida_tools() -> list[dict]:
     """Read the installed catalogue when rebuilding the tools/list cache."""
     global _STATIC_IDA_TOOLS
@@ -414,6 +456,11 @@ class IdaMultiMcpServer:
                         "isError": True,
                     }
 
+                if name == "py_eval":
+                    try:
+                        arguments = _script_arguments(arguments)
+                    except (ValueError, OSError, RecursionError) as exc:
+                        return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
                 ida_response = self.router.route_request("tools/call", {
                     "name": name,
                     "arguments": arguments
@@ -967,6 +1014,7 @@ class IdaMultiMcpServer:
 
             # Append warnings to specific tool descriptions
             if schema.get("name") == "py_eval":
+                _script_schema(schema)
                 schema["description"] = (
                     schema.get("description", "") +
                     _SINGLE_THREAD_WARNING +
@@ -1029,6 +1077,7 @@ class IdaMultiMcpServer:
 
                 # Append warnings to specific tool descriptions
                 if tool.get("name") == "py_eval":
+                    _script_schema(tool_schema)
                     tool_schema["description"] = (
                         tool_schema.get("description", "") +
                         _SINGLE_THREAD_WARNING +

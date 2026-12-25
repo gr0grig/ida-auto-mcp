@@ -174,3 +174,23 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea"} <= set(result["findings"]["items"]["properties"])
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
     assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])
+
+
+def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "test.py").write_text("print(mcp_data)", encoding="utf-8-sig")
+    (folder / "тест.json").write_text('{"label":"имя"}', encoding="utf-8")
+    args = {"script_file": "test.py", "data_file": "тест.json"}
+    monkeypatch.delenv("IDA_AUTO_MCP_SCRIPT_DIR", raising=False)
+    with pytest.raises(ValueError):
+        server_mod._script_arguments(args)
+    monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(folder))
+    assert server_mod._script_arguments(args) == dict(code="print(mcp_data)", data={"label": "имя"})
+    for key, value in (("script_file", "../test.py"), ("script_file", str(folder / "test.py")),
+                       ("data", {}), ("code", "0"), ("data_file", "test.py")):
+        with pytest.raises(ValueError):
+            server_mod._script_arguments({**args, key: value})
+    (folder / "test.py").write_bytes(b"a" * (1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="1 MiB"):
+        server_mod._script_arguments(args)

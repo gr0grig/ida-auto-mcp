@@ -1725,7 +1725,7 @@
   },
   {
     "name": "edit_func",
-    "description": "Preview or apply resize, delete (remove function metadata), append_tail or remove_tail. addr must be an entry, end is exclusive. No instruction or byte deletion.",
+    "description": "Preview or apply move_start (new_start), resize (end), delete (remove function metadata), append_tail or remove_tail. addr must be an entry, end is exclusive. No instruction or byte deletion.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1743,6 +1743,9 @@
         },
         "preview": {
           "type": "boolean"
+        },
+        "new_start": {
+          "type": "string"
         }
       },
       "required": [

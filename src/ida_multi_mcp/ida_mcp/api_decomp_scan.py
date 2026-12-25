@@ -1316,9 +1316,10 @@ class Inspection:
                 uses[e.v.idx].append(self.anchor(e))
             elif e.op == hx.cot_num and base and "image_base_offset" in self.selected:
                 value = _number(e)
+                parent = self.parents.get(e.index)
                 if (value is not None and 0x1000 <= value < BAD - base and not ida_bytes.is_mapped(value)
-                        and ida_bytes.is_head(ida_bytes.get_flags(base + value))
-                        and ida_name.get_ea_name(base + value)):
+                        and parent is not None and parent.op in (hx.cot_add, hx.cot_idx)
+                        and ida_bytes.is_mapped(base + value)):
                     self.add("image_base_offset", self.anchor(e), f"Possible RVA {hex(value)} points to {hex(base + value)}")
             elif e.op == hx.cot_call and e.x.op == hx.cot_obj:
                 typ = _declared_type(e.x.obj_ea)
@@ -2658,9 +2659,14 @@ def _hidden_rows(start, end):
     # Decode only as evidence. Never call create_insn or mutate item boundaries.
     candidates = set()
     if ida_ida.inf_get_procname() == "metapc":
-        buf = ida_bytes.get_bytes(start, min(end + 4, ida_segment.getseg(start).end_ea) - start)
+        buf = ida_bytes.get_bytes(start, min(end + 12, ida_segment.getseg(start).end_ea) - start)
         if buf:
-            for match in re.finditer(rb"\x55(?:\x48)?(?:\x8b\xec|\x89\xe5)", buf):
+            patterns = [rb"\x55(?:\x48)?(?:\x8b\xec|\x89\xe5)"]
+            if ida_ida.inf_is_64bit():
+                # Small leaf routines can omit the frame entirely. Require an
+                # adjacent pointer store after a RIP-relative address load.
+                patterns.append(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d].{4}[\x48-\x4f]\x89")
+            for match in re.finditer(b"|".join(patterns), buf, re.DOTALL):
                 if start + match.start() < end:
                     candidates.add(start + match.start())
     for ea in idautils.Heads(start, end):
@@ -2677,7 +2683,7 @@ def _hidden_rows(start, end):
             pos += length
         else:
             yield Finding(rule="hidden_function", status="review", function=None, ea=hex(ea),
-                          end_ea=hex(pos), evidence="Executable data or unknown bytes with a frame prologue or xref and three decodable instructions")
+                          end_ea=hex(pos), evidence="Executable data or unknown bytes with an entry pattern or xref and three decodable instructions")
 
 
 def _audit_page(start, count, offset, limit, reviews, rules):

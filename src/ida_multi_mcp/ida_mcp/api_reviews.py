@@ -50,10 +50,10 @@ def _range_digest(start, end):
     return [start, end, digest.hexdigest()]
 
 
-def _entity(ea, detailed, cache):
+def _entity(ea, detailed, cache, legacy=False):
     func = ida_funcs.get_func(ea)
     start = func.start_ea if func else ida_bytes.get_item_head(ea)
-    key = (start, detailed)
+    key = (start, detailed, legacy)
     if key in cache:
         return cache[key]
     name = ida_name.get_ea_name(start)
@@ -75,7 +75,7 @@ def _entity(ea, detailed, cache):
         if cf:
             cf.get_pseudocode()
             state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}).items()
-                          if k != "pseudocode"})
+                          if legacy or k != "pseudocode"})
         else:
             state.append("decompilation unavailable")
     digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
@@ -83,7 +83,7 @@ def _entity(ea, detailed, cache):
     return digest
 
 
-def _components(row, related, cache):
+def _components(row, related, cache, legacy=False):
     addresses = {int(row[k], 16) for k in ("function", "ea", "global_ea") if row.get(k)}
     addresses.update(related)
     evidence = [row["evidence"], row["status"]]
@@ -91,10 +91,14 @@ def _components(row, related, cache):
         evidence.append(_range_digest(int(row["ea"], 16), int(row["end_ea"], 16)))
     parts = {"evidence": hashlib.sha256(json.dumps(evidence).encode()).hexdigest()}
     for ea in sorted(addresses):
-        refs = sorted((x.frm, x.type, _entity(x.frm, False, cache)) for x in idautils.XrefsTo(ea, 0))
-        parts[f"entity:{ea:#x}"] = _entity(ea, True, cache)
+        refs = sorted((x.frm, x.type, _entity(x.frm, False, cache, legacy)) for x in idautils.XrefsTo(ea, 0))
+        entity = _entity(ea, True, cache, legacy)
+        if legacy:
+            evidence.append((ea, entity, refs))
+            continue
+        parts[f"entity:{ea:#x}"] = entity
         parts[f"references:{ea:#x}"] = hashlib.sha256(json.dumps(refs).encode()).hexdigest()
-    return parts
+    return hashlib.sha256(json.dumps(evidence).encode()).hexdigest() if legacy else parts
 
 
 class ReviewFilter:
@@ -111,9 +115,9 @@ class ReviewFilter:
         record = self.records.get(key)
         if record is None:
             return True
-        current = _components(row, record["related"], self.cache)
         previous = record.get("components")
-        accepted = current == previous
+        current = _components(row, record["related"], self.cache, legacy=previous is None)
+        accepted = current == (previous if previous is not None else record.get("fingerprint"))
         if not accepted:
             row["changed_components"] = ([k for k in current if current[k] != previous.get(k)]
                                          if previous else ["legacy review needs verification"])

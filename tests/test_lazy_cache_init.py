@@ -354,3 +354,31 @@ class TestApiModifyCacheInvalidation:
         assert result[0]["end"] == "0x1010"
         api_modify.invalidate_funcs_cache.assert_called_once()
         api_modify.invalidate_globals_cache.assert_called_once()
+
+
+def test_only_dismiss_current_known_warning(ida_mcp_modules, monkeypatch):
+    core, _ = ida_mcp_modules
+    app, dialog, label, ok, cancel = (MagicMock() for _ in range(5))
+    widgets = MagicMock()
+    widgets.QApplication.instance.return_value = app
+    monkeypatch.setitem(sys.modules, "PySide6", types.SimpleNamespace(QtWidgets=widgets))
+    app.topLevelWidgets.return_value = [dialog]
+    app.activeModalWidget.return_value = dialog
+    dialog.windowTitle.return_value = "Warning"
+    label.text.return_value = "Decompilation failure:\ninvalid argument"
+    ok.text.return_value, cancel.text.return_value = "OK", "Cancel"
+    buttons = [ok]
+    dialog.findChildren.side_effect = lambda cls: [label] if cls == widgets.QLabel else buttons
+    row, = core._modal_dialogs("")["dialogs"]
+    assert row["dismissible"]
+    buttons.append(cancel)
+    assert "error" in core._modal_dialogs(row["token"])
+    buttons.pop()
+    label.text.return_value = "Overwrite database?"
+    assert not core._modal_dialogs("")["dialogs"][0]["dismissible"]
+    assert "error" in core._modal_dialogs(row["token"])
+    ok.click.assert_not_called()
+    label.text.return_value = "Decompilation failure:\ninvalid argument"
+    assert core._modal_dialogs(row["token"])["dismissed"] == row["token"]
+    ok.click.assert_called_once()
+    cancel.click.assert_not_called()

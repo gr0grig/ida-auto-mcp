@@ -171,14 +171,22 @@ def apply_annotations(
 
 @tool
 @idasync
-def edit_func(addr: str, action: str, end: str = "", tail_start: str = "", preview: bool = True) -> dict:
-    """Preview or apply resize, delete (remove function metadata), append_tail or remove_tail. addr must be an entry, end is exclusive. No instruction or byte deletion."""
+def edit_func(addr: str, action: str, end: str = "", tail_start: str = "", preview: bool = True, new_start: str = "") -> dict:
+    """Preview or apply move_start (new_start), resize (end), delete (remove function metadata), append_tail or remove_tail. addr must be an entry, end is exclusive. No instruction or byte deletion."""
     ea = parse_address(addr)
     func = _entry(ea)
     chunks = list(idautils.Chunks(ea))
     start = parse_address(tail_start) if tail_start else ea
     stop = parse_address(end) if end else None
-    if action not in {"resize", "delete", "append_tail", "remove_tail"}:
+    destination = parse_address(new_start) if new_start else ea
+    if bool(new_start) != (action == "move_start"):
+        raise IDAError("Use new_start only with move_start")
+    if action == "move_start":
+        if (destination >= func.end_ea or destination < ida_segment.getseg(ea).start_ea
+                or not ida_bytes.is_code(ida_bytes.get_flags(destination))
+                or (destination < ea and ida_funcs.get_fchunk(destination))):
+            raise IDAError("Expected an instruction in the same segment outside other functions")
+    if action not in {"move_start", "resize", "delete", "append_tail", "remove_tail"}:
         raise IDAError("Unknown function edit")
     if bool(tail_start) != action.endswith("_tail") or bool(end) != (action in {"resize", "append_tail"}):
         raise IDAError("Pass tail_start for tail edits and end only for resize or append_tail")
@@ -193,7 +201,9 @@ def edit_func(addr: str, action: str, end: str = "", tail_start: str = "", previ
         if action == "append_tail" and start in dict(chunks):
             raise IDAError("Chunk already belongs to this function")
     if not preview:
-        if action == "resize":
+        if action == "move_start":
+            ok = ida_funcs.set_func_start(ea, destination) == ida_funcs.MOVE_FUNC_OK
+        elif action == "resize":
             ok = ida_funcs.set_func_end(ea, stop)
         elif action == "delete":
             ok = ida_funcs.del_func(ea)
@@ -205,8 +215,9 @@ def edit_func(addr: str, action: str, end: str = "", tail_start: str = "", previ
             raise IDAError(f"IDA rejected {action}")
         api_core.invalidate_funcs_cache()
         hx.mark_cfunc_dirty(ea)
-    after = list(idautils.Chunks(ea)) if ida_funcs.get_func(ea) else []
-    verified = {"resize": dict(after).get(ea) == stop, "delete": not after,
+    current = ea if preview else destination
+    after = list(idautils.Chunks(current)) if ida_funcs.get_func(current) else []
+    verified = {"move_start": destination in dict(after), "resize": dict(after).get(ea) == stop, "delete": not after,
                 "append_tail": (start, stop) in after, "remove_tail": start not in dict(after)}
     return dict(addr=hex(ea), action=action, applied=not preview, ok=preview or verified[action],
                 before=[[hex(a), hex(b)] for a, b in chunks], current=[[hex(a), hex(b)] for a, b in after])

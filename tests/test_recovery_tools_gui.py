@@ -190,3 +190,52 @@ def test_type_readback(build):
                        signature="int __cdecl sample(int value)", caller_limit=1, verify_locals=True))
         assert row["ok"] and len(row["local_comparison"]) == 2 and row["more_callers"]
         assert all("changes" in r for r in row["local_comparison"])
+
+
+def test_audit_evidence(build):
+    with gui(build("decomp_callsite", "x64"), create=True) as (c, path):
+        target = "0x50000000"
+        c.call("segments", action="create", start=target, end="0x50001000", name="fixture_code",
+               permissions="rx", segment_class="CODE", preview=False)
+        c.python("ida_bytes.patch_bytes(0x50000000, bytes.fromhex('488d0500000000488901488bc1c3'))\n"
+                 "assert ida_bytes.create_byte(0x50000000, 14)")
+        hidden = c.scan(kinds="hidden_function", code_start=target)
+        assert any(row["ea"] == target for row in hidden["findings"]), hidden
+        assert c.python(f"print(ida_bytes.is_data(ida_bytes.get_flags({target})))") == "True"
+        c.declare("struct Owner { int first; int second; int third; };")
+        c.call("segments", action="create", start="0x51000000", end="0x51001000",
+               name="fixture_data", preview=False)
+        c.python("assert idc.SetType(0x51000000,'struct Owner')")
+        row, = c.call("set_type", edits=dict(kind="global", addr="0x51000000", ty="Owner *"))
+        assert row["declaration_verified"] and not row["layout_matches"] and not row["ok"]
+        assert c.scan(kinds="item_size_mismatch", global_start="0x51000000")["findings_total"] == 1
+        assert c.python("print(hasattr(ida_funcs,'MOVE_FUNC_OK'))") == "True"
+
+
+def test_script_and_boundaries(build, tmp_path, monkeypatch):
+    folder = tmp_path / "fixtures"
+    folder.mkdir()
+    (folder / "test.py").write_text("print(mcp_data['label'])", encoding="utf-8")
+    (folder / "data.json").write_text('{"label":"ёж"}', encoding="utf-8")
+    monkeypatch.setenv("IDA_AUTO_MCP_SCRIPT_DIR", str(folder))
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        out = c.call("py_eval", script_file="test.py", data_file="data.json")
+        assert out["stdout"].strip() == "ёж"
+        addr = exports(c)["one_value"]
+        # 9.5 accepts angle brackets that 9.2 rejects. A collision fails on both.
+        c.python(f"ida_name.set_name({addr}, 'bad<name>', ida_name.SN_CHECK)")
+        other = exports(c)["three_values"]
+        assert c.python(f"print(ida_name.set_name({addr}, ida_name.get_ea_name({other}), ida_name.SN_CHECK))") == "False"
+        assert not c.call("instance_dialogs")["dialogs"]
+        c.call("segments", action="create", start="0x50000000", end="0x50001000", name="fixture_code",
+               permissions="rx", segment_class="CODE", preview=False)
+        c.python("import ida_ua\nbase=0x50000000\n"
+                 "ida_bytes.patch_bytes(base, bytes.fromhex('909090c3'))\n"
+                 "ida_bytes.patch_bytes(base+32, bytes.fromhex('90c3'))\n"
+                 "for i in [0,1,2,3,32,33]: ida_ua.create_insn(base+i)\n"
+                 "assert ida_funcs.add_func(base,base+4)")
+        assert c.call("edit_func", addr="0x50000000", action="move_start", new_start="0x50000001", preview=False)["ok"]
+        assert c.call("edit_func", addr="0x50000001", action="resize", end="0x50000003", preview=False)["ok"]
+        assert c.call("edit_func", addr="0x50000001", action="append_tail", tail_start="0x50000020",
+                      end="0x50000022", preview=False)["ok"]
+        assert c.call("edit_func", addr="0x50000001", action="remove_tail", tail_start="0x50000020", preview=False)["ok"]
