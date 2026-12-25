@@ -5,7 +5,9 @@ Status: Active
 
 The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Select the intended GUI database, check its identity and use a single writer. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
 
-Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.6](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
+Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.7](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
+
+On Windows, opening a local packed IDB manually can trigger one automatic GUI restart if IDA fails to load the root node. The [startup checks](.ssot/contracts/registry_contract.md#registration-identity) run before MCP registration. A restart changes the PID and instance ID. Select the new registration for the same path. The helper uses `python.exe` from the IDAPython base installation. If it cannot start, the GUI stays open. Manually entered edits disarm this recovery, even when reverted.
 
 If `gui_open` returns `registration_missing_identity`, the GUI process registered its database path without a usable input name or digest. The [router](../src/ida_multi_mcp/tools/database.py) returns the PID and path and leaves that process alone. Check `instance_register` against the same PID. Verify the packed file with `idb_verify` on a disposable copy before saving from an uncertain session. Do not force a second open of a live IDB. The [identity test](../tests/test_original_cases.py) checks this response and recovery after a successful metadata refresh.
 
@@ -171,13 +173,13 @@ Leave `IDA_GUI` unset. Set `MSVC_X86_BIN`, `IDADIR`, `IDA_HEADLESS=1` and a priv
 
 ## GUI dialog checks
 
-Use disposable databases on a separate Windows desktop. Install pywin32 in the test interpreter. Configure the compiler paths as for the headless suite. Select one installed release at a time. On a machine with a separate license for each installation, the [license launcher](../scripts/with_ida_license.ps1) checks the backup, runs the test block synchronously and restores the primary file. Keep its block open until every child exits.
+Use disposable databases on a separate Windows desktop. Install pywin32 and psutil in the test interpreter. Configure the compiler paths as for the headless suite. Select one installed release at a time. On a machine with a separate license for each installation, the [license launcher](../scripts/with_ida_license.ps1) checks the backup, runs the test block synchronously and restores the primary file. Keep its block open until every child exits.
 
 ```powershell
 Remove-Item Env:IDA_HEADLESS -ErrorAction SilentlyContinue
 .\scripts\with_ida_license.ps1 -Version 9.2 -Run {
     $env:IDA_GUI = Join-Path $env:IDADIR 'ida.exe'
-    python scripts/ida_gui_tests.py -q tests/test_dialog_regressions.py tests/test_gui_exit.py
+    python scripts/ida_gui_tests.py -q tests/test_dialog_regressions.py tests/test_gui_exit.py tests/test_manual_reopen.py
     if ($LASTEXITCODE) { throw "GUI checks failed" }
 }
 ```
