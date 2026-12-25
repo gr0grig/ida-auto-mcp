@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-25
-Version: v1.2
+Version: v1.3
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -10,6 +10,13 @@ This contract defines the central MCP server's tool schema federation and large-
 - IDA tools expose `instance_id` as a required input.
 - For client compatibility, the output schema must be object-compatible.
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
+
+## Worker SDK selection
+
+- The [worker compatibility module](../../../src/ida_multi_mcp/ida_mcp/compat.py) selects an [SDK adapter](../../../src/ida_multi_mcp/ida_sdk.py) in its own IDA process. The central server never selects a version on behalf of a worker.
+- `server_health` returns the kernel string as `ida_version` and the selected implementation as `sdk_adapter`. The identifiers `ida-9.2` and `ida-9.5` match exact major and minor releases, including patch and service pack variants. Other releases select `generic`. This indicates capability checks, without a claim of full support.
+- The same tool names and parameter schemas apply to all workers. Version-specific SDK return values are normalized before reaching the tools. A declaration with a populated type and an empty identifier can succeed. Resolving a named header function additionally requires an identifier.
+- See [adapter tests](../../../tests/test_compat_fallbacks.py) and [live worker checks](../../../tests/test_coverage_gui.py).
 
 ## Conditional file inputs
 [Server-side input resolution](../../../src/ida_multi_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
