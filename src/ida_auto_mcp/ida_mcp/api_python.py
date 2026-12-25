@@ -25,7 +25,7 @@ import ida_typeinf
 import ida_xref
 
 from .rpc import tool, unsafe
-from .sync import idasync, CancelledError
+from .sync import idasync, CancelledError, IDASyncError
 from .utils import parse_address, get_function
 from ..identity import read_input_fingerprint
 
@@ -133,10 +133,12 @@ def py_context(
 
 
 def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=0):
-    if level == 0 and module_name in ("json", "re"):
+    if level == 0 and module_name in ("json", "re", "time"):
         import json
         import re
         from types import SimpleNamespace
+        if module_name == "time":
+            return SimpleNamespace(time=time.time, monotonic=time.monotonic, perf_counter=time.perf_counter)
         if module_name == "json":
             return SimpleNamespace(loads=json.loads, dumps=json.dumps, JSONDecodeError=json.JSONDecodeError)
         return SimpleNamespace(**{key: getattr(re, key) for key in (
@@ -147,7 +149,7 @@ def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=
     if level != 0 or not any(module_name.startswith(p) for p in allowed_prefixes):
         raise ImportError(
             f"Module '{module_name}' is not allowed in py_eval. "
-            "Only IDA modules (ida_*, idaapi, idautils, idc) are permitted."
+            "Use IDA modules (ida_*, idaapi, idautils, idc), json, re or time. Pass input as data (mcp_data)."
         )
     try:
         return __import__(module_name, globals, locals, fromlist, level)
@@ -493,11 +495,14 @@ def py_eval(
     checkpoint: Annotated[str, "Context job name. With list data run code per mcp_item and mcp_index. Without data resume ordinary for/while loops in memory. Repeat identical input to continue."] = "",
     checkpoint_action: Annotated[str, "resume continues completed batches. After an interrupted unit inspect side effects before retry (list only) or skip. restart explicitly repeats the entire script in the same context."] = "resume",
     batch_size: Annotated[int, "Checkpoint items per call (1..1000)"] = 100,
-    timeout_sec: Annotated[int, "Optional per-call timeout in seconds (1..240), otherwise the server default"] = 15,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
-    Use mcp_data for structured input, json.loads/dumps and re for in-memory processing.
+    Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
+    Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
+    Use sorted(__builtins__) for available builtins. After edits use
+    ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.
     Use save_as with a context to retain the native result and return a bounded summary.
     For a checkpoint supply context_id. Without data the script pauses at
     loop boundaries before timeout or after batch_size iterations. Repeat until
@@ -727,7 +732,7 @@ def py_eval(
         import traceback
         if context is not None:
             context["last_status"] = "cancelled" if isinstance(exc, CancelledError) else "error"
-        if isinstance(exc, CancelledError):
+        if isinstance(exc, (CancelledError, IDASyncError)):
             raise
 
         result = {
@@ -736,6 +741,9 @@ def py_eval(
             "stdout": stdout_capture.getvalue(),
             "stderr": stderr_capture.getvalue() + traceback.format_exc(),
         }
+        if (isinstance(exc, NameError) and getattr(exc, "name", "") == "open"
+                or isinstance(exc, AttributeError) and getattr(exc, "name", "") in ("load", "dump")):
+            result["stderr"] += "Pass structured JSON via data (mcp_data). Use json.loads/dumps in memory.\n"
         if context is not None:
             result["context_id"] = context_id
         return result

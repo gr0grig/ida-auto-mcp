@@ -58,7 +58,7 @@ def test_stats_and_reconfirm(build):
         )
         (reopened,) = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
         assert reopened["review_state"] == "reopened"
-        confirmed = c.call("review_batch", reconfirm=[decision["review_id"]])
+        confirmed = c.call("review_batch", reconfirm=[decision["review_id"]], verbose=True)
         assert confirmed["reviews"][0]["note"] == "Reviewed example"
         assert not c.scan(addrs=addr, kinds="placeholder_name")["findings"]
 

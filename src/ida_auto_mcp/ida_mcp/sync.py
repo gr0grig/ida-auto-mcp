@@ -297,6 +297,9 @@ def idasync(f):
     access (e.g., decompilation), we now use a single decorator.
     """
 
+    import inspect
+    signature = inspect.signature(f)
+
     @functools.wraps(f)
     def wrapper(*args, **kwargs):
         ff = functools.partial(f, *args, **kwargs)
@@ -304,10 +307,12 @@ def idasync(f):
         timeout_override = _normalize_timeout(
             getattr(f, "__ida_mcp_timeout_sec__", None)
         )
-        if f.__name__ in {"decomp_scan", "py_eval", "recovery_stats"} and "timeout_sec" in kwargs:
-            value = kwargs["timeout_sec"]
-            if type(value) is not int or not 1 <= value <= 240:
-                raise IDAError("timeout_sec must be an integer from 1 to 240")
+        if "timeout_sec" in signature.parameters:
+            # One bound argument controls both the watchdog and cooperative checkpoints.
+            bound = signature.bind_partial(*args, **kwargs)
+            value = bound.arguments.get("timeout_sec", signature.parameters["timeout_sec"].default)
+            if type(value) is not int or not 1 <= value <= 900:
+                raise IDAError("timeout_sec must be an integer from 1 to 900")
             timeout_override = value
         return sync_wrapper(ff, timeout_override)
 

@@ -120,7 +120,9 @@ Use `calling_convention` to compare declared and effective call types, and `tabl
 
 Use `review_drafts(items=...)` for up to 100 live findings. The tool revalidates the evidence without accepting it. Optional `templates` override the guidance by rule or category. The supported categories are `stl`, `crt`, `funclet`, `library` and `other`. Inspect the evidence, replace the suggested text with a specific reason and submit only justified decisions.
 
-Keep individual reasons with `review_batch(items=...)`. To revalidate reopened findings with existing notes, pass `reconfirm=[review_id, ...]` instead. A missing or ambiguous match fails. Recheck the underlying evidence first.
+Keep individual reasons with `review_batch(items=...)`. To revalidate reopened findings with existing notes, pass `reconfirm=[review_id, ...]` instead. A missing or ambiguous match fails the atomic batch. Set `partial=true` to record valid findings and inspect indexed stale, ambiguous and duplicate rows. Use `verbose=true` for full notes. Recheck the underlying evidence first.
+
+Pass `timeout_sec` explicitly for large operations. Example values are 120 for normal batches, 600 for large functions and 900 for the largest local renames. This applies to `py_eval`, `review_finding`, `review_batch`, `decomp_scan`, `recovery_stats`, `rename`, `apply_annotations`, `set_type`, `list_locals`, `declare_type` and `decompile`. Set the client's transport timeout higher. A timeout does not imply rollback. Check `operation_status` and read back changes before retrying. Use fresh ctrees for verification. A call to `ida_hexrays.decompile` in Python may return cached names unless `DECOMP_NO_CACHE` is set.
 
 ## Regression evidence on 2026-12-25
 

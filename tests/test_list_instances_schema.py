@@ -27,6 +27,17 @@ class _DummyRegistry:
 
 
 class TestListInstancesStructuredContent(unittest.TestCase):
+    def test_k1_same_binary_distinct_databases(self):
+        from ida_auto_mcp.tools import management
+        registry = _DummyRegistry()
+        first = registry._instances["siod"]
+        first["idb_path"] = "C:/first/copy.i64"
+        registry._instances["next"] = dict(first, idb_path="C:/second/copy.i64")
+        management.set_registry(registry)
+        rows = management.list_instances()["instances"]
+        self.assertEqual(len({r["binary_path"] for r in rows}), 1)
+        self.assertEqual({r["idb_path"] for r in rows}, {"C:/first/copy.i64", "C:/second/copy.i64"})
+
     def test_list_instances_returns_object_not_array(self):
         from ida_auto_mcp.tools import management
 

@@ -126,7 +126,7 @@ def _annotation(item, dry_run, policy, reserved, protected_batch=False):
             edits.pop("ty")
         else:
             type_edit = dict(addr=hex(ea), kind="global", ty=edits["ty"])
-    protected = {"func_comment": bool(before.get("func_comment")), "name": ida_bytes.has_user_name(flags), "comment": bool(before["comment"]),
+    protected = {"func_comment": bool(before.get("func_comment")), "name": ida_bytes.has_user_name(flags) and "expected_name" not in item, "comment": bool(before["comment"]),
                  "ty": ida_nalt.is_userti(ea), "signature": ida_nalt.is_userti(ea)}
     conflicts = [k for k in edits if protected.get(k)]
     row = dict(addr=hex(ea), before=before, changes=edits, conflicts=conflicts, applied=[], ok=True)
@@ -181,9 +181,10 @@ def _annotation(item, dry_run, policy, reserved, protected_batch=False):
 @idasync
 def apply_annotations(
     items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), preserve_locals and caller_limit (0..500 for signature changes), ty (global), library, noreturn, comment (instruction), func_comment."],
-    dry_run: bool = True, on_conflict: str = "skip", undo_on_error: bool = False,
+    dry_run: Annotated[bool, "Defaults to true (preview only). Pass false to write."] = True, on_conflict: str = "skip", undo_on_error: bool = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
 ) -> dict:
-    """Preview or apply per-address annotations. skip protects existing user names, types and comments. overwrite replaces them. With undo_on_error=true require an IDA undo point and attempt rollback on a failed row. Check rolled_back. Pass undo_token to undo_annotations before any other edits."""
+    """Preview by default. Pass dry_run=false to write. skip protects user names unless expected_name matches, and always protects existing types and comments. overwrite replaces them. With undo_on_error=true require an IDA undo point and attempt rollback on a failed row. Check rolled_back. Pass undo_token to undo_annotations before any other edits."""
     if not 1 <= len(items) <= 100 or on_conflict not in ("skip", "overwrite"):
         raise IDAError("Expected 1..100 items and skip or overwrite")
     rows, reserved = [], set()
@@ -204,11 +205,22 @@ def apply_annotations(
         if token and not rows[-1]["ok"]:
             break
     result = dict(dry_run=dry_run, ok=all(row["ok"] for row in rows), results=rows)
+    if dry_run:
+        for row in rows:
+            row["would_apply"] = list(row["changes"]) if row.get("ok") else []
+            row["valid"] = row.pop("ok")
+            row["status"] = "preview" if row["valid"] else "blocked"
+        result.update(valid=result.pop("ok"), status="preview", hint="No writes. Pass dry_run=false to apply.", applied_count=0)
+    else:
+        result.update(status="completed" if result["ok"] else "failed",
+                      applied_count=sum(bool(row.get("applied")) for row in rows))
     if token and compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo):
         if result["ok"]:
             result["undo_token"] = token
         else:
             result["rolled_back"] = _undo(token)
+            if result["rolled_back"]:
+                result.update(status="rolled_back", applied_count=0)
     elif token:
         result.update(rolled_back=False, undo_unavailable=True)
     return result
@@ -360,8 +372,8 @@ def segments(action: str = "list", start: str = "", end: str = "", name: str = "
 
 @tool
 @idasync
-def rename_field(struct: str, field: str, name: str, preview: bool = True) -> dict:
-    """Rename one direct field of a named structure or union. Verify that every member retains its bit offset, size and type."""
+def rename_field(struct: str, field: str, name: str, preview: Annotated[bool, "Defaults to true. Use false to write."] = True) -> dict:
+    """Preview by default. Pass preview=false to rename one direct field of a named structure or union. Verify that every member retains its bit offset, size and type."""
     owner = get_type_by_name(struct)
     if not owner.is_udt() or not name or name != ida_name.validate_name(name, ida_name.VNT_IDENT):
         raise IDAError("Expected a named structure or union and a valid member name")
@@ -379,7 +391,9 @@ def rename_field(struct: str, field: str, name: str, preview: bool = True) -> di
         api_types._invalidate_type_users()
         if api_types._member_layout(get_type_by_name(struct)) != expected:
             raise IDAError("Member layout readback mismatch")
-    return dict(ok=True, applied=not preview, struct=struct, old=field, name=name, bit_offset=offset)
+    return dict(ok=True, applied=not preview, preview=preview, status="preview" if preview else "applied",
+                hint="No writes. Pass preview=false to rename." if preview else "",
+                struct=struct, old=field, name=name, bit_offset=offset)
 
 
 @tool

@@ -97,6 +97,7 @@ def _loaded_api_python():
         sys.modules["ida_auto_mcp.ida_mcp.sync"] = _module(
             "ida_auto_mcp.ida_mcp.sync",
             idasync=lambda f: f,
+            IDASyncError=type("IDASyncError", (Exception,), {}),
             CancelledError=type("CancelledError", (Exception,), {}),
         )
         sys.modules["ida_auto_mcp.ida_mcp.utils"] = _module(

@@ -868,15 +868,16 @@ def imports_query(
 @tool_timeout(240.0)
 def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
+    create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
     open for subsequent edits and saves, including sparse data. Specify a
     different path to write an independent snapshot."""
-    return _save_database(path)
+    return _save_database(path, create_dirs=create_dirs)
 
 
-def _save_database(path: str) -> dict:
+def _save_database(path: str, *, create_dirs=False) -> dict:
     try:
         requested = path.strip() if path else ""
         current = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
@@ -897,8 +898,17 @@ def _save_database(path: str) -> dict:
         )
 
         if saving_copy:
-            if not os.path.isdir(os.path.dirname(os.path.abspath(save_path))) or os.path.isdir(save_path):
-                return {"ok": False, "path": save_path, "error": "Invalid snapshot destination"}
+            parent = os.path.dirname(os.path.abspath(save_path))
+            if os.path.isdir(save_path):
+                return dict(ok=False, path=save_path, error=f"Snapshot destination is a directory: {save_path}")
+            if not save_path.lower().endswith((".idb", ".i64")):
+                return dict(ok=False, path=save_path, error="Snapshot path must end in .idb or .i64")
+            if create_dirs:
+                os.makedirs(parent, exist_ok=True)
+            if not os.path.isdir(parent):
+                return dict(ok=False, path=save_path, error=f"Snapshot parent directory does not exist: {parent}. Pass create_dirs=true.")
+            if not os.access(parent, os.W_OK):
+                return dict(ok=False, path=save_path, error=f"Snapshot parent directory is not writable: {parent}")
             # Collect garbage when writing a separate packed snapshot.
             flags = getattr(ida_loader, "DBFL_COMP", 0)
             ok = bool(ida_loader.save_database(save_path, flags))

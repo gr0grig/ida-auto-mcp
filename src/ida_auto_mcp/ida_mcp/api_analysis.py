@@ -183,6 +183,7 @@ def decompile(
     context_lines: Annotated[int, "Lines on either side of the selected line"] = 4,
     occurrence: Annotated[int, "One-based matching line to select"] = 1,
     compact: Annotated[bool, "Lossy reading view. Omit simple local declarations and primitive casts. Not for type verification."] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 90,
 ) -> dict:
     """Decompile one function to Hex-Rays pseudocode.
 

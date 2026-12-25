@@ -146,6 +146,7 @@ class ScanPage(TypedDict):
     functions_skipped: NotRequired[int]
     cache_mode: NotRequired[str]
     reviewed_omitted: NotRequired[int]
+    legacy_reopened: NotRequired[int]
     code_spans_scanned: NotRequired[Annotated[int, "Executable segment spans inspected"]]
     next_code_start: NotRequired[Annotated[str | None, "Inclusive address for the next executable segment page"]]
     data_items_scanned: NotRequired[
@@ -304,7 +305,7 @@ def _scan_globals(start, count, finding_offset, limit, reviews):
         findings_total=len(rows),
         next_offset=None,
         next_finding_offset=end if end < len(rows) else None,
-        reviewed_omitted=reviews.omitted,
+        reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
         data_items_scanned=checked,
         next_global_start=hex(following) if following is not None else None,
     )
@@ -355,7 +356,7 @@ def _scan_unowned_code(start, count, finding_offset, limit, reviews):
     return ScanPage(
         functions_total=0, functions_scanned=0, errors=[], code_spans_scanned=len(page),
         counts={"unowned_code": len(rows)} if rows else {}, findings_total=len(rows),
-        findings=rows[finding_offset:end], reviewed_omitted=reviews.omitted,
+        findings=rows[finding_offset:end], reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
         next_finding_offset=end if end < len(rows) else None, next_offset=None,
         next_code_start=hex(following[0]) if following else None,
     )
@@ -2624,7 +2625,7 @@ def decomp_scan(
     ] = "",
     include_reviewed: Annotated[bool, "Return previously accepted findings with their review notes"] = False,
     code_start: Annotated[str, "Inclusive address to resume unowned_code (next_code_start)"] = "",
-    timeout_sec: Annotated[int, "Page time budget in seconds (1..240). Resume an incomplete function page at next_offset."] = 120,
+    timeout_sec: Annotated[int, "Page time budget in seconds (1..900). Resume an incomplete function page at next_offset."] = 120,
     use_cache: Annotated[bool, "Allow cached ctrees. Leave off for validation after edits."] = False,
     skip_failed: Annotated[list[dict] | None, "Explicit previous errors with addr and error. Skip only these functions and keep them in errors."] = None,
     deduplicate_globals: Annotated[bool, "Exclude names already covered by the standalone globals pass. Used in whole summaries."] = False,
@@ -2734,6 +2735,7 @@ def decomp_scan(
             errors.append({"addr": addr, "error": str(exc)})
     return {
         "reviewed_omitted": reviews.omitted,
+        "legacy_reopened": getattr(reviews, "legacy_reopened", 0),
         "timed_out": timed_out,
         "cache_mode": "allowed" if use_cache else "fresh",
         "functions_total": total,
@@ -2852,7 +2854,7 @@ def _audit_page(start, count, offset, limit, reviews, rules, deduplicate_globals
         coverage = dict(code_spans_scanned=scanned,next_global_start=cursor)
     return ScanPage(functions_total=0, functions_scanned=0, errors=[], next_offset=None,
                     findings=rows[offset:offset + limit], counts=dict(Counter(r["rule"] for r in rows)),
-                    findings_total=len(rows), reviewed_omitted=reviews.omitted,
+                    findings_total=len(rows), reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
                     next_finding_offset=offset + limit if offset + limit < len(rows) else None, **coverage)
 
 
@@ -2874,8 +2876,8 @@ def recovery_stats(
     """Summarize recovery coverage. Default is one page. whole=true reports per-scope totals, examples and a continuation when incomplete. Do not count reviewed findings as open defects."""
     if not 0 <= examples <= 100:
         raise IDAError("Expected examples in 0..100")
-    if max_pages < 0 or (max_pages and not whole) or not 1 <= timeout_sec <= 240:
-        raise IDAError("Expected timeout_sec 1..240 and nonnegative max_pages for whole scans")
+    if max_pages < 0 or (max_pages and not whole) or not 1 <= timeout_sec <= 900:
+        raise IDAError("Expected timeout_sec 1..900 and nonnegative max_pages for whole scans")
     if whole:
         return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start, extended, max_pages, skip_failed)
     if resume:
@@ -2963,6 +2965,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
                 _collect_examples(record["examples"], page, cap)
             record["counts"].update(page["counts"])
             record["reviewed_omitted"] += page.get("reviewed_omitted", 0)
+            record["legacy_reopened"] = record.get("legacy_reopened", 0) + page.get("legacy_reopened", 0)
             for key in ("functions_scanned", "functions_skipped", "code_spans_scanned", "data_items_scanned"):
                 if key in page:
                     record[key] = record.get(key, 0) + page[key]

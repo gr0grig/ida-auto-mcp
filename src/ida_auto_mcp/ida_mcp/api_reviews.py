@@ -20,15 +20,31 @@ from .utils import parse_address
 _NODE = "$ ida_auto_mcp.finding_reviews.v1"
 
 
+# Renaming a Python package must not discard IDB metadata. Read both stores
+# until the first explicit write. A completed merge owns subsequent deletions.
+_PREVIOUS_NODE = "$ ida_multi_mcp.finding_reviews.v1"
+
+
 def _records():
-    blob = ida_netnode.netnode(_NODE).getblob(0, "R")
-    return json.loads(blob) if blob else {}
+    node = ida_netnode.netnode(_NODE)
+    blob = node.getblob(0, "R")
+    current = json.loads(blob) if blob else {}
+    if blob and node.altval(0):
+        return current
+    old = ida_netnode.netnode(_PREVIOUS_NODE).getblob(0, "R")
+    if old:
+        return {**json.loads(old), **current}
+    return current
 
 
 def _save(records):
     node = ida_netnode.netnode(_NODE, 0, True)
     if not node.setblob(json.dumps(records, ensure_ascii=False).encode("utf-8"), 0, "R"):
         raise IDAError("Could not save finding reviews in this database")
+    if not node.altval(0):
+        node.altset(0, 1)
+        if not node.altval(0):
+            raise IDAError("Reviews written but the storage migration marker could not be verified")
 
 
 def _key(row):
@@ -104,26 +120,61 @@ def _components(row, related, cache, legacy=False):
     return hashlib.sha256(json.dumps(evidence).encode()).hexdigest() if legacy else parts
 
 
+def _scope(row):
+    return tuple(row.get(k) or None for k in ("function", "rule", "ea", "global_ea", "subject"))
+
+
+def _extended(old, row):
+    # A mere text prefix such as "passes 1" vs "passes 10" is not a match.
+    suffix = {"warning": ". Reaching comparisons and input writes",
+              "call_signature": ". Target "}.get(row["rule"])
+    return bool(suffix and old.get("evidence") and _scope(old) == _scope(row)
+                and row["evidence"].startswith(old["evidence"] + suffix))
+
+
 class ReviewFilter:
     def __init__(self, include_reviewed):
         self.records = _records()
         self.include_reviewed = include_reviewed
         self.cache = {}
         self.omitted = 0
+        self.legacy_reopened = 0
+        self._by_scope = None
+
+    def _prior_key(self, row):
+        if row["rule"] not in ("warning", "call_signature"):
+            return None
+        if self._by_scope is None:
+            self._by_scope = {}
+            for key, record in self.records.items():
+                finding = record["finding"]
+                if finding.get("rule") in ("warning", "call_signature"):
+                    self._by_scope.setdefault(_scope(finding), []).append(key)
+        matches = [k for k in self._by_scope.get(_scope(row), ())
+                   if _extended(self.records[k]["finding"], row)]
+        return matches[0] if len(matches) == 1 else None
 
     def visible(self, row):
         if not self.records:
             return True
         key = _key(row)
-        record = self.records.get(key)
-        if record is None:
+        expanded = key not in self.records
+        if expanded:
+            key = self._prior_key(row)
+        if key is None:
             return True
+        record = self.records[key]
         previous = record.get("components")
-        current = _components(row, record["related"], self.cache, legacy=previous is None)
-        accepted = current == (previous if previous is not None else record.get("fingerprint"))
-        if not accepted:
-            row["changed_components"] = ([k for k in current if current[k] != previous.get(k)]
-                                         if previous else ["legacy review needs verification"])
+        if previous is None or expanded or _extended(record["finding"], row):
+            accepted = False
+            row["changed_components"] = ["legacy review needs verification"]
+            self.legacy_reopened += 1
+        else:
+            current = _components(row, record["related"], self.cache)
+            accepted = current == previous
+            if not accepted:
+                row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
+                                                   if current.get(k) != previous.get(k))
         if accepted and not self.include_reviewed:
             self.omitted += 1
             return False
@@ -146,6 +197,8 @@ def review_finding(
     review_id: Annotated[str, "Saved review ID for forget"] = "",
     offset: Annotated[int, "First saved review for list"] = 0,
     count: Annotated[int, "Maximum saved reviews to list (1..100)"] = 25,
+    timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
+    use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False,
 ) -> dict:
     """Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions."""
     records = _records()
@@ -154,10 +207,10 @@ def review_finding(
             raise IDAError("Expected offset >= 0 and count in 1..100")
         keys = sorted(records)
         rows = [dict(review_id=k, finding=records[k]["finding"], note=records[k]["note"],
-                     related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
+                     legacy="components" not in records[k], related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
         return {"reviews": rows, "total": len(keys), "next_offset": offset+count if offset+count < len(keys) else None}
     if action == "reconfirm":
-        return _reconfirm([review_id], records)[0]
+        return _reconfirm([review_id], records, use_cache=use_cache)[0]
     if action == "forget":
         if review_id not in records:
             raise IDAError("Unknown review ID")
@@ -167,10 +220,10 @@ def review_finding(
     if action != "record":
         raise IDAError("Expected record, list or forget")
     return _record_many([dict(addr=addr, function=function, note=note, rule=rule, related_addrs=related_addrs,
-                              subject=subject, evidence=evidence)], records)[0]
+                              subject=subject, evidence=evidence)], records, use_cache=use_cache)[0]
 
 
-def _record_many(items, records, *, persist=True):
+def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
@@ -199,7 +252,7 @@ def _record_many(items, records, *, persist=True):
     scanned = {}
     for entry, rules in grouped.items():
         scan = Inspection(ida_funcs.get_func(entry), rules, rules)
-        scan.inspect()
+        scan.inspect(use_cache=use_cache)
         scanned[entry] = scan.rows.values()
         if getattr(scan, "cf", None):
             cache[("cf", entry)] = scan.cf
@@ -231,43 +284,75 @@ def _record_many(items, records, *, persist=True):
             rows = _hidden_rows(ea, ea + 1)
         else:
             rows = _data_audit_rows(ea, {rule})
-        matches = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule
-                   and (not item.get("subject") or r.get("subject") == item["subject"])
+        candidates = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
+        matches = [r for r in candidates
+                   if (not item.get("subject") or r.get("subject") == item["subject"])
                    and (not item.get("evidence") or r["evidence"] == item["evidence"])]
+        if not matches and reconfirm_ids:
+            matches = [r for r in candidates if _extended(item, r)]
         if len(matches) != 1:
-            raise IDAError(f"Matched {len(matches)} current findings for item {i}. Check address, function, subject and evidence")
+            if not partial:
+                raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "
+                               f"function {item.get('function')}, subject {item.get('subject')}). "
+                               "Nothing saved. Use partial=true to record remaining items.")
+            result.append(dict(index=i, status="stale" if not matches else "ambiguous",
+                               ea=hex(ea), rule=rule, function=item.get("function"),
+                               current=candidates[:3], current_total=len(candidates)))
+            continue
         row = matches[0]
         key = _key(row)
         if key in seen:
-            raise IDAError(f"Duplicate review in item {i}")
+            if not partial:
+                raise IDAError(f"Duplicate review in item {i} at {ea:#x}")
+            result.append(dict(index=i, status="duplicate", ea=hex(ea), rule=rule))
+            continue
         seen.add(key)
         if persist:
+            if reconfirm_ids and reconfirm_ids[i] != key:
+                if key in records:
+                    raise IDAError(f"Item {i} already has a newer review. Inspect it before reconfirming.")
+                records.pop(reconfirm_ids[i])
             records[key] = {"finding": row, "note": note, "related": related, "components": _components(row, related, cache)}
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
-    if persist:
+    if persist and seen:
         _save(records)
     return result
 
 
-def _reconfirm(ids, records):
+def _reconfirm(ids, records, **options):
     items = []
     for key in ids:
         if key not in records:
             raise IDAError("Unknown review ID")
         old = records[key]
         items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
-    return _record_many(items, records)
+    return _record_many(items, records, reconfirm_ids=ids, **options)
 
 
 @tool
 @idasync
 def review_batch(items: Annotated[list[dict] | None, "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."] = None,
-                 reconfirm: Annotated[list[str] | None, "Explicit reviewed IDs to revalidate with stored notes instead of items"] = None) -> dict:
-    """Revalidate all findings grouped by function, then save decisions in one IDB write. Ambiguous, stale or duplicate entries abort the batch."""
+                 reconfirm: Annotated[list[str] | None, "Revalidate explicit IDs with saved notes instead of items"] = None,
+                 partial: Annotated[bool, "Skip stale, ambiguous or duplicate findings and save valid rows. Default is atomic."] = False,
+                 verbose: Annotated[bool, "Include full findings and notes instead of compact per-item outcomes"] = False,
+                 timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
+                 use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False) -> dict:
+    """Revalidate by function and save in one write. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
+    options = dict(partial=partial, use_cache=use_cache)
     if reconfirm is not None:
         if items is not None or not 1 <= len(reconfirm) <= 100:
             raise IDAError("Provide 1..100 explicit IDs instead of items")
-        return {"reviews": _reconfirm(reconfirm, _records())}
-    if not items or not 1 <= len(items) <= 100:
-        raise IDAError("Expected 1..100 reviews")
-    return {"reviews": _record_many(items, _records())}
+        rows = _reconfirm(reconfirm, _records(), **options)
+    else:
+        if not items or not 1 <= len(items) <= 100:
+            raise IDAError("Expected 1..100 reviews")
+        rows = _record_many(items, _records(), **options)
+    saved = 0
+    for i, row in enumerate(rows):
+        if "review_id" not in row:
+            continue
+        saved += 1
+        if not verbose:
+            rows[i] = dict(review_id=row["review_id"])
+        rows[i].update(index=i, status="recorded")
+    return dict(saved=saved, skipped=len(rows)-saved, total=len(rows), reviews=rows)

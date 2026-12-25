@@ -37,7 +37,9 @@ from .utils import (
 def operation_identity_resource() -> dict:
    """IDB identity bound to this GUI or idalib listener for status and cancellation only."""
    from .rpc import MCP_SERVER
-   return getattr(MCP_SERVER._http_server, "operation_identity", {})
+   from .sync import operations_snapshot
+   identity = getattr(MCP_SERVER._http_server, "operation_identity", {})
+   return {**identity, "operations": operations_snapshot()["operations"]}
 
 
 @resource("ida://idb/identity")

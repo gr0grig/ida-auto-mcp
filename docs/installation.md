@@ -4,6 +4,10 @@ Last updated: 2026-12-25
 
 [Documentation index](README.md) · [CLI reference](cli.md) · [Troubleshooting](troubleshooting.md)
 
+## Migrating scripts from ida-multi-mcp
+
+Replace the retired command `ida-multi-mcp` with `ida-auto-mcp` in clients, scripts and CI. The equivalent stdio command is `python -m ida_auto_mcp`. Use the absolute Python executable from the installation environment to avoid PATH changes. The old module name `ida_multi_mcp` has no alias. Run `python -m ida_auto_mcp --config` to print the new client configuration. Update the server key and review permissions for the new tool prefix `mcp__ida-auto-mcp__`. Finish active batches and keep their scan cursors before changing an installation. Restart the client and check `list_instances` before resuming.
+
 ## Prerequisites
 
 - Python 3.11 or newer with pip. Check [package metadata](../pyproject.toml) for dependencies.

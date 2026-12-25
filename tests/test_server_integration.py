@@ -309,3 +309,30 @@ def test_bad_limit_rejected_before_forwarding(server, limit):
             "arguments": {"instance_id": iid, "edits": [], "max_output_chars": limit}})["result"]
         assert result["isError"] and "max_output_chars" in result["content"][0]["text"]
         route.assert_not_called()
+
+
+def test_07_compact_function_edits(server):
+    rows = [dict(ok=i != 2, addr=hex(i), stored_signature=f"int f{i}(void)",
+                 local_comparison=[dict(changes_total=i, changes=["x"*5000])]) for i in range(4)]
+    iid = server.registry.register(pid=1, port=9999, idb_path="/t.i64", binary_name="t.exe", host="127.0.0.1")
+    with patch.object(server.router, "route_request", return_value={"structuredContent": {"result": rows}}):
+        response = _call(server, "tools/call", {"name":"set_type","arguments":{
+            "instance_id":iid, "max_output_chars":3000}})["result"]
+    summary = json.loads(response["content"][0]["text"])
+    assert summary == response["structuredContent"]
+    compact = summary["result"] if isinstance(summary,dict) else summary
+    assert [r["ok"] for r in compact] == [True,True,False,True]
+    assert compact[3]["local_comparison"]["changed"] == 3
+    cache = _call(server, "tools/call", {"name":"get_cached_output", "arguments":{
+        "cache_id":compact[0]["cache_id"], "offset":0,"size":0}})["result"]["structuredContent"]
+    full = json.loads(cache["chunk"])
+    assert (full["result"] if isinstance(full,dict) else full) == rows
+
+
+def test_22_lock_timeout_is_actionable(server):
+    from ida_auto_mcp.filelock import FileLockTimeout
+    iid = server.registry.register(pid=1, port=9999, idb_path="/t.i64", binary_name="t.exe", host="127.0.0.1")
+    with patch.object(server.router, "route_request", side_effect=FileLockTimeout("registry.lock")):
+        result = _call(server, "tools/call", {"name":"decompile", "arguments":{"instance_id":iid}})["result"]
+    assert result["isError"] and result["structuredContent"]["transient"]
+    assert json.loads(result["content"][0]["text"])["reason"] == "lock_timeout"

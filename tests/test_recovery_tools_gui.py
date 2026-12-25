@@ -44,6 +44,16 @@ def test_gui_open_and_verify(build, tmp_path, request):
         assert Path(info["idb_path"]) == snapshot
         try:
             assert launch()["structuredContent"]["reused"]
+            reopen = c.server.server.registry.methods["tools/call"]
+            wrong = reopen("gui_reopen", dict(instance_id=info["instance_id"], expected_path=str(path)))
+            assert wrong["isError"] and launch()["structuredContent"]["reused"]
+            old = info
+            response = reopen("gui_reopen", dict(instance_id=old["instance_id"], expected_path=str(snapshot), timeout_sec=90))
+            assert not response["isError"], response
+            info = response["structuredContent"]
+            assert info["pid"] != old["pid"] == info["previous_pid"]
+            assert info["input_fingerprint"] == old["input_fingerprint"]
+            assert Path(info["idb_path"]) == snapshot
         finally:
             closed = c.server.router.route_request("tools/call", {"name": "ida_close", "arguments": {
                 "instance_id": info["instance_id"], "expected_path": str(snapshot)}})
@@ -137,7 +147,7 @@ def test_annotations_and_flags(build):
         items = [dict(addr=addr, name="fixture_value", library=True, comment="проверка",
                       signature="int __cdecl fixture_value(int value);"),
                  dict(addr=symbols["active_kernel"], name="fixture_global", ty="unsigned int")]
-        assert c.call("apply_annotations", items=items, on_conflict="overwrite")["ok"]
+        assert c.call("apply_annotations", items=items, on_conflict="overwrite")["valid"]
         assert c.python(f"print(ida_name.get_ea_name({addr}))") != "fixture_value"
         result = c.call("apply_annotations", items=items, dry_run=False, on_conflict="overwrite")
         assert result["ok"], result

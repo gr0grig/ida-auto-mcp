@@ -47,6 +47,7 @@ def list_instances() -> dict:
             "type": info.get("type", "gui"),
             "binary_name": info.get("binary_name", "unknown"),
             "binary_path": info.get("binary_path", "unknown"),
+            "idb_path": info.get("idb_path") or "",
             "arch": info.get("arch", "unknown"),
             "host": info.get("host", "127.0.0.1"),
             "port": info.get("port", 0),

@@ -248,6 +248,7 @@ class TypeEdit(TypedDict, total=False):
     signature: Annotated[str, "Function signature (for kind=function)"]
     clear: Annotated[bool, "Remove a stored callsite operand override and verify the removal. Omit ty."]
     expected_size: Annotated[int, "Reject a global type before writing if its size in bytes differs"]
+    allow_rename: Annotated[bool, "Allow an explicit prototype argument name to replace an existing user name with preserve_locals."]
     preserve_locals: Annotated[bool, "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Preserve user argument names in compatible unnamed prototype positions."]
     verify_locals: Annotated[bool, "Compare local names and types by storage and definition across a prototype edit"]
     caller_limit: Annotated[int, "Include up to 500 direct callers in local comparison (0 disables)"]
@@ -262,7 +263,8 @@ class TypeEdit(TypedDict, total=False):
     expected_type: Annotated[str, "Expected current member type as printed by ida://struct/{name}"]
     preview: Annotated[bool, "Preview a field layout or global resize without modifying the IDB"]
     offset: Annotated[int, "Global preview byte offset from the data item start; follow next_offset"]
-    allow_resize: Annotated[bool, "Explicitly allow a change of member width or layout"]
+    allow_resize: Annotated[bool, "Allow a change of member width. The record size stays protected unless keep_size=false."]
+    keep_size: Annotated[bool, "Preserve total record size and other offsets by default. Allow an intentional record resize only with false and allow_resize=true."]
 
 
 class StackVarDecl(TypedDict):

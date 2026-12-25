@@ -109,6 +109,21 @@ class InstanceRouter:
                 return {"error": "Discard requires a matching PID and absolute registered database path."}
             if problem in {"loaded_identity_missing", "registration_missing_identity"}:
                 problem = None
+        if problem == "identity_unavailable" and not control:
+            # Listener metadata is safe for diagnosis, never for authorizing a write.
+            listener = query_binary_identity(instance_info.get("host", "127.0.0.1"),
+                                             instance_info["port"], timeout=1, control=True)
+            if (listener and listener.get("operations")
+                    and listener.get("pid", instance_info.get("pid")) == instance_info.get("pid")
+                    and listener.get("idb_path", instance_info.get("idb_path")) == instance_info.get("idb_path")
+                    and listener.get("module") == instance_info.get("binary_name")
+                    and normalize_fingerprint(listener.get("input_fingerprint"))
+                    == normalize_fingerprint(instance_info.get("input_fingerprint"))):
+                active = listener["operations"][0]
+                return dict(error="IDA is busy. The requested operation was not forwarded.",
+                            reason="instance_busy", transient=True, operation_id=active.get("operation_id"),
+                            tool=active.get("tool"), elapsed_sec=active.get("elapsed_sec"),
+                            hint="Check operation_status and retry when this instance is free.")
         if problem:
             hints = {
                 "registration_missing_identity": "Wait for IDA startup or re-register the database with a stored input digest.",
@@ -233,7 +248,9 @@ class InstanceRouter:
                 "id": downstream_id
             })
             phase = "connect"
-            conn = http.client.HTTPConnection(host, port, timeout=300.0)
+            seconds = params.get("arguments", {}).get("timeout_sec")
+            transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= 900 else 300
+            conn = http.client.HTTPConnection(host, port, timeout=transport)
             conn.connect()
             phase = "send"
             conn.request("POST", "/mcp", request_body, {"Content-Type": "application/json"})

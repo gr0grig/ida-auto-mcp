@@ -1,5 +1,5 @@
 import json
-from typing import TypedDict
+from typing import TypedDict, Annotated
 
 import idaapi
 import idautils
@@ -16,7 +16,7 @@ import ida_ua
 from . import compat
 
 from .rpc import tool
-from .sync import idasync, IDAError
+from .sync import idasync, IDAError, CancelledError, IDASyncError
 from .api_core import invalidate_funcs_cache, invalidate_globals_cache
 from .utils import (
     parse_address,
@@ -395,10 +395,114 @@ def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None, 
             ida_hexrays.mark_cfunc_dirty(ea)
 
 
+def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
+    """Bind all names before the first change. Commit and verify one vector per function."""
+    h = ida_hexrays
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    variables = {}
+    names = {}
+    for var in cf.get_lvars():
+        key = local_id(ea, var)
+        variables[key] = var if key not in variables else None
+        if var.name:
+            names[var.name] = key if var.name not in names else None
+    original = names.copy()
+    wanted = {}
+    for row in rows:
+        old, new = row["old"], row["new"]
+        key = original.get(old, names.get(old, old))
+        var = variables.get(key)
+        if not old or var is None:
+            row.update(error=f"Expected one current local for {old!r}. Refresh list_locals with a fresh ctree.",
+                       candidates=[dict(name=n, local_id=k) for n, k in list(names.items())[:12] if k])
+            continue
+        if not isinstance(new, str) or has_subscript_in_name(new):
+            row.update(error="A local name cannot contain square brackets. Use set_type for an array.")
+            continue
+        if new and new in names and names[new] != key:
+            if not suffix_conflicts:
+                row.update(error="Another local or argument already uses the requested name")
+                continue
+            base = new
+            i = 2
+            while new in names:
+                new = f"{base}_{i}"
+                i += 1
+            row["new"] = new
+        prior = wanted.get(key, var.name)
+        if names.get(prior) == key:
+            del names[prior]
+        if new:
+            names[new] = key
+        wanted[key] = new
+        row["local_id"] = key
+    if not wanted:
+        return
+    previous, changed = h.lvar_uservec_t(), h.lvar_uservec_t()
+    h.restore_user_lvar_settings(previous, ea)
+    h.restore_user_lvar_settings(changed, ea)
+    # Index by definition and location, then compare the actual SDK locators.
+    def locator_key(loc):
+        return loc.defea, h.print_vdloc(loc.location, 1)
+    live = {}
+    for key, var in variables.items():
+        if var is not None:
+            live.setdefault(locator_key(var), []).append(key)
+    remaining = set(wanted)
+    reserved = set(wanted.values())
+    for saved in changed.lvvec:
+        candidates = live.get(locator_key(saved.ll), ())
+        match = next((k for k in candidates if saved.ll.location.compare(variables[k].location) == 0), None)
+        if match in wanted:
+            saved.name = wanted[match]
+            remaining.discard(match)
+        elif clear_stale and match is None and saved.name in reserved:
+            saved.name = ""
+    for key in wanted:
+        if key in remaining and wanted[key]:
+            var = variables[key]
+            entry = h.lvar_saved_info_t()
+            entry.ll = h.lvar_locator_t(var.location, var.defea)
+            entry.name = wanted[key]
+            changed.lvvec.push_back(entry)
+    verified = False
+    try:
+        h.save_user_lvar_settings(ea, changed)
+        h.mark_cfunc_dirty(ea)
+        fresh = decompile_checked(ea, fresh=True)
+        fresh.get_pseudocode()
+        actual = {}
+        for var in fresh.get_lvars():
+            key = local_id(ea, var)
+            actual[key] = var.name if key not in actual else None
+        failed = [key for key, name in wanted.items()
+                  if actual.get(key) is None or (name and actual[key] != name)]
+        if failed:
+            raise ValueError(f"Fresh pseudocode did not confirm {len(failed)} names including {failed[:3]}. Restored this function.")
+        if "" in reserved:
+            check = h.lvar_uservec_t()
+            h.restore_user_lvar_settings(check, ea)
+            for key, name in wanted.items():
+                if not name and (has_subscript_in_name(actual[key]) or any(
+                    s.name and s.ll.defea == variables[key].defea and
+                    s.ll.location.compare(variables[key].location) == 0 for s in check.lvvec)):
+                    raise ValueError(f"Hex-Rays still renders {actual[key]!r} after clearing the saved name")
+        verified = True
+        for row in rows:
+            if "local_id" in row:
+                row.update(ok=True, error=None, name_after=actual[row["local_id"]])
+    finally:
+        if not verified:
+            h.save_user_lvar_settings(ea, previous)
+            h.mark_cfunc_dirty(ea)
+
+
 @tool
 @idasync
-def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
+def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
+           timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -411,8 +515,9 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
         len(_normalize_items(batch.get(cat)))
         for cat in ("func", "data", "local", "stack")
     )
-    if total_items > _MAX_BATCH_SIZE:
-        raise IDAError(f"Batch too large: {total_items} total renames exceeds maximum of {_MAX_BATCH_SIZE}")
+    maximum = 20000 if set(batch) == {"local"} else _MAX_BATCH_SIZE
+    if total_items > maximum:
+        raise IDAError(f"Batch too large: {total_items} total renames exceeds maximum of {maximum}")
 
     def unique(ea, requested):
         if not suffix_conflicts or not requested:
@@ -483,45 +588,29 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
         return results
 
     def _rename_locals(items: list[LocalRename]) -> list[dict]:
-        results = []
-        batch_names = {}
+        results, groups = [], {}
         for item in items:
+            row = dict(func_addr=item.get("func_addr"), old=item.get("old"), new=item.get("new"), ok=False)
+            results.append(row)
             try:
                 func = idaapi.get_func(parse_address(item["func_addr"]))
                 if not func:
-                    results.append(
-                        {
-                            "func_addr": item["func_addr"],
-                            "old": item["old"],
-                            "new": item["new"],
-                            "ok": False,
-                            "error": "No function found",
-                        }
-                    )
-                    continue
-                if suffix_conflicts and item["new"]:
-                    cf = decompile_checked(func.start_ea, fresh=True)
-                    cf.get_pseudocode()
-                    taken = {v.name for v in cf.get_lvars() if item["old"] not in (v.name, local_id(func.start_ea, v))}
-                    name = item["new"]
-                    if name in taken:
-                        item = dict(item, new=next(f"{name}_{i}" for i in range(2, 10001) if f"{name}_{i}" not in taken))
-                if clear_stale:
-                    _rename_local(func.start_ea, item["old"], item["new"], batch_names, clear_stale=True)
-                else:
-                    _rename_local(func.start_ea, item["old"], item["new"], batch_names)
-                results.append(
-                    {
-                        "func_addr": item["func_addr"],
-                        "old": item["old"],
-                        "new": item["new"],
-                        "ok": True,
-                        "error": None,
-                    }
-                )
-            except Exception as e:
-                results.append({"func_addr": item.get("func_addr"), "old": item.get("old"),
-                                "new": item.get("new"), "ok": False, "error": str(e)})
+                    raise ValueError("No function found")
+                if not isinstance(row["old"], str) or not isinstance(row["new"], str):
+                    raise ValueError("Expected old and new strings")
+                groups.setdefault(func.start_ea, []).append(row)
+            except (CancelledError, IDASyncError):
+                raise
+            except Exception as exc:
+                row["error"] = str(exc)
+        for ea, group in groups.items():
+            try:
+                _rename_local_group(ea, group, suffix_conflicts, clear_stale)
+            except (CancelledError, IDASyncError):
+                raise
+            except Exception as exc:
+                for row in group:
+                    row.setdefault("error", str(exc))
         return results
 
     def _rename_stack(items: list[StackRename]) -> list[dict]:
@@ -620,6 +709,8 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
         invalidate_globals_cache()
     if "local" in batch:
         result["local"] = _rename_locals(_normalize_items(batch["local"]))
+        result["local_verified"] = sum(row["ok"] for row in result["local"])
+        result["local_failed"] = len(result["local"]) - result["local_verified"]
     if "stack" in batch:
         result["stack"] = _rename_stack(_normalize_items(batch["stack"]))
 

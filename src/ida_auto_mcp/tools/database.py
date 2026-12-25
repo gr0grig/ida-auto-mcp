@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 
-from ..health import query_binary_identity
+from ..health import is_process_alive, query_binary_identity
 from ..gui_startup import OPEN_ENV, launch_request
 from ..identity import EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, normalize_fingerprint, snapshot_stamp
 from ..idalib_manager import _resolve_ida_dir
@@ -28,6 +28,9 @@ _TIMEOUT = dict(type="integer", minimum=1, maximum=240, default=60)
 SCHEMAS = {
     "instance_register": _schema("instance_register", "Re-register one running local IDA GUI by PID and/or port. Reread metadata and fill a missing registration digest only for the same process, listener and IDB path. Requires a unique IDA listener and consistent loaded input identity.", [],
                                  pid=dict(type="integer", minimum=1), port=dict(type="integer", minimum=1, maximum=65535)),
+    "gui_reopen": _schema("gui_reopen", "Save and close this explicit GUI, wait for its process to exit and reopen the same packed database with the same IDA version. Returns the new instance_id. Never forces termination.",
+                          ["instance_id", "expected_path"], instance_id=dict(type="string"), expected_path=_PATH,
+                          timeout_sec=dict(type="integer", minimum=1, maximum=900, default=240)),
     "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. Reuses existing sessions by exact path. Only a new child with a confirmed missing root may exit without saving and retry the unchanged file up to twice. Reports startup_retries on recovery. Timeout does not terminate a live GUI.",
                         ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
     "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Compare an optional expected sample exactly. Includes address comments and Hex-Rays local bindings by local_id.",
@@ -186,6 +189,50 @@ def _open_owned(registry, path, exe, deadline, switches, startupinfo):
             return {"error": "GUI startup retry timed out", "pid": proc.pid}
 
 
+def _reopen(router, path, iid, timeout):
+    info = router.registry.get_instance(iid) if iid else None
+    if not info or info.get("type", "gui") != "gui" or not info.get("pid"):
+        raise ValueError("Select an explicit registered GUI instance")
+    pid = info["pid"]
+    fingerprint = normalize_fingerprint(info.get("input_fingerprint"))
+    if not fingerprint or Path(info.get("idb_path") or "") != path:
+        raise ValueError("Expected the exact registered IDB path and a known input digest")
+    if type(timeout) is not int or not 1 <= timeout <= 900:
+        raise ValueError("Expected timeout_sec in 1..900 seconds")
+    deadline = time.monotonic() + timeout
+
+    def request(name, **kwargs):
+        reply = router.route_request("tools/call", dict(name=name, arguments=dict(instance_id=iid, **kwargs)))
+        if reply.get("isError") or reply.get("error"):
+            raise ValueError(str(reply.get("error") or reply.get("content")))
+        return reply.get("structuredContent") or {}
+
+    status = request("server_health")
+    if Path(status.get("idb_path") or "") != path or not status.get("ida_version"):
+        raise ValueError("Cannot verify current database or IDA version")
+    exe = _executable(status["ida_version"], True)
+    _check_cancel()
+    if time.monotonic() >= deadline:
+        raise ValueError("GUI reopen deadline expired before close")
+    closed = request("ida_close", expected_path=str(path), save=True, expected_pid=pid)
+    if not closed.get("close_scheduled") or closed.get("pid") != pid:
+        raise ValueError("IDA did not confirm the requested save and exit")
+    with _open_lock:
+        child = _pending.get(path)
+    # The Windows PID can disappear just before the process handle signals.
+    # Wait for the owned Popen as well so _open cannot reuse the exiting child.
+    while is_process_alive(pid) or (child is not None and child.pid == pid and child.poll() is None):
+        _check_cancel()
+        if time.monotonic() >= deadline:
+            return dict(ok=False, error="GUI exit pending. Check the original PID before reopening.", pid=pid)
+        time.sleep(.1)
+    result = _open(router.registry, path, exe, deadline - time.monotonic())
+    result["previous_pid"] = pid
+    if result.get("ok") and (result.get("pid") == pid or result.get("input_fingerprint") != fingerprint):
+        result.update(ok=False, error="Reopened GUI did not match the saved input or still has the old PID")
+    return result
+
+
 _VERIFY_SCRIPT = """
 import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
 from ida_auto_mcp.identity import read_input_fingerprint
@@ -230,26 +277,43 @@ def _verify(router, path, exe, timeout, instance_id, sample=None):
         if before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
             raise ValueError("IDB changed while copying. Retry after saving.")
         script, result = tmp / "check.py", tmp / "report.json"
-        script.write_text(_VERIFY_SCRIPT, encoding="utf-8")
         sample_path=tmp/"expected.json"
         sample_path.write_text(json.dumps(sample or []),encoding="utf-8")
-        env = _child_environment(exe, IDA_VERIFY_RESULT=str(result), IDA_VERIFY_SAMPLE=str(sample_path), IDA_AUTO_MCP_REGISTRY_PATH=str(tmp / "private.json"))
-        with subprocess.Popen([str(exe), "-A", "-Scheck.py", str(copied)], cwd=tmp, env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+        log, console = tmp / "idat.log", tmp / "console.log"
+        user = tmp / "user"
+        user.mkdir()
+        env = _child_environment(exe, IDAUSR=str(user), IDA_VERIFY_RESULT=str(result),
+                                 IDA_VERIFY_SAMPLE=str(sample_path), IDA_AUTO_MCP_REGISTRY_PATH=str(tmp / "private.json"))
+        # idat may have a different Python search path from the invoking server.
+        script.write_text("import sys\nsys.path.insert(0, " + repr(str(Path(__file__).resolve().parents[2]))
+                          + ")\n" + _VERIFY_SCRIPT, encoding="utf-8")
+        timed_out = False
+        with console.open("wb") as stream, subprocess.Popen(
+                [str(exe), "-A", "-L"+str(log), "-S"+str(script), str(copied)], cwd=tmp, env=env,
+                stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
             deadline = time.monotonic() + timeout
             try:
                 while proc.poll() is None:
                     _check_cancel()
                     if time.monotonic() > deadline:
-                        raise ValueError("Timed out reopening the verification copy")
+                        timed_out = True
+                        break
                     time.sleep(.1)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait()
-        if proc.returncode or not result.exists():
-            return {"ok": False, "error": "idat did not reopen the copy", "exit_code": proc.returncode}
+        if timed_out or proc.returncode or not result.exists():
+            def tail(file):
+                if not file.exists():
+                    return ""
+                with file.open("rb") as stream:
+                    stream.seek(max(0, file.stat().st_size - 3000))
+                    return stream.read().decode("utf-8", "replace")
+            return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
+                        reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
+                        exit_code=proc.returncode, log_tail=tail(log), console_tail=tail(console))
         data = json.loads(result.read_text(encoding="utf-8"))
         if not data["segments"] or not normalize_fingerprint(data["input_fingerprint"]):
             return dict(data, ok=False, error="No segments or stored input digest")
@@ -297,12 +361,14 @@ def dispatch(router, name, args):
     try:
         if name == "instance_register":
             return _register(router.registry, args)
-        path = Path(args.get("path", ""))
+        path = Path(args.get("expected_path" if name == "gui_reopen" else "path", ""))
         if not path.is_absolute() or path.drive.startswith("\\\\") or path.suffix.lower() not in {".idb", ".i64"}:
             raise ValueError("Expected an absolute local .i64 or .idb path")
         path = path.resolve(strict=True)
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError("Expected a nonempty packed IDB")
+        if name == "gui_reopen":
+            return _reopen(router, path, args.get("instance_id"), args.get("timeout_sec", 240))
         timeout = args.get("timeout", 60)
         if type(timeout) is not int or not 1 <= timeout <= 240:
             raise ValueError("Expected timeout in 1..240 seconds")

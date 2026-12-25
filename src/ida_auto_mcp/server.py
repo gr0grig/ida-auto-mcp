@@ -170,6 +170,53 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _write_summary(name, value, limit, cache_id):
+    """Keep write outcomes parseable even when a single detail exceeds the budget."""
+    if name not in {"set_type", "review_batch", "apply_annotations", "rename"}:
+        return None
+    meta = dict(truncated=True, cache_id=cache_id)
+    if name == "set_type":
+        rows = value.get("result") if isinstance(value, dict) else value
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        summary = []
+        for i, row in enumerate(rows):
+            edit = row.get("edit") or {}
+            item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
+            for k in ("stored_signature", "error", "name", "rolled_back", "applied", "local_id", "name_after"):
+                if row.get(k) is not None:
+                    item[k] = row[k]
+            if "local_comparison" in row:
+                changes = row["local_comparison"]
+                item["local_comparison"] = dict(checked=len(changes),
+                    changed=sum(x.get("changes_total", 0) for x in changes), errors=sum("error" in x for x in changes))
+            summary.append(item)
+        if summary:
+            summary[0].update(meta, total=len(rows))
+            if len(_json_text(summary)) > limit:
+                summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}))
+                           for i, v in enumerate(summary)]
+                if len(_json_text(summary)) > limit:
+                    summary = [dict(meta, total=len(rows), succeeded=sum(v["ok"] for v in summary),
+                                    failed_indices=[v["index"] for v in summary if not v["ok"]][:20])]
+        return {"result": summary} if isinstance(value, dict) else summary
+    if not isinstance(value, dict):
+        return None
+    summary = {k: v for k, v in value.items() if isinstance(v, (bool, int)) or k in ("status", "undo_token")}
+    summary.update(meta)
+    for k, rows in value.items():
+        if isinstance(rows, list):
+            summary[k + "_total"] = len(rows)
+            budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
+            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error")
+                        if key in r} for r in rows if isinstance(r, dict)]
+            if budget > 2:
+                page = _schema_preserving_preview(reduced, budget)
+                if page:
+                    summary[k] = page
+    return summary
+
+
 def _schema_preserving_preview(value: Any, max_chars: int) -> Any:
     """Return a smaller value of the same JSON type (str/list/dict) when huge."""
     if max_chars <= 0:
@@ -505,6 +552,7 @@ class IdaAutoMcpServer:
                 if "error" in ida_response:
                     return {
                         "content": [{"type": "text", "text": f"Error: {_json_text(ida_response)}"}],
+                        "structuredContent": ida_response,
                         "isError": True
                     }
 
@@ -569,6 +617,10 @@ class IdaAutoMcpServer:
                     instance_id = arguments.get("instance_id") or "unknown"
                     cache_id = cache.store(structured_text, tool_name=name, instance_id=instance_id)
 
+                    summary = _write_summary(name, structured, max_output, cache_id)
+                    if summary is not None:
+                        return {"content": [{"type": "text", "text": _json_text(summary)}] + analysis_note,
+                                "structuredContent": summary, "isError": False}
                     preview_structured = _schema_preserving_preview(structured, max_output)
 
                     truncation_notice = (
@@ -592,6 +644,8 @@ class IdaAutoMcpServer:
                     "isError": False,
                 }
 
+        from .filelock import FileLockTimeout
+
         def cancellable_tools_call(name: str, arguments: dict[str, Any] | None = None, _meta: dict | None = None) -> dict:
             request_id = get_current_request_id()
             event = register_pending_request(request_id) if request_id is not None else None
@@ -602,6 +656,11 @@ class IdaAutoMcpServer:
                 if event is not None and event.is_set():
                     raise RequestCancelledError("Request was cancelled")
                 return result
+            except FileLockTimeout as exc:
+                detail = dict(error=str(exc), reason="lock_timeout", transient=True,
+                              hint="Wait for the lock and retry reads. Verify writes before repeating them.")
+                return {"content": [{"type": "text", "text": _json_text(detail)}],
+                        "structuredContent": detail, "isError": True}
             finally:
                 if event is not None:
                     unregister_pending_request(request_id, event)
@@ -859,14 +918,15 @@ class IdaAutoMcpServer:
                                 "id": {"type": "string"},
                                 "type": {"type": "string", "description": "gui or idalib"},
                                 "binary_name": {"type": "string"},
-                                "binary_path": {"type": "string"},
+                                "binary_path": {"type": "string", "description": "Original input file"},
+                                "idb_path": {"type": "string", "description": "Opened database path, empty if unknown"},
                                 "arch": {"type": "string"},
                                 "host": {"type": "string"},
                                 "port": {"type": "integer"},
                                 "pid": {"type": "integer"},
                                 "registered_at": {"type": "string"}
                             },
-                            "required": ["id", "type", "binary_name", "binary_path", "arch", "host", "port", "pid", "registered_at"]
+                            "required": ["id", "type", "binary_name", "binary_path", "idb_path", "arch", "host", "port", "pid", "registered_at"]
                         }
                     }
                 },

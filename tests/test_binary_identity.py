@@ -83,13 +83,13 @@ def test_same_name_different_content_never_forwards(registered):
 
 def test_unavailable_identity_is_retryable_without_forwarding(registered):
     _, router, iid = registered
-    with patch("ida_auto_mcp.router.query_binary_identity", side_effect=[None, {
+    with patch("ida_auto_mcp.router.query_binary_identity", side_effect=[None, None, {
         "module": "sample.exe", "input_fingerprint": ORIGINAL,
     }]) as query, patch.object(router, "_send_request", return_value={"ok": True}) as forward:
         params = {"arguments": {"instance_id": iid}}
         assert "error" in router.route_request("tools/call", params)
         assert router.route_request("tools/call", params) == {"ok": True}
-    assert query.call_count == 2
+    assert query.call_count == 3 and query.call_args_list[1].kwargs["control"]
     forward.assert_called_once()
 
 

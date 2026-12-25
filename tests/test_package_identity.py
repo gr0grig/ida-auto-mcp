@@ -20,6 +20,9 @@ def test_package_entry_points(tmp_path):
         cwd=tmp_path, env=env, timeout=30,
     )
     servers = json.loads(result)["mcpServers"]
+    instructions = (ROOT / "docs/installation.md").read_text("utf-8")
+    assert "ida-multi-mcp" in instructions and "python -m ida_auto_mcp" in instructions
+    assert project["name"] in instructions
     assert list(servers) == [project["name"]]
     entry = servers[project["name"]]
     assert entry["args"] == ["-m", "ida_auto_mcp"]

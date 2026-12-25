@@ -12,6 +12,10 @@ If the end marker is missing, call `get_instructions()`, then pass each `next_of
 
 **Required MCP commands for saving and closing.** Always use `idb_save(instance_id=...)` to save the open database or `idb_save(instance_id=..., path=...)` to write a backup. Check `ok=true`. Always use `ida_close(instance_id=..., expected_path=...)` for normal GUI exit without dialogs. It saves in place before closing, so no separate save is needed. Use `idalib_close` for managed headless sessions. Do not use GUI automation, keyboard shortcuts or `py_eval` for these operations.
 
+**Time budgets.** Set `timeout_sec` explicitly in the MCP call when scanning, decompiling, editing types or names, evaluating Python or recording reviews. Use 120 seconds for ordinary batches, 600 for large functions and up to 900 for exceptional jobs. Allow time for transport in the calling client. After a timeout, check `operation_status` and read back completed writes before retrying. Do not retry a write blindly.
+
+Use `gui_reopen(instance_id=..., expected_path=..., timeout_sec=240)` to save and reopen the same GUI database with the same IDA version. Use the returned instance ID for further work.
+
 Before calling `ida_close`, verify the PID with `list_instances` and pass the exact `idb_path` from `server_health` as `expected_path`. If saving fails, leave IDA open and report the error. Never use `save=false` without explicit approval to discard unsaved changes. After `close_scheduled=true`, verify that the returned PID has exited before reopening the IDB or removing temporary files.
 
 1. Call `list_instances()`. Select the instance matching both the database path and the chosen mode. If the IDB is closed, open it in that mode. Confirm the exact `idb_path` with `server_health(instance_id=...)`. Verify input identity, architecture and image base before interpreting addresses. Pass the selected `instance_id` on routed calls, especially when comparing modules.
