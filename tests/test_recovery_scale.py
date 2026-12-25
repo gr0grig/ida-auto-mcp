@@ -182,3 +182,37 @@ def test_repeated_reopen(build):
                 on_conflict="overwrite",
             )["ok"]
             assert c.call("idb_save")["ok"]
+
+
+@pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires idalib")
+def test_fresh_gui_snapshots(build, tmp_path):
+    """Route three independent scans immediately after reopening each new snapshot."""
+    with gui(build("decomp_callsite"), create=True) as (c, db):
+        call = c.server.server.registry.methods["tools/call"]
+        addr = c.python("print(hex(idc.get_name_ea_simple('one_value')))")
+        for i in range(10):
+            target = tmp_path / f"копия {i}" / "copy.i64"
+            target.parent.mkdir()
+            marker = f"unknown_libname_{67000 + i}"
+            c.python(f"assert ida_name.set_name({addr},'{marker}',ida_name.SN_NOWARN)")
+            assert c.call("idb_save", path=str(target))["ok"]
+            result = call("idalib_open", {"input_path": str(target)})
+            assert not result["isError"], result
+            session = result["structuredContent"]
+            iid = session["instance_id"]
+            try:
+                assert iid != c.instance and not session["py_eval_enabled"]
+                for kind in ("placeholder_name", "decompile_failed", "function_boundary"):
+                    page = call("decomp_scan", dict(instance_id=iid, kinds=kind, addrs=addr))
+                    assert not page["isError"], page
+                    report = page["structuredContent"]
+                    assert (
+                        report["functions_scanned"] == 1 and not report["errors"] and not report["timed_out"]
+                    ), report
+                    if kind == "placeholder_name":
+                        assert marker in str(report["findings"]), report
+                    else:
+                        assert not report["findings"], report
+            finally:
+                assert call("idalib_close", dict(instance_id=iid))["structuredContent"]["ok"]
+            assert c.call("server_health")["idb_path"] == str(db)
