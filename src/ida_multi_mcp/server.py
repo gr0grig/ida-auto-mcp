@@ -725,6 +725,18 @@ class IdaMultiMcpServer:
             if not addrs:
                 return {"error": "No functions found in binary"}
 
+        if arguments.get("depth") or arguments.get("string"):
+            if decompile_all:
+                return {"error": "Choose all or a string/call selection"}
+            raw = self.router.route_request("tools/call", {"name": "select_functions", "arguments": {
+                "instance_id": instance_id, "roots": addrs, "depth": arguments.get("depth", 0),
+                "string": arguments.get("string", ""), "limit": arguments.get("selection_limit", 500)}})
+            selection = raw.get("structuredContent") or {}
+            if raw.get("isError") or "addrs" not in selection:
+                return {"error": "Selection failed", "detail": raw.get("content", raw.get("error"))}
+            if selection["truncated"]:
+                return {"error": "Selection clipped. Reduce depth or increase selection_limit."}
+            addrs = selection["addrs"]
         if not addrs:
             return {"error": "No addresses provided. Pass 'addrs' array or set 'all' to true."}
 
@@ -742,6 +754,7 @@ class IdaMultiMcpServer:
                 "name": "decompile",
                 "arguments": {
                     "addr": addr,
+                    **({"compact": True} if arguments.get("compact") else {}),
                     "instance_id": instance_id,
                 }
             })
@@ -988,6 +1001,10 @@ class IdaMultiMcpServer:
                         "type": "boolean",
                         "description": "Decompile all functions in the binary (default: false). Uses paginated queries to avoid blocking IDA. When true, 'addrs' is ignored."
                     },
+                    "depth": {"type":"integer", "minimum":0, "maximum":50, "description":"Also export callees to this depth."},
+                    "string": {"type":"string", "description":"Add functions referencing this string literal substring."},
+                    "selection_limit": {"type":"integer", "minimum":1, "maximum":5000, "default":500},
+                    "compact": {"type":"boolean", "description":"Lossy view without simple local declarations or primitive casts."},
                     "output_dir": {
                         "type": "string",
                         "description": "Directory to save decompiled files. Must be within the current working directory unless allow_outside_cwd is true."

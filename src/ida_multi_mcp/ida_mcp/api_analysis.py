@@ -182,6 +182,7 @@ def decompile(
     at_ea: Annotated[str, "Return a window for this exact address, including line annotations and nested ctree items"] = "",
     context_lines: Annotated[int, "Lines on either side of the selected line"] = 4,
     occurrence: Annotated[int, "One-based matching line to select"] = 1,
+    compact: Annotated[bool, "Lossy reading view. Omit simple local declarations and primitive casts. Not for type verification."] = False,
 ) -> dict:
     """Decompile one function to Hex-Rays pseudocode.
 
@@ -196,6 +197,11 @@ def decompile(
         code = decompile_function_safe(start, fresh=True, line_addresses=line_addresses, raise_errors=True)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
+        if compact:
+            if at_ea:
+                raise ValueError("Address windows require unabridged pseudocode")
+            from .compact_view import compact_pseudocode
+            code = compact_pseudocode(code)
         if not (match or at_ea):
             return {"addr": addr, "code": code}
         if (match and at_ea) or context_lines < 0 or occurrence < 1:

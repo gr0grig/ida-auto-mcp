@@ -416,6 +416,10 @@ def _call_row(cf, expr):
             info["object"] = hex(value.obj_ea)
         elif value.op == hx.cot_num:
             info["number"] = str(value.numval())
+            if arg.type.is_enum():
+                _, edm = arg.type.get_edm_by_value(value.numval())
+                if edm:
+                    info["enum_member"] = edm.name
         args.append(info)
     return dict(caller=hex(cf.entry_ea), site=hex(expr.ea) if expr.ea != ida_idaapi.BADADDR else None,
                 target=hex(callee.obj_ea) if callee.op == hx.cot_obj else None,
@@ -424,7 +428,26 @@ def _call_row(cf, expr):
 
 @tool
 @idasync
-def call_arguments(addr: str, mode: str = "callers", offset: int = 0, count: int = 25) -> dict:
+def call_arguments(addr: str, mode: str = "callers", offset: int = 0, count: int = 25, arg_index: int = -1) -> dict:
+    """Read direct callers or outgoing calls with effective types and arguments. Select arg_index >= 0 for one argument and grouped values on the page. Unresolved references are separate."""
+    if arg_index < -1:
+        raise IDAError("Expected -1 or a zero-based argument index")
+    result = _call_arguments(addr, mode, offset, count)
+    if arg_index >= 0:
+        groups = {}
+        for call in result["calls"]:
+            call["arguments"] = [arg for arg in call["arguments"] if arg["index"] == arg_index]
+            if not call["arguments"]:
+                call["missing_argument"] = True
+                continue
+            arg = call["arguments"][0]
+            key = arg.get("enum_member") or arg.get("number") or arg["expression"]
+            groups.setdefault(key, []).append(call["site"])
+        result["groups"] = groups
+    return result
+
+
+def _call_arguments(addr, mode, offset, count):
     """Inspect effective argument types and expressions. callers pages direct code references to addr and reports unresolved sites. outgoing pages all calls in one caller, including indirect calls."""
     from itertools import islice
     from .sync import operation_progress

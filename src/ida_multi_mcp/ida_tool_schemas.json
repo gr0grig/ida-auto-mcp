@@ -566,6 +566,130 @@
     }
   },
   {
+    "name": "apply_header",
+    "description": "Apply standalone C function declarations by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "header": {
+          "type": "string"
+        },
+        "bindings": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "thunks": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "header"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "apply_import_prototypes",
+    "description": "Assign function pointer declarations to import slots and matching entry signatures to their thunk chains.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Rows with addr of import slot and signature"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "overwrite": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "apply_switch_enum",
+    "description": "Apply a reviewed enum format to all cases at the exact switch address. Verify case values and destination addresses and restore on failure.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "enum_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "addr",
+        "enum_name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "auto_rename_locals",
+    "description": "Suggest names for generated locals from call results, parameter copies, members and incremented integers. Skip library routines and existing user names. Apply via verified local rename.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "basic_blocks",
     "description": "Get control flow graph basic blocks for functions",
     "inputSchema": {
@@ -670,8 +794,40 @@
     }
   },
   {
+    "name": "build_struct",
+    "description": "Build a new packed record from reviewed offsets. Fill gaps with byte arrays. Verify the detached layout before saving. Existing named types are protected.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Direct members with byte offset, name and ty"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "fields"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "call_arguments",
-    "description": "Inspect effective argument types and expressions. callers pages direct code references to addr and reports unresolved sites. outgoing pages all calls in one caller, including indirect calls.",
+    "description": "Read direct callers or outgoing calls with effective types and arguments. Select arg_index >= 0 for one argument and grouped values on the page. Unresolved references are separate.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -685,6 +841,9 @@
           "type": "integer"
         },
         "count": {
+          "type": "integer"
+        },
+        "arg_index": {
           "type": "integer"
         }
       },
@@ -898,6 +1057,37 @@
         }
       },
       "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "data_items",
+    "description": "Page defined data, including unnamed items, by address range [start,end). Includes sizes, stored types and a bounded sample of references in each direction.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "refs": {
+          "type": "integer"
+        },
+        "include_code": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ]
     },
     "outputSchema": {
       "type": "object"
@@ -1367,6 +1557,10 @@
         "occurrence": {
           "type": "integer",
           "description": "One-based matching line to select"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Lossy reading view. Omit simple local declarations and primitive casts. Not for type verification."
         }
       },
       "required": [
@@ -1834,6 +2028,56 @@
     }
   },
   {
+    "name": "field_accesses",
+    "description": "Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Does not resolve aliases through arbitrary memory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "struct": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "global_addr": {
+          "type": "string"
+        },
+        "argument": {
+          "type": "integer"
+        },
+        "writes_only": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "find",
     "description": "Search for patterns in the binary (strings, immediate values, or references)",
     "inputSchema": {
@@ -1966,6 +2210,40 @@
       "required": [
         "pattern"
       ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "find_tables",
+    "description": "Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "layout": {
+          "type": "string"
+        },
+        "minimum": {
+          "type": "integer"
+        },
+        "max_bytes": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "stride": {
+          "type": "integer"
+        }
+      },
+      "required": []
     },
     "outputSchema": {
       "type": "object"
@@ -3519,6 +3797,43 @@
     }
   },
   {
+    "name": "propagate_types",
+    "description": "Infer local types from direct arguments of explicitly typed callees, or update untyped callee prototypes from user-typed caller locals. Reject conflicting evidence and unequal widths. Supply caller entries.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "direction": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "names": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "put_int",
     "description": "Write integer values to memory addresses",
     "inputSchema": {
@@ -4314,6 +4629,41 @@
     }
   },
   {
+    "name": "select_functions",
+    "description": "Collect roots and their callees to depth N. With string, add functions referencing matching literal substrings. Addresses feed decompile_to_file or analyze_batch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "roots": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depth": {
+          "type": "integer"
+        },
+        "string": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "server_health",
     "description": "Health/ready probe for MCP server and current IDB state. Returns\n    uptime, IDB path, auto-analysis status, Hex-Rays availability, and\n    strings cache state.",
     "inputSchema": {
@@ -4566,6 +4916,10 @@
         "member": {
           "type": "string",
           "description": "Exact enum member to display"
+        },
+        "character": {
+          "type": "boolean",
+          "description": "Display a printable single-byte character instead of an enum"
         },
         "action": {
           "type": "string",

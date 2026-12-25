@@ -267,6 +267,17 @@ def preview_switch_enum(
     enum_name: Annotated[str, "Name of the IDB enum to preview"],
 ) -> dict:
     """Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning."""
+    return _switch_enum(addr, enum_name, False)
+
+
+@tool
+@idasync
+def apply_switch_enum(addr: str, enum_name: str) -> dict:
+    """Apply a reviewed enum format to all cases at the exact switch address. Verify case values and destination addresses and restore on failure."""
+    return _switch_enum(addr, enum_name, True)
+
+
+def _switch_enum(addr, enum_name, apply):
     ea, entry, _ = _instruction(addr)
     enum_type = ida_typeinf.tinfo_t()
     if not enum_type.get_named_type(enum_name) or not enum_type.is_enum():
@@ -283,6 +294,7 @@ def preview_switch_enum(
     if key in cf.numforms:
         del cf.numforms[key]
     cf.numforms[key] = nf
+    keep = False
     try:
         cf.save_user_numforms()
         after = _fresh(entry)
@@ -290,9 +302,13 @@ def preview_switch_enum(
         if proposed.mvnf.nf.type_name != enum_name:
             raise IDAError("Hex-Rays did not display the requested switch enum")
         cases = _switch_cases(proposed, enum_type)
+        if [(r.get("value"), r["target"]) for r in cases] != [(r.get("value"), r["target"]) for r in before]:
+            raise IDAError("Switch case destinations changed")
+        keep = apply
     finally:
-        hx.save_user_numforms(entry, original)
-        hx.mark_cfunc_dirty(entry)
+        if not keep:
+            hx.save_user_numforms(entry, original)
+            hx.mark_cfunc_dirty(entry)
     return {"addr": hex(ea), "enum_name": enum_name, "before": before, "cases": cases}
 
 
@@ -358,6 +374,7 @@ def set_pseudocode_constant(
     operand: Annotated[int, "Hex-Rays operand number; inspect lists available operands"] = -1,
     enum_name: Annotated[str, "Name of the IDB enum"] = "",
     member: Annotated[str, "Exact enum member to display"] = "",
+    character: Annotated[bool, "Display a printable single-byte character instead of an enum"] = False,
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
     """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. For multiple uses of one operand, including equal values, inspect reports the enclosing comparison, statement_addr, call_addr and zero-based call_argument_index where available. One number format applies to every use. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. The changed flag reports changes to the saved format even when the displayed text stays the same. Preview shows the diff and restores the previous format."""
@@ -374,6 +391,15 @@ def set_pseudocode_constant(
         if key not in cf.numforms:
             return {"changed": False, "literals": before}
         del cf.numforms[key]
+    elif character:
+        values = {int(r["value"], 16) for r in before}
+        if len(values) != 1 or not 32 <= next(iter(values)) <= 126 or member or enum_name:
+            raise IDAError("Select one printable ASCII literal without enum fields")
+        nf = hx.number_format_t(operand)
+        nf.flags, nf.props = ida_bytes.char_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
+        if key in cf.numforms:
+            del cf.numforms[key]
+        cf.numforms[key] = nf
     else:
         tif = ida_typeinf.tinfo_t()
         if not tif.get_named_type(enum_name) or not tif.is_enum():
@@ -417,9 +443,11 @@ def set_pseudocode_constant(
             raise IDAError("Hex-Rays did not save the requested pseudocode number format")
         after = _fresh(entry)
         rows = _literals(after, ea, operand)
-        if action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
+        if character and action != "clear" and (not rows or any("'" not in r["label"] for r in rows)):
+            raise IDAError("Hex-Rays did not display the character")
+        if not character and action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
             raise IDAError("Requested label was not displayed at this operand")
-        if action != "clear":
+        if action != "clear" and not character:
             for row in rows:
                 rendered = row.get("rendered_expression")
                 if rendered is not None and not re.search(rf"(?<!\w){re.escape(member)}(?!\w)", rendered):

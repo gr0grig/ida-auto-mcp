@@ -72,3 +72,68 @@ def test_guarded_file_edits(build, monkeypatch, tmp_path):
                 " def visit_expr(self, e):\n  return 0\n"
                 "print(Uses(ida_hexrays.CV_FAST).apply_to(ida_hexrays.decompile(" + addr + ").body,None))")
         assert c.python(code) == "0"
+
+
+def test_selections_and_tables(build, tmp_path):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        symbols = exports(c)
+        caller = symbols["separate_caller"]
+        selected = c.call("select_functions", roots=[caller], depth=1)
+        assert not selected["truncated"] and len(selected["addrs"]) == 2, selected
+        output = tmp_path / "out"
+        info = c.call("decompile_to_file", addrs=[caller], depth=1, output_dir=str(output),
+                      allow_outside_cwd=True, compact=True)
+        assert info["success"] == 2 and len(list(output.glob("*.c"))) == 2
+        args = dict(start="0x50000000", end="0x50001000")
+        c.call("segments", action="create", name="fixture_data", preview=False, **args)
+        c.python(f"for n in range(3):\n p=0x50000000+n*4\n ida_bytes.patch_dword(p, {caller})\n assert ida_bytes.create_dword(p,4)\n ida_bytes.patch_dword(0x50000040+n*8,3)\n ida_bytes.patch_dword(0x50000044+n*8,0x50000080)\nida_bytes.patch_bytes(0x50000080,b'abc')")
+        assert c.call("data_items", count=2, **args)["next_start"] == "0x50000008"
+        assert c.call("find_tables", max_bytes=4, **args)["tables"][0]["count"] == 3
+        assert c.call("find_tables", layout="length_ptr", **args)["tables"][0]["addr"] == "0x50000040"
+
+
+def test_struct_and_header(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        symbols = exports(c)
+        args = dict(name="FixtureSparse", fields=[dict(name="tag", offset=0, ty="char"),
+                    dict(name="ptr", offset=5, ty="int *")], size=20)
+        assert not c.call("build_struct", **args)["applied"]
+        assert c.call("build_struct", preview=False, **args)["applied"]
+        assert c.python("f=ida_typeinf.tinfo_t(); assert f.get_named_type(None,'FixtureSparse'); print(f.get_size(), f.get_udm('ptr')[1].offset)") == "20 40"
+        prototype = "int __cdecl one_value(int count);"
+        report = c.call("apply_header", header=prototype+"\ninvalid_decl;", preview=False, overwrite=True)
+        assert report["results"][0]["changes"][0]["status"] == "applied", report
+        assert report["results"][1]["error"] and report["results"][1]["line"] == 2
+        report = c.call("apply_import_prototypes", items=[dict(addr=symbols["active_kernel"],signature=prototype)],
+                        preview=False, overwrite=True)
+        assert report["results"][0]["status"] == "applied", report
+
+
+def test_apply_switch(build):
+    with gui(build("decomp_switch_labels", optimization="/Od"), create=True) as (c, path):
+        addr = exports(c)["integer_codes"]
+        c.declare("enum SelectedCases { ExampleCase=65, CaseB=66 };")
+        site = c.python(f"cf=ida_hexrays.decompile({addr}); cf.get_pseudocode()\nprint(hex(next(i.ea for i in cf.treeitems if i.op==ida_hexrays.cit_switch)))")
+        args = dict(addr=site,enum_name="SelectedCases")
+        before = c.call("preview_switch_enum", **args)
+        assert "ExampleCase" not in c.call("decompile",addr=addr)["code"]
+        assert c.call("apply_switch_enum", **args)["cases"] == before["cases"]
+        assert "ExampleCase" in c.call("decompile",addr=addr)["code"]
+
+
+def test_fields_and_propagation(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare("struct Record { int count; int limit; };")
+        c.types(writer="int __cdecl writer(Record *p, int value)", limit_value="int __cdecl limit_value(Record *record)")
+        accesses = c.call("field_accesses", addrs=s["writer"], struct="Record", argument=0, writes_only=True)
+        assert any(row["field"] == "count" and row["value"] == "value" for row in accesses["rows"]), accesses
+        assert c.call("call_arguments", addr=s["limit_value"], arg_index=0)["groups"]
+        info = c.call("propagate_types", addrs=s["reader"], names=True)
+        assert info["proposals"], info
+        changed = c.call("propagate_types", addrs=s["reader"], preview=False, names=True)
+        assert changed["proposals"][0]["result"]["ok"], changed
+        suggestions = c.call("auto_rename_locals", addrs=[s["reader"],s["indexed"]])
+        assert suggestions["suggestions"], suggestions
+        applied = c.call("auto_rename_locals", addrs=[s["reader"],s["indexed"]], preview=False)
+        assert all(r["ok"] for r in applied["results"]), applied
