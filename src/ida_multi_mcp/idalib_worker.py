@@ -36,7 +36,10 @@ def _open_verified(idapro, path: Path) -> None:
     from .identity import read_input_fingerprint
 
     stamp = _snapshot_stamp(path) if path.suffix.lower() in {".i64", ".idb"} else None
-    for attempt in range(2):
+    # 9.5 can report success twice in a row with an empty root node.
+    # Cap attempts and never persist or serve such a view.
+    attempts = 4 if stamp is not None else 1
+    for attempt in range(1, attempts + 1):
         status = idapro.open_database(str(path), run_auto_analysis=True)
         if status:
             raise RuntimeError(f"idapro.open_database returned {status} for {path}")
@@ -50,12 +53,12 @@ def _open_verified(idapro, path: Path) -> None:
             idapro.close_database(save=False)
             raise
 
-        # On 9.5 a fresh GUI snapshot can load with segments but no root
+        # On 9.5 a fresh packed snapshot can load with segments but no root
         # metadata. Saving this incomplete view can damage the packed IDB.
         idapro.close_database(save=False)
-        if attempt or stamp is None or module or fingerprint or _snapshot_stamp(path) != stamp:
+        if attempt == attempts or module or fingerprint or _snapshot_stamp(path) != stamp:
             break
-        logger.warning("Missing root metadata, reopening unchanged snapshot once: %s", path)
+        logger.warning("Missing root metadata after attempt %d, reopening unchanged snapshot: %s", attempt, path)
     raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
 
 

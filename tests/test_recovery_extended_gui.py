@@ -391,6 +391,17 @@ def test_management_headless(build, tmp_path, monkeypatch):
         assert run("get_instructions")["text"]
         assert "entries" in run("list_cached_outputs")
         assert call("get_cached_output", dict(cache_id="absent"))["isError"]
+        sample = exports(c)["recover_store"]
+        assert c.call("disasm", addr=sample)["asm"]["name"] == "recover_store"
+        truncated = call("disasm", dict(instance_id=c.instance, addr=sample, max_output_chars=100))
+        assert "TRUNCATED" in truncated["content"][0]["text"]
+        entry = next(
+            e
+            for e in run("list_cached_outputs")["entries"]
+            if e["instance_id"] == c.instance and e["tool_name"] == "disasm"
+        )
+        full = run("get_cached_output", cache_id=entry["cache_id"], size=entry["total_chars"])
+        assert full["remaining_chars"] == 0 and "recover_store" in full["chunk"]
         assert run("list_instances")["count"] >= 2
         assert run("compare_binaries", instance_id_a=c.instance, instance_id_b=d.instance)["entrypoints"][
             "common"

@@ -98,7 +98,7 @@ def test_empty_snapshot_reopens_without_saving(stubbed_worker_env, tmp_path, suf
     assert loader.mock_calls == [opened, call.close_database(save=False), opened]
 
 
-@pytest.mark.parametrize("case", ["changed", "partial", "binary", "twice", "exception"])
+@pytest.mark.parametrize("case", ["changed", "partial", "binary", "exhausted", "exception"])
 def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, monkeypatch, case):
     from ida_multi_mcp import idalib_worker
 
@@ -115,7 +115,7 @@ def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, m
     with pytest.raises(SystemExit) as exc:
         idalib_worker.main()
     assert exc.value.code == 1
-    count = 2 if case == "twice" else 1
+    count = 4 if case == "exhausted" else 1
     assert loader.open_database.call_count == count
     assert loader.close_database.call_args_list == [call(save=False)] * count
     stubbed_worker_env[0].MCP_SERVER.serve.assert_not_called()

@@ -113,7 +113,7 @@ def test_gui_save_and_exit_without_dialogs(build, tmp_path):
 
 @pytest.mark.skipif(os.getenv("IDA_HEADLESS") != "1", reason="requires idalib")
 def test_retry_incomplete_snapshot(build, tmp_path):
-    """Force an empty first identity while using real IDA opens and closes."""
+    """Force two empty identities while using real headless IDA opens and closes."""
     import sys
 
     snapshot = tmp_path / "копия.i64"
@@ -134,13 +134,13 @@ from ida_multi_mcp.identity import read_input_fingerprint
 idapro.enable_console_messages(False)
 root = ida_nalt.get_root_filename
 with patch.object(idapro, 'open_database', wraps=idapro.open_database) as opener:
-    def second_only(fn):
-        return lambda: fn() if opener.call_count == 2 else None
-    with patch.object(ida_nalt, 'get_root_filename', second_only(root)), patch(
-        'ida_multi_mcp.identity.read_input_fingerprint', second_only(read_input_fingerprint)
+    def after_two(fn):
+        return lambda: fn() if opener.call_count >= 3 else None
+    with patch.object(ida_nalt, 'get_root_filename', after_two(root)), patch(
+        'ida_multi_mcp.identity.read_input_fingerprint', after_two(read_input_fingerprint)
     ):
         _open_verified(idapro, Path(sys.argv[1]))
-    assert opener.call_count == 2
+    assert 3 <= opener.call_count <= 4
 try:
     assert root() == 'decomp_callsite.dll' and read_input_fingerprint()
     assert ida_name.get_name(int(sys.argv[2], 16)) == 'marker_after_retry'

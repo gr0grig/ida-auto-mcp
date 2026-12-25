@@ -1,7 +1,7 @@
 # Registry Contract
 
 Last updated: 2026-12-25
-Version: v1.3
+Version: v1.4
 
 ## Authority
 This contract defines the instance registry file path, schema, and recovery behavior.
@@ -23,7 +23,7 @@ Ports must be integers from 1 through 65535. Registration requires a nonnegative
 
 ## Registration Identity
 - GUI registration, managed-worker registration, and rediscovery capture `input_fingerprint` from the loaded IDB.
-- The [headless worker](../../../src/ida_multi_mcp/idalib_worker.py) checks the loaded module name and stored fingerprint on IDA’s main thread before enabling save on exit. An incomplete open is closed without saving. If both values are absent for an existing `.idb` or `.i64`, the worker tries once more only when file identity, size and modification time still match. It never retries a nonzero open status or an original binary. See the [failure cases](../../../tests/test_idalib_worker_download_url.py) and [live retry test](../../../tests/test_gui_exit.py).
+- The [headless worker](../../../src/ida_multi_mcp/idalib_worker.py) checks the loaded module name and stored fingerprint on IDA’s main thread before enabling save on exit. An incomplete open is closed without saving. If both values are absent for an existing `.idb` or `.i64`, the worker may retry up to three times, each time only when file identity, size and modification time still match. It never retries a nonzero open status or an original binary. See the [failure cases](../../../tests/test_idalib_worker_download_url.py) and [live retry test](../../../tests/test_gui_exit.py).
 - Before publishing an idalib worker, the [manager](../../../src/ida_multi_mcp/idalib_manager.py) requires a nonempty module name and a valid stored fingerprint from the same identity response. An early HTTP response alone is insufficient. Startup retries are bounded. Failure closes the newly spawned worker and leaves no registration. See the [startup tests](../../../tests/test_idalib_manager.py) and [fresh snapshot checks](../../../tests/test_recovery_scale.py).
 - The field is persisted as registration metadata. Forwarding and migration requirements are defined by [Routing Contract v2.1](routing_contract.md#loaded-input-identity).
 
