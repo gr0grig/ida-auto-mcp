@@ -1,5 +1,7 @@
 """Offline release checks. No IDA, GitHub or changes to the installed runtime."""
 import hashlib
+import io
+import zipfile
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +20,15 @@ def metadata(files, version="1.124"):
     return ("\n".join(lines) + "\n").encode()
 
 
-def source_url(name, data):
-    return updater.SOURCE + name + "?sha256=" + hashlib.sha256(data).hexdigest()
+def archive(files, *, manifest=None, extra=()):
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as bundle:
+        bundle.writestr("pyproject.toml", manifest or metadata(files))
+        for name, value in files.items():
+            bundle.writestr(updater.PREFIX + name, value)
+        for name in extra:
+            bundle.writestr(name, b"")
+    return result.getvalue()
 
 
 @pytest.fixture
@@ -34,10 +43,9 @@ def distribution(tmp_path, monkeypatch):
     files["__init__.py"] = b'__version__ = "1.124"\n'
     files["ida_tool_schemas.json"] = json.dumps([
         dict(name=name) for name in ("plugin_update", "server_health", "idb_save")]).encode()
-    responses = {updater.PROJECT: metadata(files)}
-    responses.update({source_url(k, v): v for k, v in files.items()})
+    responses = {"files": files}
     monkeypatch.setattr(package, "BASE_PACKAGE", tmp_path / "base")
-    monkeypatch.setattr(updater, "_download", lambda url, limit: responses[url])
+    monkeypatch.setattr(updater, "_download", lambda: archive(**responses))
     return SimpleNamespace(version="0.98"), folder, responses
 
 
@@ -61,39 +69,83 @@ def test_unsafe_path(name):
         updater._project(metadata({name: b""}))
 
 
-def test_duplicates_and_limits(monkeypatch, tmp_path):
+def test_duplicates_and_limits(monkeypatch, distribution):
+    _, _, responses = distribution
     with pytest.raises(ValueError):
         updater._project(metadata({"A.py": b"", "a.py": b""}))
+    with pytest.warns(UserWarning):
+        duplicate = archive(responses["files"], extra=["pyproject.toml"])
+    with pytest.raises(ValueError, match="Duplicate"):
+        updater._read_release(duplicate, "0.98", True)
+    responses["extra"] = ["../outside.py"]
+    with pytest.raises(ValueError, match="manifest"):
+        updater.prepare("install")
+    responses.pop("extra")
     monkeypatch.setattr(updater, "MAX_CONTENT", 2)
-    monkeypatch.setattr(updater, "_download", lambda *args: b"123")
     with pytest.raises(ValueError, match="too large"):
-        updater._read_files(tmp_path, {"x.py": hashlib.sha256(b"123").hexdigest()})
+        updater.prepare("install")
 
 
-def test_main_only_fetches_changed_package_files(distribution, monkeypatch):
-    _, _, responses = distribution
-    base = package.BASE_PACKAGE
-    base.mkdir()
-    source = b'__version__ = "1.124"\n'
-    (base / "__init__.py").write_bytes(source.replace(b"\n", b"\r\n"))
+def test_only_latest_asset_requested(monkeypatch):
     requests = []
 
-    def download(url, limit):
-        requests.append(url)
-        return responses[url]
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request.full_url)
+            return io.BytesIO(archive({"a.py": b""}))
 
-    monkeypatch.setattr(updater, "_download", download)
+    monkeypatch.setattr(updater, "build_opener", lambda handler: Opener())
     info, files = updater.prepare("check")
     assert info["version"] == "1.124" and files is None
-    assert requests == ["https://raw.githubusercontent.com/gr0grig/ida-auto-mcp/main/pyproject.toml"]
-    requests.clear()
-    info, files = updater.prepare("install")
-    assert files["__init__.py"] == source and source_url("__init__.py", source) not in requests
-    assert requests[0] == updater.PROJECT and len(requests) == len(files)
-    assert all(url.startswith(updater.MAIN + "/src/ida_auto_mcp/") for url in requests[1:])
+    assert requests == ["https://github.com/gr0grig/ida-auto-mcp/releases/latest/download/ida-auto-mcp.zip"]
+    updater.prepare("reload")
+    assert len(requests) == 1
+    monkeypatch.setattr(updater, "MAX_ARCHIVE", 10)
+    with pytest.raises(ValueError, match="download limit"):
+        updater.prepare("install")
 
 
-def test_checked_in_file_hashes_match_the_runtime():
+def test_same_version_and_older_release_are_not_installed(distribution, monkeypatch):
+    _, folder, _ = distribution
+    for current in ("1.124", "1.4356"):
+        monkeypatch.setattr(package, "BASE_VERSION", current)
+        server = SimpleNamespace(version=current)
+        info, files = updater.prepare("install")
+        assert files is None
+        result = updater.apply("install", (info, files), server)
+        assert result["status"] == "current" and result["running_version"] == current
+        assert not (folder / "current.json").exists()
+
+
+def test_not_a_zip_or_missing_release(monkeypatch):
+    from urllib.error import HTTPError
+
+    monkeypatch.setattr(updater, "build_opener", lambda handler: SimpleNamespace(
+        open=lambda *a, **k: io.BytesIO(b"not an archive")))
+    with pytest.raises(ValueError, match="Invalid GitHub release"):
+        updater.prepare("install")
+
+    def missing(*a, **kw):
+        raise HTTPError(updater.LATEST, 404, "missing", {}, None)
+
+    monkeypatch.setattr(updater, "build_opener", lambda handler: SimpleNamespace(open=missing))
+    with pytest.raises(ValueError, match="No stable"):
+        updater.prepare("check")
+
+
+def test_asset_redirects_are_limited_to_github():
+    from urllib.request import Request
+
+    redirect = updater._ReleaseRedirect().redirect_request
+    for url in ["http://github.com/download", "https://example.org/download",
+                "https://github.com/other/project/releases/download/v1.0/ida-auto-mcp.zip"]:
+        with pytest.raises(ValueError):
+            redirect(Request(updater.LATEST), None, 302, "", {}, url)
+    url = updater.RELEASES + "/download/v1.124/" + updater.ASSET
+    assert redirect(Request(updater.LATEST), None, 302, "", {}, url).full_url == url
+
+
+def test_checked_in_file_hashes_match_the_runtime(tmp_path):
     import runpy
     script = Path(__file__).resolve().parents[1] / "scripts" / "prepare_update.py"
     # The source archive should also be testable on a machine without Git.
@@ -102,11 +154,18 @@ def test_checked_in_file_hashes_match_the_runtime():
     assert path.read_text("utf-8") == expected
     assert version == package.BASE_VERSION and "updater.py" in files
     assert len(files) > 100
+    build = runpy.run_path(str(script))["build_archive"]
+    asset = build(tmp_path, expected)
+    assert asset.name == updater.ASSET and asset.stat().st_size <= updater.MAX_ARCHIVE
+    info, payload = updater._read_release(asset.read_bytes(), "0.0", True)
+    assert info["version"] == version and payload.keys() == files.keys()
+    assert build(tmp_path / "again", expected).read_bytes() == asset.read_bytes()
 
 
 def test_bad_digest_and_unknown_action_do_not_install(distribution):
     _, folder, responses = distribution
-    responses[source_url("server.py", b"")] = b"unexpected content"
+    responses["manifest"] = metadata(responses["files"])
+    responses["files"]["server.py"] = b"unexpected content"
     with pytest.raises(ValueError, match="checksum"):
         updater.prepare("install")
     with pytest.raises(ValueError, match="check, install or reload"):
@@ -130,9 +189,6 @@ def test_check_install_and_shared_runtime(distribution, monkeypatch):
     result = updater.apply("install", updater.prepare("install"), server)
     assert result["status"] == "updated" and server.version == "1.124"
     assert other.version == "0.98" and (folder / "current.json").is_file()
-    for url in list(responses):
-        if url != updater.PROJECT:
-            del responses[url]
     assert updater.apply("install", updater.prepare("install"), server)["status"] == "current"
     assert updater.apply("check", updater.prepare("check"), other)["status"] == "reload_required"
     responses.clear()
@@ -159,10 +215,10 @@ def test_menu_status_text():
 
 def test_unknown_project_and_invalid_digests_are_rejected(distribution):
     _, _, responses = distribution
-    project = responses[updater.PROJECT]
+    project = metadata(responses["files"])
     for before, after in [(b"ida-auto-mcp", b"other-app"), (b"[tool.ida-auto-mcp.files]", b"[unrelated]"),
                           (hashlib.sha256(b"").hexdigest().encode(), b"invalid")]:
-        responses[updater.PROJECT] = project.replace(before, after)
+        responses["manifest"] = project.replace(before, after)
         with pytest.raises(ValueError):
             updater.prepare("install")
 

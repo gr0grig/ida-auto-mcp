@@ -1,4 +1,4 @@
-"""Refresh or check the main-branch file list. Never publish or change the Git index."""
+"""Refresh package checksums or build the stable GitHub Releases asset."""
 import argparse
 import hashlib
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "src/ida_auto_mcp/"
@@ -37,16 +38,42 @@ def render(paths=None):
     return path, "\n".join(lines) + "\n"
 
 
+def build_archive(directory: Path, content: str) -> Path:
+    """Create the same pip-installable ZIP on Windows and Unix."""
+    meta = tomllib.loads(content)
+    files = meta["tool"]["ida-auto-mcp"]["files"]
+    if not files:
+        raise ValueError("No tracked package files")
+    entries = {"pyproject.toml": content.encode(), "README.md": (ROOT / "README.md").read_bytes().replace(b"\r\n", b"\n")}
+    for name, digest in files.items():
+        data = (ROOT / PACKAGE / name).read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Package changed while building: {name}")
+        entries[PACKAGE + name] = data
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "ida-auto-mcp.zip"
+    with zipfile.ZipFile(target, "w") as archive:
+        for name, data in entries.items():
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Fail if the checked-in list is stale")
+    parser.add_argument("--archive", type=Path, metavar="DIR", help="Check hashes and build ida-auto-mcp.zip in DIR")
     args = parser.parse_args()
     path, content = render()
-    if args.check:
+    if args.check or args.archive:
         if path.read_text("utf-8") != content:
             raise SystemExit("Run python scripts/prepare_update.py and commit pyproject.toml")
     else:
         path.write_text(content, encoding="utf-8")
+    if args.archive:
+        print(build_archive(args.archive, content))
     print(f"Verified {len(tomllib.loads(content)['tool']['ida-auto-mcp']['files'])} runtime files")
 
 

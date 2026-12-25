@@ -515,8 +515,8 @@ def server_health() -> dict:
 
 @tool
 def plugin_update(action: Annotated[str, "check, install or reload"] = "check") -> dict:
-    """Check GitHub for ida-auto-mcp updates. install downloads a newer published
-    runtime and hot-swaps this worker's tools. reload swaps in the installed code
+    """Download the latest stable GitHub release ZIP to check its version. install
+    activates newer tools in this worker. reload swaps in the installed code
     without network access. No dialogs or database restart. Restart the central
     MCP server separately for changes to its own code."""
     from ida_auto_mcp import updater

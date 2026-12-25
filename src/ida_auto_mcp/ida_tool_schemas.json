@@ -4458,7 +4458,7 @@
   },
   {
     "name": "plugin_update",
-    "description": "Check GitHub for ida-auto-mcp updates. install downloads a newer published\n    runtime and hot-swaps this worker's tools. reload swaps in the installed code\n    without network access. No dialogs or database restart. Restart the central\n    MCP server separately for changes to its own code.",
+    "description": "Download the latest stable GitHub release ZIP to check its version. install\n    activates newer tools in this worker. reload swaps in the installed code\n    without network access. No dialogs or database restart. Restart the central\n    MCP server separately for changes to its own code.",
     "inputSchema": {
       "type": "object",
       "properties": {

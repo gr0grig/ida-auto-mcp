@@ -42,7 +42,13 @@ Choose a Python environment whose packages are visible to IDAPython. For example
 
 Choose **one** installation method.
 
-**From GitHub** — With Git installed, install the current development build from the [main branch](https://github.com/gr0grig/ida-auto-mcp/tree/main).
+**Latest stable release** — Install the [release package](https://github.com/gr0grig/ida-auto-mcp/releases/latest) with pip. This method works without Git.
+
+```sh
+python -m pip install --upgrade https://github.com/gr0grig/ida-auto-mcp/releases/latest/download/ida-auto-mcp.zip
+```
+
+**Development build** — With Git installed, install the current development build from the [main branch](https://github.com/gr0grig/ida-auto-mcp/tree/main).
 
 ```sh
 python -m pip install --upgrade git+https://github.com/gr0grig/ida-auto-mcp.git@main
@@ -112,7 +118,7 @@ Set `IDADIR` in the MCP server's environment to the IDA installation directory, 
 
 ### Updating the plugin
 
-For later updates, choose **Edit → Plugins → ida-auto-mcp: Check for updates...** in IDA or use [`plugin_update` through MCP](docs/updates.md#from-mcp).
+The updater compares the version in the latest GitHub release ZIP with your installed version. Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** in IDA or use [`plugin_update` through MCP](docs/updates.md#from-mcp).
 
 ## Tested IDA versions
 

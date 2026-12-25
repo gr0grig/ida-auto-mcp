@@ -24,7 +24,7 @@ Last updated: 2026-12-25
 - Keep the plugin at `0.99` during updater development and testing. Once the updater is accepted, publish `1.0`.
 - After that, increment the minor integer for each subsequent change commit. Include the bump in the same commit, without recursive version-only commits. Examples include `1.1`, `1.124` and `1.4356`. Never treat the version as a decimal or roll over the minor number.
 - Keep `pyproject.toml`, the package version and MCP server versions in sync. Test the committed runtime before publishing an update. Publish only when authorized.
-- Publish only from `main`. Stage new files under `src/ida_auto_mcp`, run `python scripts/prepare_update.py` and commit the refreshed checksums in `pyproject.toml` with the changes. Run `python scripts/prepare_update.py --check` before pushing. See the [update procedure](docs/updates.md#maintainers).
+- Publish GitHub Releases only from tested commits on `main`. Attach `ida-auto-mcp.zip` built with `python scripts/prepare_update.py --archive dist`. The plugin downloads that asset via `releases/latest/download/`. A push alone does not publish an update. Stage new files under `src/ida_auto_mcp`, run `python scripts/prepare_update.py` and commit the refreshed checksums in `pyproject.toml` with the changes. Run `python scripts/prepare_update.py --check` before pushing. See the [update procedure](docs/updates.md#maintainers).
 
 ## 6) Project Profile
 - CLI-centric project

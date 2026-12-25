@@ -1,5 +1,6 @@
-"""Load the verified package files from the project's single GitHub branch."""
+"""Install the latest stable GitHub release from a single package download."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,30 +8,48 @@ import re
 import shutil
 import tempfile
 import tomllib
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
+import zipfile
 
 import ida_auto_mcp as package
 from ._release import digest_files, installed, update_dir, version_key
 from .filelock import FileLock
 
 REPO = "gr0grig/ida-auto-mcp"
-MAIN = f"https://raw.githubusercontent.com/{REPO}/main"
-PROJECT = f"{MAIN}/pyproject.toml"
-SOURCE = f"{MAIN}/src/ida_auto_mcp/"
+RELEASES = f"https://github.com/{REPO}/releases"
+ASSET = "ida-auto-mcp.zip"
+LATEST = f"{RELEASES}/latest/download/{ASSET}"
+PREFIX = "src/ida_auto_mcp/"
+MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_FILE = 8 * 1024 * 1024
 MAX_CONTENT = 48 * 1024 * 1024
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+class _ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        if target.scheme != "https" or not (
+            target.netloc in ("release-assets.githubusercontent.com", "objects.githubusercontent.com")
+            or (target.netloc == "github.com" and re.fullmatch(
+                rf"/{REPO}/releases/download/v?[0-9]+\.[0-9]+/{re.escape(ASSET)}", target.path))
+        ):
+            raise ValueError("Unexpected GitHub release redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(url: str, limit: int) -> bytes:
-    request = Request(url, headers={"User-Agent": "ida-auto-mcp", "Cache-Control": "no-cache"})
-    with build_opener(_NoRedirect).open(request, timeout=12) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
+def _download() -> bytes:
+    request = Request(LATEST, headers={"User-Agent": "ida-auto-mcp", "Cache-Control": "no-cache"})
+    try:
+        with build_opener(_ReleaseRedirect).open(request, timeout=20) as response:
+            data = response.read(MAX_ARCHIVE + 1)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 404:
+            raise ValueError(f"No stable GitHub release with {ASSET} is available") from exc
+        raise
+    if len(data) > MAX_ARCHIVE:
         raise ValueError("Update exceeds the download limit")
     return data
 
@@ -58,27 +77,35 @@ def _project(raw: bytes) -> tuple[str, dict[str, str]]:
     return version, files
 
 
-def _read_files(folder: Path, expected: dict[str, str]) -> dict[str, bytes]:
-    """Reuse exact matches, including Windows checkouts with converted line endings."""
-    files = {}
-    remaining = MAX_CONTENT
-    for name, digest in expected.items():
-        limit = min(MAX_FILE, remaining)
-        path = folder / name
-        data = None
-        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 2 * limit:
-            local = path.read_bytes().replace(b"\r\n", b"\n")
-            if hashlib.sha256(local).hexdigest() == digest:
-                data = local
-        if data is None:
-            data = _download(f"{SOURCE}{name}?sha256={digest}", limit)
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError(f"GitHub checksum mismatch for {name}. Check again after main refreshes.")
-        if len(data) > limit:
+def _read_release(data: bytes, current: str, install: bool):
+    """Read only declared files into memory. Never unpack paths supplied by the ZIP."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = archive.infolist()
+        names = {entry.filename for entry in entries}
+        if len(entries) != len(names) or len(entries) > 2002:
+            raise ValueError("Duplicate or excessive release entries")
+        if "pyproject.toml" not in names or archive.getinfo("pyproject.toml").file_size > 512 * 1024:
+            raise ValueError("Missing or oversized release metadata")
+        if any(entry.file_size > MAX_FILE or entry.orig_filename != entry.filename
+               or (entry.external_attr >> 16) & 0o170000 == 0o120000 for entry in entries):
+            raise ValueError("Invalid or oversized release entry")
+        if sum(entry.file_size for entry in entries) > MAX_CONTENT:
             raise ValueError("Update is too large")
-        files[name] = data
-        remaining -= len(data)
-    return files
+        version, expected = _project(archive.read("pyproject.toml"))
+        if names - {"pyproject.toml", "README.md"} != {PREFIX + name for name in expected}:
+            raise ValueError("Release content does not match the manifest")
+        info = dict(format=1, version=version)
+        if not install or version_key(version) <= version_key(current):
+            return info, None
+        files = {}
+        for name, digest in expected.items():
+            content = archive.read(PREFIX + name)
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError(f"GitHub release checksum mismatch for {name}")
+            files[name] = content
+        info["sha256"] = digest_files(files)
+        validate(files, info)
+        return info, files
 
 
 def validate(files: dict[str, bytes], info: dict) -> None:
@@ -123,17 +150,11 @@ def prepare(action: str):
         return None, None
     if action not in ("check", "install"):
         raise ValueError("Use check, install or reload")
-    # One response fixes the version and the SHA-256 of every runtime file.
-    # A branch change during installation cannot mix mismatching source files.
-    version, expected = _project(_download(PROJECT, 512 * 1024))
-    current, folder = installed(package.BASE_PACKAGE, package.BASE_VERSION)
-    info = dict(format=1, version=version)
-    files = None
-    if action == "install" and version_key(version) > version_key(current):
-        files = _read_files(folder, expected)
-        info["sha256"] = digest_files(files)
-        validate(files, info)
-    return info, files
+    current, _ = installed(package.BASE_PACKAGE, package.BASE_VERSION)
+    try:
+        return _read_release(_download(), current, action == "install")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Invalid GitHub release archive") from exc
 
 
 def _publish(folder, info):
@@ -167,10 +188,10 @@ def apply(action, prepared, server, *, from_request=False):
     with FileLock(str(folder / "install.lock"), timeout=0.25):
         current, path = installed(base, package.BASE_VERSION)
         update = action == "install" and version_key(latest) > version_key(current)
+        if update and files is None:
+            raise ValueError("Installation changed during download. Check again.")
         new_directory = update and not (folder / info["sha256"]).exists()
         if update:
-            if files is None:
-                raise ValueError("Installation changed during download. Check again.")
             current = latest
             path = _stage(folder, info, files)
         elif action == "install" and before == current:
