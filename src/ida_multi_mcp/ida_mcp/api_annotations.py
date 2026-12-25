@@ -66,6 +66,8 @@ def _undefined_reads(cf):
 def _ymm_overlaps(cf):
     if ida_ida.inf_get_procname() != "metapc":
         return {}
+    from .api_decomp_scan import _address
+
     locals_ = cf.get_lvars()
     offsets = {}
     for item in cf.treeitems:
@@ -74,29 +76,34 @@ def _ymm_overlaps(cf):
         expr = item.cexpr
         if expr.type.get_size() != 32 or expr.x.op != hx.cot_cast:
             continue
-        base = expr.x.x
-        offset = 0
-        if base.op == hx.cot_ref and base.x.op == hx.cot_idx and base.x.y.op == hx.cot_num:
-            offset = base.x.y.numval()
-            base = base.x.x
-        if base.op != hx.cot_var:
+        location = _address(expr.x)
+        if not location or location[0][0] != "local":
             continue
-        index = base.v.idx
+        (_, index), offset, by_ref = location
         var = locals_[index]
-        if (var.is_reg_var() and var.width >= 48 and var.type().is_array()
-                and var.type().get_array_element().get_size() == 1):
+        if not var.is_reg_var():
+            continue
+        if var.width >= 48 and var.type().is_array() and var.type().get_array_element().get_size() == 1:
             offsets.setdefault(index, set()).add(offset)
+        elif by_ref and var.width == 32 and var.is_overlapped_var and abs(offset) == 16:
+            # Hex-Rays can anchor the same overlap at the upper vector,
+            # rendering the lower one as *(__m256i *)((char *)&v - 16).
+            offsets.setdefault(index, set()).update((0, offset))
     overlaps = {}
     for index, views in offsets.items():
         var = locals_[index]
-        reg = hx.get_mreg_name(var.get_reg1(), 16)
+        origin = min(0, min(views))
+        if var.get_reg1() + origin < 0:
+            continue
+        reg = hx.get_mreg_name(var.get_reg1() + origin, 16)
         if not reg or not reg.startswith("xmm"):
             continue
         for offset in sorted(views):
             if offset + 16 in views:
-                overlaps[reg, offset] = {
+                start = offset - origin
+                overlaps[reg, start] = {
                     "local": var.name, "register": reg, "width": 32,
-                    "byte_offsets": [offset, offset + 16],
+                    "byte_offsets": [start, start + 16],
                 }
     return overlaps
 

@@ -408,3 +408,33 @@ def test_gui_cancel_scheduled_after_return_is_ignored(sync_mod):
     assert not sync_mod.operations_snapshot()["operations"]
     assert sync_mod.sync_wrapper(callbacks[0]) is False
     kernwin.set_cancelled.assert_not_called()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_headless_python_cancellation_prefers_checkpoints(sync_mod, blocked):
+    """Leave a blocked native call interruptible without poisoning the next Python call."""
+    event = threading.Event()
+    entered = threading.Event()
+    interrupted = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: event
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.set_cancelled.side_effect = interrupted.set
+
+    def cancel():
+        assert entered.wait(1)
+        time.sleep(0.01)  # let the worker enter its simulated native wait
+        event.set()
+
+    @sync_mod.idasync
+    def py_eval():
+        entered.set()
+        interrupted.wait(1 if blocked else 0.065)
+
+    thread = threading.Thread(target=cancel, daemon=True)
+    thread.start()
+    with pytest.raises(sync_mod.CancelledError):
+        _call_without_hanging(py_eval)
+    thread.join(timeout=1)
+    assert interrupted.is_set() == blocked
+    event.clear()
+    assert sync_mod.sync_wrapper(lambda: 42) == 42

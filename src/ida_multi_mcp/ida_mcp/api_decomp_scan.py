@@ -1631,9 +1631,15 @@ class Inspection:
                 return
             test = parent
         owner = self.cf.body.find_parent_of(test)
-        if owner is None or owner.ea not in (call.ea, branch):
+        if owner is None:
             return
-        if owner.op in (hx.cot_land, hx.cot_lor):
+        # A synthetic short-circuit node may have no EA. Its first
+        # comparison still has to be anchored to the verified XADD/Jcc.
+        logical = owner.op in (hx.cot_land, hx.cot_lor)
+        anchor = test.ea if logical and owner.ea == BAD else owner.ea
+        if anchor not in (call.ea, branch):
+            return
+        if logical:
             if owner.cexpr.x.index != test.index:
                 return
         elif owner.op != hx.cit_if or owner.cinsn.cif.expr.index != test.index:

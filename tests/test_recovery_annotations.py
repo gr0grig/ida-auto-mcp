@@ -11,7 +11,16 @@ def test_invalid_symbol_rename_preserves_names_and_continues_batch(build):
                  "assert ida_segment.add_segm(0,0x5000,0x6000,'rename_data','DATA')\n"
                  "assert ida_bytes.create_dword(0x5000,4) and idc.set_name(0x5000,'original_global')")
         original = c.python(f"import idc\nprint(idc.get_func_name({addr}))")
-        bad = "??$call@V<lambda_1234>@@"
+        # Some kernels accept angle brackets in decorated names. Verify
+        # the actual spelling there and still exercise a rejected rename.
+        decorated = "??$call@V<lambda_1234>@@"
+        if c.python(f"import ida_name\nprint(ida_name.validate_name({decorated!r},ida_name.VNT_IDENT))") == decorated:
+            assert c.call("rename",batch={"func":{"addr":addr,"name":decorated}})["func"][0]["ok"]
+            assert c.python(f"print(idc.get_name({addr}))") == decorated
+            assert c.call("rename",batch={"func":{"addr":addr,"name":original}})["func"][0]["ok"]
+            bad = "invalid\nname"
+        else:
+            bad = decorated
         result = c.call("rename", batch={
             "func": {"addr": addr, "name": bad},
             "data": [{"old": "original_global", "new": bad},
@@ -418,7 +427,16 @@ def test_wide_field_store_uses_declared_member_boundaries(build, arch):
             page = c.scan(addrs=addr, kinds="packed_bits")
             assert not page["errors"]
             return [r["evidence"] for r in page["findings"]]
-        assert any("planes=0x1, bit_count=0x20" in s for s in evidence())
+        rendered = c.code("set_format")
+        if "fmt->bit_count =" in rendered:
+            # Native splitting already recovered both stores. A remnant here
+            # would be a false positive, even though the machine store is wide.
+            import re
+            assert re.search(r"fmt->planes = 1u?;", rendered), rendered
+            assert re.search(r"fmt->bit_count = (?:0x20|32)u?;", rendered), rendered
+            assert not any("constant store" in s for s in evidence())
+        else:
+            assert any("planes=0x1, bit_count=0x20" in s for s in evidence())
         c.types(set_format="void __cdecl f(Padded *fmt)")
         assert not any("constant store" in s for s in evidence())
 
@@ -532,7 +550,11 @@ def test_missing_nan_call_tracks_parity_annotation(build):
             return page["findings"]
 
         rows = findings()
-        assert len(rows) == 1 and site in rows[0]["evidence"]
+        rendered = c.code("classify_nan")
+        if "observe_nan()" in rendered:
+            assert "if ( isnan(" in rendered and not rows, (rendered, rows)
+        else:
+            assert len(rows) == 1 and site in rows[0]["evidence"]
         decl = "bool __usercall __spoils<> is_nan@<pf>(double x@<xmm0>);"
         c.call("set_instruction_intrinsic", addr=site, action="apply", declaration=decl)
         assert not findings()
@@ -575,7 +597,13 @@ def test_intrinsic_preview_tracks_undefined_reads(build):
             decl = f"long double __usercall __spoils<> rounded@<{reg}>(long double x@<{reg}>);"
             return c.call("set_instruction_intrinsic", addr=site, action=action, declaration=decl)
 
-        assert edit("st1", "preview")["resolved_reads"]
+        original = c.code("round_remainder")
+        preview = edit("st1", "preview")
+        if "return rint(value) - value;" in original:
+            assert not preview.get("resolved_reads") and "return rounded(value) - value;" in preview["diff"]
+        else:
+            assert preview["resolved_reads"]
+        assert c.code("round_remainder") == original
         edit("st1", "apply")
         before = c.code("round_remainder")
         assert edit("st0", "preview")["introduced_reads"][0]["ea"]

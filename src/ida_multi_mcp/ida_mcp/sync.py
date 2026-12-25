@@ -214,6 +214,11 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 expired = deadline is not None and time.monotonic() >= deadline
                 if not expired and not cancel_event.is_set():
                     continue
+                # Python loops already have cooperative checkpoints. Let those
+                # unwind before asking idalib to interrupt a blocked native call.
+                # Only the watchdog waits, never the IDA execution thread.
+                if ff.__name__ == "py_eval" and done.wait(0.1):
+                    return
                 with _operations_lock:
                     if done.is_set() or _active_operation != operation_id:
                         return
