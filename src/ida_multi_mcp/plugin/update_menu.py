@@ -27,7 +27,7 @@ def register(plugin):
             return 1
 
         def update(self, ctx):
-            return ui.AST_DISABLE_ALWAYS if plugin.update_timer else ui.AST_ENABLE_ALWAYS
+            return ui.AST_ENABLE_ALWAYS
 
     handler = UpdateAction()
     if not ui.register_action(ui.action_desc_t(ACTION, LABEL, handler, None,
@@ -59,11 +59,17 @@ def _show(plugin, text, failed=False):
     widgets = compat.SDK.qt_widgets()
     box = widgets.QMessageBox()
     box.setWindowTitle("ida-auto-mcp")
+    box.setModal(False)
+    # Error details can contain server messages. Always display them as plain text.
+    import importlib
+    core = importlib.import_module(widgets.__package__ + ".QtCore")
+    box.setTextFormat(core.Qt.PlainText if hasattr(core.Qt, "PlainText") else core.Qt.TextFormat.PlainText)
     box.setText(text)
     box.setIcon(widgets.QMessageBox.Warning if failed else widgets.QMessageBox.Information)
     box.setStandardButtons(widgets.QMessageBox.Ok)
     plugin.update_box = box
     box.show()
+    print(f"[ida-auto-mcp] {text}")
 
 
 def _start(plugin, ui):
@@ -87,9 +93,13 @@ def _start(plugin, ui):
             if listener is not MCP_SERVER._http_server:
                 raise RuntimeError("IDA session changed while downloading. Check again.")
             result = updater.apply("install", future.result(), MCP_SERVER)
-            _show(plugin, message(result))
+            status, failed = message(result), False
         except Exception as exc:
-            _show(plugin, f"Update failed.\n{exc}", True)
+            status, failed = f"Update failed.\n{exc}", True
+        try:
+            _show(plugin, status, failed)
+        except Exception as exc:
+            print(f"[ida-auto-mcp] {status} (cannot show result window: {exc})")
         return -1
 
     plugin.update_timer = ui.register_timer(150, poll)

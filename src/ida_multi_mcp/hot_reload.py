@@ -44,6 +44,8 @@ def activate(server, folder, version, *, from_request, publish=None):
             raise ValueError("Update is missing required worker tools")
         # Fail before activation on invalid annotations or unsupported schemas.
         fresh._mcp_tools_list()
+        reset_caches = candidate.api_core.reset_caches
+        clear_contexts = candidate.api_python.clear_python_contexts
         candidate.api_core._SERVER_START_TIME = api_core._SERVER_START_TIME
         candidate.api_python._PY_CONTEXTS = api_python._PY_CONTEXTS
         old = sys.modules[previous + ".ida_mcp.api_python"] if previous else api_python
@@ -60,6 +62,8 @@ def activate(server, folder, version, *, from_request, publish=None):
             candidate.MCP_SERVER = candidate.rpc.MCP_SERVER = server
             if publish is not None:
                 publish()
+            server.reset_caches = reset_caches
+            server.clear_python_contexts = clear_contexts
             server.tools = fresh.tools
             server.resources = fresh.resources
             server._extensions_registry = fresh._extensions_registry

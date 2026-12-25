@@ -22,6 +22,8 @@ def git(*args, data=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--publish", action="store_true", help="Fast-forward the GitHub updates branch")
+    parser.add_argument("--replace-test-build", action="store_true",
+                        help="Allow a new development build of 0.99 only")
     args = parser.parse_args()
     commit = git("rev-parse", "HEAD").decode().strip()
     version = tomllib.loads(git("show", f"{commit}:pyproject.toml").decode())["project"]["version"]
@@ -42,7 +44,8 @@ def main():
         if info == prior:
             print("This build is already published.")
             return
-        if version_key(prior["version"]) >= version_key(version):
+        development = args.replace_test_build and prior["version"] == version == "0.99"
+        if not development and version_key(prior["version"]) >= version_key(version):
             raise SystemExit("Bump the version before replacing a published runtime.")
         parents = ["-p", parent]
 
@@ -54,7 +57,17 @@ def main():
     package = git("rev-parse", f"{commit}:src/ida_multi_mcp").decode().strip()
     src = tree(f"040000 tree {package}\tida_multi_mcp\n")
     blob = git("hash-object", "-w", "--stdin", data=(json.dumps(info) + "\n").encode()).decode().strip()
-    distribution = tree(f"100644 blob {blob}\tlatest.json\n040000 tree {src}\tsrc\n")
+    metadata = git("rev-parse", f"{commit}:pyproject.toml").decode().strip()
+    readme = (
+        f"# ida-auto-mcp {version}\n\n"
+        "This branch contains the installable runtime for the built-in updater.\n\n"
+        "Run `python -m pip install .` from this checkout, then `python -m ida_multi_mcp --install`. "
+        "Restart the MCP client and open IDA. For later releases, use **Edit → Plugins → "
+        "ida-auto-mcp: Check for updates...** or the MCP tool `plugin_update`.\n"
+    )
+    guide = git("hash-object", "-w", "--stdin", data=readme.encode()).decode().strip()
+    distribution = tree(f"100644 blob {guide}\tREADME.md\n100644 blob {blob}\tlatest.json\n"
+                        f"100644 blob {metadata}\tpyproject.toml\n040000 tree {src}\tsrc\n")
     revision = git("commit-tree", distribution, *parents, "-m", f"Publish ida-auto-mcp {version}").decode().strip()
     git("push", URL, f"{revision}:{REF}")
     print(f"Published {revision} on {REF}")

@@ -51,7 +51,8 @@ def _load_ida_mcp():
     """
     from ida_multi_mcp.ida_mcp import MCP_SERVER, IdaMcpHttpRequestHandler
     from ida_multi_mcp.ida_mcp.api_core import reset_caches
-    return MCP_SERVER, IdaMcpHttpRequestHandler, reset_caches
+    # After an in-place swap, invalidate the active generation on DB changes.
+    return MCP_SERVER, IdaMcpHttpRequestHandler, getattr(MCP_SERVER, "reset_caches", reset_caches)
 
 
 class IdaMultiMcpPlugin(idaapi.plugin_t):
@@ -329,6 +330,9 @@ class IdbHooks(idaapi.IDB_Hooks):
         python_api = sys.modules.get("ida_multi_mcp.ida_mcp.api_python")
         if python_api is not None:
             python_api.clear_python_contexts()
+        clear = getattr(self.plugin.mcp_server, "clear_python_contexts", None)
+        if clear:
+            clear()
         self.plugin.stop_server()
         return 0
 

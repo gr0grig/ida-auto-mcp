@@ -113,9 +113,49 @@ def test_menu_update_messages(request, build, isolated_package):
                 dialogs = [row for row in rows if row["event"] == "dialog"]
                 if len(dialogs) > index:
                     assert expected in dialogs[index]["labels"], dialogs
+                    assert not dialogs[index]["modal"], dialogs
                     break
+                tail = path.parent / "decomp_callsite.dll.log"
+                details = tail.read_text("utf-8", errors="replace") if tail.exists() else ""
+                assert "cannot show result window" not in details, details[-600:]
                 time.sleep(.15)
             else:
                 pytest.fail(f"No update dialog. Observed {rows}")
             assert c.call("server_health")["plugin_version"] == __version__
         assert c.call("server_health")["idb_path"] == str(path)
+
+
+@pytest.mark.skipif(not HEADLESS, reason="headless worker policy")
+def test_reload_keeps_unsafe_tools_disabled(build, isolated_package):
+    from ida_multi_mcp.idalib_manager import IdalibManager
+    from ida_multi_mcp.registry import InstanceRegistry
+    from test_decomp_scan_gui import Client
+
+    manager = IdalibManager(InstanceRegistry())
+    session = manager.spawn_session(str(build("decomp_callsite")), unsafe=False)
+    instance = session["instance_id"]
+    try:
+        c = Client(instance)
+        assert c.call("analysis_wait")["finished"]
+        for _ in range(2):
+            assert c.call("plugin_update", action="reload")["status"] == "reloaded"
+            result = c.server.router.route_request("tools/call", {
+                "name": "py_eval", "arguments": {"instance_id": instance, "code": "1"}})
+            assert result["isError"] and "py_eval" in str(result), result
+            assert c.call("server_health")["status"] == "ok"
+    finally:
+        assert manager.close_session(instance)["ok"]
+
+
+@pytest.mark.skipif(not HEADLESS, reason="independent headless workers")
+def test_reload_only_selected_instance(build, isolated_package):
+    first, second = build("decomp_callsite"), build("insn_query_chunks")
+    with live_session(first, load_exports=False) as a, live_session(second, load_exports=False) as b:
+        source = isolated_package / "ida_mcp" / "api_core.py"
+        code = source.read_text("utf-8")
+        source.write_text(code.replace('"plugin_version":', '"reloaded_marker": 321, "plugin_version":'), encoding="utf-8")
+        assert a.instance != b.instance
+        assert a.call("plugin_update", action="reload")["status"] == "reloaded"
+        assert a.call("server_health")["reloaded_marker"] == 321
+        assert "reloaded_marker" not in b.call("server_health")
+        assert b.call("idb_save")["ok"]

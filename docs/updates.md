@@ -6,7 +6,7 @@ Last updated: 2026-12-25
 
 ## From the IDA GUI
 
-Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer published build. This command is separate from the existing server toggle. The [menu handler](../src/ida_multi_mcp/plugin/update_menu.py) downloads in a background thread. A result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
+Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to check GitHub and install a newer published build. This command is separate from the existing server toggle. The [menu handler](../src/ida_multi_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
 
 Older installations without the command need a one-time [package upgrade](installation.md#upgrade-and-reconnect) and a restart of the affected IDA instance.
 
@@ -36,4 +36,4 @@ The [bootstrap](../src/ida_multi_mcp/_release.py) selects a newer per-user runti
 
 Keep `0.99` during update testing. The first accepted release is `1.0`. Then increment the minor integer with every change commit under the [project rules](../AGENTS.md). Compare versions as integer pairs, so `1.124` comes after `1.99`.
 
-Run `python scripts/publish_update.py` to validate the committed runtime. With authorization, add `--publish` to fast-forward only the distribution branch. The [publisher](../scripts/publish_update.py) includes the package tree and a manifest. It refuses to overwrite a published version with different content. Run the [offline checks](../tests/test_plugin_update.py) and [live tests](../tests/test_plugin_update_live.py) on disposable installations. Set `IDA_UPDATE_NETWORK=1` for the published build checks, including the two expected GUI messages on an [isolated desktop](recovery-workflows.md#gui-dialog-checks).
+Run `python scripts/publish_update.py` to validate the committed runtime. With authorization, add `--publish` to fast-forward only the distribution branch. The [publisher](../scripts/publish_update.py) includes the package tree and a manifest. It refuses to overwrite a published version with different content. During development only, `--replace-test-build` also permits another `0.99` build. Existing installations with the same version skip downloads. Run the [offline checks](../tests/test_plugin_update.py) and [live tests](../tests/test_plugin_update_live.py) on disposable installations. Set `IDA_UPDATE_NETWORK=1` for the published build checks, including the two expected GUI messages on an [isolated desktop](recovery-workflows.md#gui-dialog-checks).

@@ -66,12 +66,15 @@ def install():
             buttons = [b.text() for b in obj.findChildren(QtWidgets.QAbstractButton)]
             labels = [x.text()[:400] for x in obj.findChildren(QtWidgets.QLabel) if x.text()]
             progress = title == "Please wait..." and buttons in ([], ["Cancel"])
-            record("progress" if progress else "dialog", title=title, buttons=buttons, labels=labels[:5])
+            record("progress" if progress else "dialog", title=title, buttons=buttons, labels=labels[:5], modal=obj.isModal())
             # Observe the real event. Never accept, reject or suppress a dialog.
             return False
 
     app = QtWidgets.QApplication.instance()
     app._mcp_test_observer = Observer(app)
+    # PyQt5 can collect the Python wrapper for an application owned by IDA.
+    # Retain it across the large imports performed by a live tool replacement.
+    ida_kernwin._mcp_test_app = app
     app.installEventFilter(app._mcp_test_observer)
     if expected := os.getenv("MCP_TEST_DESKTOP"):
         actual = current_desktop()
