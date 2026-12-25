@@ -100,10 +100,10 @@ GROUPS["audit"] = ("placeholder_name", "function_inside_data", "function_boundar
                    "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
                    "unused_argument", "prototype_mismatch", "image_base_offset")
 RULES.update(GROUPS["audit"])
-DATA_AUDIT = {"global_auto_name", "item_size_mismatch"}
+DATA_AUDIT = {"global_auto_name", "item_size_mismatch", "alignment_content"}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
-) + ". The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
+) + ". The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch or alignment_content (global_start)."
 
 
 class CallbackStub(TypedDict):
@@ -1121,6 +1121,9 @@ class Inspection:
             if owner:
                 self.add("function_inside_data", self.ea, f"Entry overlaps {owner[1]} at {hex(owner[0])}")
         if "function_boundary" in self.selected:
+            from .api_coverage import interior_evidence
+            for site, reason in interior_evidence(self.ea):
+                self.add("function_boundary", site, reason)
             for site in idautils.FuncItems(self.ea):
                 for ref in idautils.XrefsFrom(site, 0):
                     if ref.type not in (ida_xref.fl_CN, ida_xref.fl_CF):
@@ -2672,6 +2675,12 @@ def decomp_scan(
 
 def _data_audit_rows(ea, rules):
     flags = ida_bytes.get_flags(ea)
+    if ida_bytes.is_align(flags) and "alignment_content" in rules:
+        from .api_coverage import alignment_evidence
+        evidence = alignment_evidence(ea)
+        if evidence:
+            yield Finding(rule="alignment_content",status="review",function=None,ea=hex(ea),global_ea=hex(ea),evidence=evidence)
+        return
     if not ida_bytes.is_data(flags) or ida_bytes.is_align(flags):
         return
     name = ida_name.get_ea_name(ea)
@@ -2718,6 +2727,11 @@ def _hidden_rows(start, end):
     for ea in idautils.Heads(start, end):
         if not ida_bytes.is_code(ida_bytes.get_flags(ea)) and ida_bytes.has_xref(ida_bytes.get_flags(ea)):
             candidates.add(ea)
+    from .api_coverage import leaf_entries
+    for ea,stop in leaf_entries(start,end):
+        if ea not in candidates:
+            yield Finding(rule="hidden_function",status="review",function=None,ea=hex(ea),end_ea=hex(stop),
+                          evidence="Unowned executable bytes after padding decode to a bounded return")
     for ea in sorted(candidates):
         if ida_funcs.get_fchunk(ea) or ida_bytes.is_code(ida_bytes.get_flags(ea)):
             continue

@@ -30,6 +30,7 @@ def scanner(monkeypatch):
             nodes.append(node)
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
+    monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
     bindings = dict(__package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
                     CancelledError=Cancelled, IDASyncError=TimedOut, parse_address=lambda addr: int(addr, 16),
                     _select=lambda kinds, remnants: ({"placeholder_name"}, set()), DATA_AUDIT=set(),

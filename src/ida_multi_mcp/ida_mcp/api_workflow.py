@@ -222,13 +222,19 @@ def select_functions(
 
 @tool
 @idasync
-def data_items(start: str, end: str, count: int = 100, refs: int = 4, include_code: bool = False) -> dict:
-    """Page defined data, including unnamed items, by address range [start,end). Includes sizes, stored types and a bounded sample of references in each direction."""
+def data_items(
+    start: str, end: str, count: int = 100, refs: int = 4, include_code: bool = False, output_file: str = ""
+) -> dict:
+    """Page defined data, including unnamed items, by address range [start,end). Includes sizes, types and bounded references. Supply output_file (simple .jsonl filename) to stream all pages to IDA_AUTO_MCP_EXPORT_DIR or ~/.ida-auto-mcp/exports without overwriting."""
     from itertools import islice
 
     first, last = parse_address(start), parse_address(end)
     if not 0 <= first < last <= BAD or not 1 <= count <= 500 or not 0 <= refs <= 50:
         raise IDAError("Expected ordered bounds, count 1..500 and refs 0..50")
+    if output_file:
+        from .api_coverage import dump_items
+
+        return dump_items(first, last, count, refs, include_code, output_file)
     rows = []
     following = None
     for ea in idautils.Heads(first, last):
@@ -284,12 +290,26 @@ def find_tables(
     max_bytes: int = 65536,
     width: int = 0,
     stride: int = 0,
+    fields: Annotated[
+        list[dict] | None,
+        "Custom constraints with offset, width, kind number/pointer/function/rva/string, min/max/equals, length_at and length_width for strings",
+    ] = None,
+    alignment: int = 0,
 ) -> dict:
     """Locate consecutive code pointers or string records (ptr_length, length_ptr). Read-only. Scan aligned native words including data labeled as strings. A page completes runs crossing its boundary up to 4096 records."""
     width = width or (8 if ida_ida.inf_is_64bit() else 4)
     if layout not in ("code", "ptr_length", "length_ptr") or width not in (4, 8):
         raise IDAError("Unknown layout or word width")
     size = width * (1 if layout == "code" else 2)
+    custom = None
+    if fields is not None:
+        from .api_coverage import matcher
+
+        size, custom = matcher(fields)
+        layout = "custom"
+    alignment = alignment or width
+    if alignment not in (1, 2, 4, 8, 16):
+        raise IDAError("Expected alignment 1, 2, 4, 8 or 16")
     stride = stride or size
     if not size <= stride <= 4096 or not 2 <= minimum <= 100 or not 1 <= max_bytes <= 1048576:
         raise IDAError("Check stride, minimum (2..100) and max_bytes (1..1048576)")
@@ -311,11 +331,11 @@ def find_tables(
         sample = []
         n = 0
         while ea + size <= stop and n < 4096:
-            ptr = _pointer_record(ea, width, layout)
+            ptr = custom(ea) if custom else _pointer_record(ea, width, layout)
             if ptr is None:
                 break
             if n < 3:
-                sample.append(dict(target=hex(ptr), name=ida_name.get_ea_name(ptr)))
+                sample.append(ptr if custom else dict(target=hex(ptr), name=ida_name.get_ea_name(ptr)))
             n += 1
             ea += stride
         if n >= minimum:
@@ -331,7 +351,7 @@ def find_tables(
                 )
             )
         else:
-            ea = origin + width
+            ea = origin + alignment
         budget -= ea - origin
         ea = min(ea, stop)
     return dict(tables=tables, next_start=hex(ea) if ea < last else None)
