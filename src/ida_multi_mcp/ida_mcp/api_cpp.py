@@ -1740,6 +1740,18 @@ def cpp_evidence(
     if addr:
         if start:
             raise ValueError("start only applies to discovery")
+        # ELF can define a public vtable and its linker-local alias at one
+        # address. Some loaders keep only the .local name. Prefer exact names.
+        if (
+            scope == "symbols"
+            and elf
+            and addr.startswith(("_ZTV", "_ZTC"))
+            and not addr.endswith(".local")
+            and ida_name.get_name_ea(ida_idaapi.BADADDR, addr) == ida_idaapi.BADADDR
+        ):
+            alias = addr + ".local"
+            if ida_name.get_name_ea(ida_idaapi.BADADDR, alias) != ida_idaapi.BADADDR:
+                addr = alias
         ea = parse_address(addr)
         if scope == "function":
             result = _function_evidence(ea, parser, offset, limit)
