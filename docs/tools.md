@@ -6,7 +6,7 @@ Last updated: 2026-12-25
 
 ## IDA 9.2 and 9.5
 
-Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.3](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_multi_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
+Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.4](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_multi_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
 
 The plugin detects SDK capabilities at runtime. It removes Hex-Rays 9.5 inline argument hints from MCP pseudocode while preserving literal text and user comments. IDA's display preferences stay local to the GUI. When transferring an exported function prototype, the parser preserves parameter names by checking the rendered declaration.
 
@@ -28,7 +28,7 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 
 - `gui_open(path, version="9.2", timeout=60)` opens an existing packed local IDB in the interactive GUI. It waits for the child PID, registered path and matching input identity. A matching open GUI can be reused. On Windows the version selects the Professional or Pro folder under Program Files. Otherwise use the configured IDA installation. A timeout leaves the launched GUI running. Check the returned PID before retrying. Use the same IDA version as the database. The [launcher](../src/ida_multi_mcp/tools/database.py) sets `IDADIR` from the selected executable for each new GUI or verification child. This prevents a second release from reading the first release's configuration.
 - `idb_verify(path, version="9.2", instance_id=...)` opens a temporary copy with `idat`, waits for analysis and checks segment presence and the stored input digest. Supplying an instance compares its digest and function count. This is a reopening check. Inspect individual annotations separately.
-- `operation_status(instance_id)` lists running and queued operations with IDs, elapsed seconds and last progress. `cancel_operation(instance_id, operation_id)` asks one operation to stop. Slow native calls may continue until IDA returns control. Check for completed writes before retrying.
+- `operation_status(instance_id)` lists running and queued operations with IDs, elapsed seconds and last progress. The separate `main_thread` field measures the last dispatcher or timer response. A long native call may delay that response even while the operation makes progress. `cancel_operation(instance_id, operation_id)` asks one operation to stop. Slow native calls may continue until IDA returns control. Check for completed writes before retrying.
 - `instance_dialogs(instance_id)` lists modal windows in that GUI. Only a listed `dismissible` warning can be acknowledged with `dismiss=token`. The current dialog and controls must still match. Save prompts, questions and other dialogs require the user. An unresponsive UI may also time out on inspection.
 
 ### Plan and apply edits
@@ -48,7 +48,7 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 - `register_evidence` reports reaching loads, exact targets, nearby labels and argument liveness. `remove_unused_arguments` checks selected register arguments again before an edit.
 - `review_drafts(items=[...])` rechecks findings and returns proposed notes. It never saves reviews.
 
-The [extended recovery guide](recovery-workflows.md#extended-recovery) covers sequential metadata, alias tracking, secondary receivers, ABI corrections, register spoils, literal runs and `reconstruct_stack_store`. All stack-store repairs are documented as comments that retain the original instruction address.
+The [extended recovery guide](recovery-workflows.md#extended-recovery) covers sequential metadata, alias tracking, secondary receivers, ABI corrections, register spoils, literal runs and `reconstruct_stack_store`. Stack-store notes retain the instruction address. The optional `insert=true` mode restores verified assignments through a persistent Hex-Rays callback. The guide also covers `table_convention`, `join_string_items` and `resolve_virtual_call`.
 
 ### Scan coverage
 
@@ -65,7 +65,7 @@ By default, `recovery_stats` returns the counts, errors and coverage for **one p
 
 Treat extra checks as review candidates. A hit can be intentional, and a clean scan cannot establish full recovery. `review_batch(items)` accepts 1–100 current findings with a `note` on each. It rechecks each function once and writes all decisions together. New reviews ignore changes to pseudocode formatting alone. Guessed prototypes produced by the first decompilation are separated from explicit declarations. Effective types, references and bytes remain part of the evidence. Reopened findings identify changed evidence, entity or reference hashes in `changed_components`. Existing reviews retain their original comparison method.
 
-On 2026-12-25 the headless checks exercised all 142 tool names on both IDA releases. Three GUI tools were checked only for refusal. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
+See the [original scenarios and headless tool coverage](original-scenarios.md) for per-release results and GUI limitations. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
 
 Use headless workers for all test databases. Set `IDA_HEADLESS=1`, `IDADIR`, `MSVC_X86_BIN` and a private registry. Leave `IDA_GUI` unset. See the [regression evidence](recovery-workflows.md#regression-evidence-on-2026-12-25) for platform exclusions. The [headless regression](../tests/test_recovery_wishlist.py) also checks status, cancellation and a subsequent evaluation in the same IDALib session.
 
@@ -98,7 +98,7 @@ When comparing builds across databases, use the hashes from `survey_binary`, `bi
 Rebuilds the running server’s tool list from the installed UTF-8 catalogue and discovers extension tools from IDA. Updates to bundled names, parameters and descriptions appear on the next `tools/list`. An unreadable or incomplete catalogue leaves the last readable version available. Clients that keep their own tool list can request `tools/list` again. Updates to the central server’s Python code take effect when the server process starts.
 
 ### get_cached_output(cache_id, offset, size)
-For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.3](.ssot/contracts/tool_contract.md#output-rules)
+For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.4](.ssot/contracts/tool_contract.md#output-rules)
 
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`. Pass addresses or function names. Per-function exports keep the full name in the header and shorten long filenames while retaining an address or selector digest.
@@ -114,9 +114,11 @@ Call `idb_save(instance_id="ID")` to save the selected database without a dialog
 
 Use `list_instances()` to select the GUI process and `server_health(instance_id="ID")` to read its absolute `idb_path`. Pass that path unchanged as `expected_path`. The [router](../src/ida_multi_mcp/router.py) requires an explicit ID even when only one GUI instance is registered. The [plugin](../src/ida_multi_mcp/ida_mcp/api_core.py) saves in place and queues a normal exit without a confirmation dialog. A path mismatch, active debugger, temporary database flag or failed save leaves IDA open.
 
-The [HTTP handler](../src/ida_multi_mcp/ida_mcp/http.py) releases the queued exit after sending the reply. A result with `ok=true` and `close_scheduled=true` confirms the save and scheduling. Wait for the returned `pid` to exit before reopening the database. A database switch or failed response write cancels the queued exit. The tool never forcibly terminates the GUI.
+Keep the default `save=true` for normal use. To intentionally abandon unsaved changes in a damaged session, supply `save=false`, the exact `expected_pid` from `list_instances` and the absolute `expected_path` of an existing packed database. Only do this with explicit approval to lose all unsaved work. See [Routing v2.2](.ssot/contracts/routing_contract.md#loaded-input-identity).
 
-The [Windows GUI regression](../tests/test_gui_exit.py) runs on IDA Pro 9.2 and 9.5. It checks in-place saves, snapshot overwrite, edits saved on exit, path mismatch rejection and continued access to a second instance. Set `IDA_GUI` and `MSVC_X86_BIN` to run it. Only initial PE loading uses `-A`. Reopened databases use the ordinary GUI.
+The [HTTP handler](../src/ida_multi_mcp/ida_mcp/http.py) releases the queued exit after sending the reply. A result with `ok=true` and `close_scheduled=true` confirms scheduling. A result with `mode="discard"` skips the save. Wait for the returned `pid` to exit before reopening the database. A database switch or failed response write cancels the queued exit. The tool never forcibly terminates the GUI.
+
+The [interactive regression](../tests/test_gui_exit.py) requires a GUI. The [headless cases](../tests/test_original_cases.py) exercise save and discard, reply ordering, process exit, packed bytes and reopen with a simulated UI queue.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
 Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager may only close an explicitly persistent worker after verifying its identity. This path waits for graceful exit and leaves a pending close registered on timeout.
@@ -238,7 +240,9 @@ For trusted local scripts, set `IDA_AUTO_MCP_SCRIPT_DIR` to an absolute director
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
 
-For resumable evaluation pass a list as `data`, a persistent context and a `checkpoint` identifier. Use `mcp_item` and zero-based `mcp_index` in the code. Each successful item advances `next_index`. Repeat the same code and data with the same checkpoint until `complete` is true. Choose a `batch_size` from 1 to 1,000. Do not combine with `save_as`. A context can hold 32 checkpoints. Inspect the cursor after interruption and verify partial side effects before retrying an item. Reset discards all checkpoints.
+For a long script, supply a context and `checkpoint` and omit `data`. Repeat the same script until `complete=true`. Simple `for` and `while` loops pause at iteration boundaries by time or batch size. A single native call can still exceed the budget. Avoid holding ctree objects across edits. Check side effects before starting over after a script exception. See [Tool Federation v1.4](.ssot/contracts/tool_contract.md#python-execution-contexts).
+
+For resumable evaluation over items, pass a list as `data`, a persistent context and a `checkpoint` identifier. Use `mcp_item` and zero-based `mcp_index` in the code. Each successful item advances `next_index`. Repeat the same code and data with the same checkpoint until `complete` is true. Choose a `batch_size` from 1 to 1,000. Do not combine with `save_as`. A context can hold 32 checkpoints. Inspect the cursor after interruption and verify partial side effects before retrying an item. Reset discards all checkpoints.
 
 Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a Python error in `stderr` without opening a dialog.
 
@@ -246,7 +250,7 @@ Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a
 
 `create` returns a new opaque ID, optionally labelled with `name`. `list` returns metadata; `inspect` returns variable names and types without calling their representations. `reset` clears one namespace and its counters; `delete` releases it. The ID is required for inspect/reset/delete. Up to 32 contexts may exist per open database.
 
-Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.3](.ssot/contracts/tool_contract.md#python-execution-contexts).
+Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.4](.ssot/contracts/tool_contract.md#python-execution-contexts).
 
 Implementation: `src/ida_multi_mcp/ida_mcp/api_python.py`; tests: `tests/test_python_contexts.py` and `tests/test_py_eval_semantics.py`. English tool descriptions are also served through MCP `tools/list` from `src/ida_multi_mcp/ida_tool_schemas.json`.
 
@@ -254,7 +258,7 @@ Implementation: `src/ida_multi_mcp/ida_mcp/api_python.py`; tests: `tests/test_py
 
 Router transport errors include a `phase`. A `connect` failure happens before the request is sent. A `send` or `response` failure includes the downstream `request_id`. Check the database or snapshot before retrying an edit or save because the worker may already have completed it.
 
-Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. For headless Python, the [watchdog](../src/ida_multi_mcp/ida_mcp/sync.py) allows 100 ms for cooperative checkpoints before attempting a native interrupt. If `operation_status` still reports `native_cancel_pending`, wait for it to clear before sending a new edit. See [Routing Contract v2.1](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_multi_mcp/router.py`, and `tests/test_routed_cancellation.py`.
+Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. For headless Python, the [watchdog](../src/ida_multi_mcp/ida_mcp/sync.py) allows 100 ms for cooperative checkpoints before attempting a native interrupt. If `operation_status` still reports `native_cancel_pending`, wait for it to clear before sending a new edit. See [Routing Contract v2.2](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_multi_mcp/router.py`, and `tests/test_routed_cancellation.py`.
 
 
 ## Compact results

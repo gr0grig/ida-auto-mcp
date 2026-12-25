@@ -11,6 +11,7 @@ This document is the entry point for the `ida-auto-mcp` documentation.
 - [Command-line reference](cli.md)
 - [Tools, Python contexts and cancellation](tools.md)
 - [Recovery workflows, coverage and limits](recovery-workflows.md)
+- [Original recovery scenarios and headless checks by IDA release](original-scenarios.md)
 - [C++ compiler and target test matrix](compiler-test-matrix.md)
 - [Troubleshooting](troubleshooting.md)
 - [Architecture](architecture.md)

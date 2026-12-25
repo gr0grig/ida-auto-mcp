@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-25
-Version: v1.3
+Version: v1.4
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -29,6 +29,10 @@ This contract defines the central MCP server's tool schema federation and large-
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
 
 ## Python Execution Contexts
+
+- [Checkpoint execution](../../../src/ida_multi_mcp/ida_mcp/api_python.py) binds an identifier to the same code and optional list data within a context. With a list the cursor advances after each successful item. Without data the worker retains a generator and suspends at simple loop boundaries. An interrupted or failed generator cannot resume. Neither mode guarantees interruption inside a single long native operation. Resetting the context discards both forms of checkpoint.
+- During Python evaluation the request thread rejects interactive `ask_*` calls on patched IDA modules, captures their message and warning calls and suppresses rename warnings. A GUI timer may dismiss only recognized warnings through the same token checks used by `instance_dialogs`. Direct native dialogs and previously imported aliases can bypass Python wrappers. See [scenario checks](../../../tests/test_original_cases.py) and [dialog checks](../../../tests/test_lazy_cache_init.py).
+
 - The [central server](../../../src/ida_multi_mcp/server.py) may advertise scoped file arguments for `py_eval` only when configured. It converts these to inline code and JSON data before routing. The selected worker retains its normal execution policy.
 - Each evaluation receives its own `mcp_data` input and built-in print capture. No global process stream is redirected.
 - `py_eval` without `context_id` uses a fresh namespace; existing stateless callers retain their behavior.

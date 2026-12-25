@@ -1,7 +1,7 @@
 # Routing Contract
 
 Last updated: 2026-12-25
-Version: v2.1
+Version: v2.2
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
@@ -16,7 +16,9 @@ This contract defines the required inputs and error shape for IDA tool routing r
 ## Loaded Input Identity
 - Before forwarding, compare the registration's `input_fingerprint` and normalized module name with `ida://idb/identity`.
 - `input_fingerprint` is an IDB-stored original-input digest: `{algorithm: "sha256" | "md5", digest: <hex>}`. Prefer SHA-256; MD5 is a compatibility fallback, not a collision-resistant security guarantee.
-- Missing, malformed, unavailable, or mismatched identity blocks forwarding with `error` and a recovery `hint`. Legacy registrations must be recreated after updating/restarting the plugin; managed sessions must be reopened.
+- Ordinary tools reject missing, malformed, unavailable or mismatched identity with an error and a recovery hint. See [Registry v1.5](registry_contract.md#explicit-reconnection) for incomplete registrations. Managed sessions must be reopened.
+- Two GUI recovery paths accept a missing digest. Neither overrides a detected identity mismatch. For `operation_status`, the control listener must confirm the registered PID and nonempty IDB path. For `ida_close(save=false)`, the caller must supply the registered PID and absolute IDB path. Saving still requires normal identity verification.
+- The [exit handler](../../../src/ida_multi_mcp/ida_mcp/api_core.py) accepts discard only for an existing packed database in the selected process. It waits for successful reply delivery and rechecks the server, current path, debugger state, PID, temporary flag and packed file identity, size and timestamp before setting `DBFL_KILL` for `qexit`. A successful scheduling response does not prove exit. See [queue tests](../../../tests/test_lazy_cache_init.py) and [headless reopen tests](../../../tests/test_original_cases.py).
 - Successful identity reads may be cached for five seconds, bound to the endpoint and registration identity. Changes within that interval and changes after verification but before execution remain outside this guard's guarantee.
 - Identity describes the input recorded by IDA, not subsequent IDB edits or replacement of the original file on disk. Do not hash the current disk file as a substitute for the loaded input.
 - Similarity indexes require an IDB-provided input digest; path plus function count is not an acceptable fallback key.
