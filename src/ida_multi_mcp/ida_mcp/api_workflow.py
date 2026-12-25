@@ -1097,13 +1097,18 @@ def _propagate_pass(addrs, direction, preview, names, majority=False):
                     if inferred and index not in inferred:
                         continue
                     param_type, param_name = inferred.get(index, (param.type, param.name))
-                    if (
-                        (source.v.idx in cf.argidx and _type_at(ea))
-                        or var.has_user_type
-                        or (byref and not param_type.is_ptr())
-                    ):
+                    if var.has_user_type or (byref and not param_type.is_ptr()):
                         continue
                     typ = param_type.get_pointed_object() if byref else param_type
+                    if source.v.idx in cf.argidx and _type_at(ea):
+                        # A declared void pointer is still underspecified. Only refine
+                        # that placeholder, never overwrite a concrete parameter.
+                        current = var.type()
+                        if not (
+                            current.is_ptr() and current.get_pointed_object().is_void()
+                            and typ.is_ptr() and not typ.get_pointed_object().is_void()
+                        ):
+                            continue
                     if typ.get_size() != var.width or not var.accepts_type(typ):
                         continue
                     key = (ea, local_id(ea, var))

@@ -222,6 +222,8 @@ def test_alias_path(build):
         ), found
         r = c.call("propagate_types", addrs=a["dispatch"], names=True)
         assert any("Record" in x.get("ty", "") and x["votes"] == 1 for x in r["proposals"]), r
+        c.types(dispatch="int __cdecl dispatch(Ops **table, Ops *p)")
+        assert not c.call("propagate_types", addrs=a["dispatch"], names=True)["proposals"]
 
 
 def test_secondary_receiver(build):
