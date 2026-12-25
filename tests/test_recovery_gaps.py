@@ -113,6 +113,10 @@ def test_dataflow_and_export(build, tmp_path, check):
             assert len({r["path"][0]["site"] for r in result["rows"]}) == 2
             assert len(result["rows"]) == 2 and {r["value"] for r in result["rows"]} == {"14", "25"}, result
         else:
+            # First decompilation may enqueue frame and local-name updates.
+            # Compare both renderers against the same settled IDB state.
+            c.code("inspectObj")
+            assert c.call("analysis_wait")["finished"]
             dest = tmp_path / "view"
             out = c.call(
                 "decompile_to_file",
@@ -199,7 +203,7 @@ def test_148_unreferenced_entry_without_padding(build):
             "import ida_idaapi\nleaf=bytes.fromhex('8b44240483c00183c10283e0ffc3')\nfor j in [0x50000010,0x50000050]:\n    p=j-16\n    data=bytes([0x41 if j==0x50000010 else 0xcc]*16)+leaf+bytes([0x41]*16)\n    ida_bytes.patch_bytes(p,data)\n    assert ida_bytes.create_data(p,ida_bytes.FF_BYTE,len(data),ida_idaapi.BADADDR)\nprint(len(leaf))"
         )
         c.python(
-            "import ida_idaapi, ida_ua\nleaf=bytes.fromhex('8b44240483c00183c10283e0ffc3')\np=0x50000090\nida_bytes.patch_bytes(p,leaf+b'00')\nassert ida_bytes.create_data(p,ida_bytes.FF_DWORD,16,ida_idaapi.BADADDR)\np=0x500000cf\nida_bytes.patch_bytes(p,b'\\xb8'+leaf)\nassert ida_ua.create_insn(p)"
+            "import ida_idaapi, ida_ua\nleaf=bytes.fromhex('8b44240483c00183c10283e0ffc3')\np=0x50000090\nida_bytes.del_items(p,0,16)\nida_bytes.patch_bytes(p,leaf+b'00')\nassert ida_bytes.create_data(p,ida_bytes.FF_DWORD,16,ida_idaapi.BADADDR)\np=0x500000cf\nida_bytes.del_items(p,0,15)\nida_bytes.patch_bytes(p,b'\\xb8'+leaf)\nassert ida_ua.create_insn(p)"
         )
         hits = c.call("decomp_scan", kinds="hidden_function", count=1, code_start="0x50000000")["findings"]
         addresses = {int(x["ea"], 0) for x in hits}

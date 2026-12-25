@@ -298,8 +298,10 @@ def test_length_prefixed_strings_preserve_nuls_and_respect_item_size(build):
                 count = len(payload) // (1 << width_code)
                 raw = count.to_bytes(prefix, "little") + payload
                 ea = 0x5000 + 32 * len(addresses)
-                c.python(f"import ida_bytes as b\nb.put_bytes({ea},{raw!r})\n"
-                         f"assert b.create_strlit({ea},{len(raw)},{layout * 4 + width_code})")
+                c.python(f"import ida_bytes as b\nb.del_items({ea}, b.DELIT_SIMPLE, {len(raw)})\n"
+                         f"b.put_bytes({ea},{raw!r})\n"
+                         f"assert b.create_strlit({ea},{len(raw)},{layout * 4 + width_code})\n"
+                         f"assert b.get_item_size({ea})=={len(raw)} and b.get_bytes({ea},{len(raw)})=={raw!r}")
                 addresses.append(hex(ea))
         assert [r["value"] for r in c.call("get_string", addrs=addresses)] == ["Ж\0🎮"] * 9
         c.python("import ida_bytes as b\nb.put_byte(0x5000,0)\nb.put_byte(0x5020,255)")
