@@ -98,7 +98,7 @@ RULES = {rule for rules in GROUPS.values() for rule in rules}
 DEFAULT_RULES = RULES.copy()
 GROUPS["audit"] = ("placeholder_name", "function_inside_data", "function_boundary",
                    "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
-                   "unused_argument", "prototype_mismatch", "image_base_offset")
+                   "unused_argument", "prototype_mismatch", "image_base_offset","offset_without_load")
 RULES.update(GROUPS["audit"])
 DATA_AUDIT = {"global_auto_name", "item_size_mismatch", "alignment_content"}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
@@ -1295,7 +1295,7 @@ class Inspection:
                     )
         if self.selected.intersection(GROUPS["audit"]):
             self.audit(exprs)
-            if self.selected.intersection({"image_base_offset","unused_return","unused_argument",
+            if self.selected.intersection({"image_base_offset","offset_without_load","unused_return","unused_argument",
                                            "local_lifetime_conflict","stack_offset_conflict"}):
                 from .recovery_evidence import inspect as inspect_machine
                 inspect_machine(self,exprs)

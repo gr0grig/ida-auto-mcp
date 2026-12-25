@@ -19,3 +19,55 @@ skip:
     }
 }
 #endif
+
+
+#if defined(_M_IX86)
+#define NAKED __declspec(dllexport) __declspec(naked) int __cdecl
+NAKED branch_base(int k) {
+    __asm {
+        mov eax, 10000000h
+        mov edx,[esp+4]
+        test edx,edx
+        jz lookup
+        and edx,3
+lookup:
+        mov eax,[eax+edx*4+1000h]
+        ret
+    }
+}
+NAKED stale_base(int k) {
+    __asm {
+        mov eax, 10000000h
+        mov edx,[esp+4]
+        test edx,edx
+        jz lookup
+        mov eax,edx
+lookup:
+        mov eax,[eax+1000h]
+        ret
+    }
+}
+NAKED two_kills(void) {
+    __asm {
+        test ecx,ecx
+        jz other
+        mov edx,2
+        jmp use
+other:
+        mov edx,7
+use:
+        mov eax,edx
+        ret
+    }
+}
+NAKED sometimes_read(void) {
+    __asm {
+        test ecx,ecx
+        jz other
+        mov edx,3
+other:
+        mov eax,edx
+        ret
+    }
+}
+#endif

@@ -100,36 +100,32 @@ def machine(func, details=None):
     eax = ida_idp.str2reg("eax")
     sp, bp = ida_idp.str2reg("esp"), ida_idp.str2reg("ebp")
     written, incomplete, calls = set(), [], []
-    offsets, stack, stores, overwritten = [], [], [], []
+    from .register_flow import RegisterFlow
+
+    flow = RegisterFlow(entry, details, size)
+    stack, stores = [], []
     undefined = []
     graph = ida_gdl.FlowChart(func, flags=ida_gdl.FC_PREDS)
     initial = None
     path, links = {}, {}
-    pending = {
-        arg.argloc.reg1(): (arg.name or f"arg{i}", 8 * arg.type.get_size())
-        for i, arg in enumerate(details or [])
-        if arg.argloc.is_reg1()
-    }
     for block in graph:
-        live = {}
-        original = block.start_ea == entry
+        flow.block(block)
         defined = False
         for ea in idautils.Heads(block.start_ea, block.end_ea):
             ins = ida_ua.insn_t()
             if not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(ins, ea):
                 incomplete.append(hex(ea))
-                live.clear()
+                flow.boundary(ea, "unknown")
                 defined = True
-                original = False
                 continue
             mnemonic = ins.get_canon_mnem()
             if ida_idp.is_call_insn(ins):
                 calls.append(hex(ea))
-                live.clear()
+                flow.boundary(ea, "unknown")
                 defined = True
-                original = False
                 continue
             if mnemonic in ("ret", "retn", "retf"):
+                flow.boundary(ea, "return")
                 if not defined:
                     undefined.append((ea, block.id))
                 break
@@ -153,34 +149,14 @@ def machine(func, details=None):
                         pos = ida_frame.calc_stkvar_struc_offset(func, ins, 0)
                         stores.append((ea, pos, ida_ua.get_dtype_size(op.dtype)))
                     continue
-                sources = regs & live.keys()
-                if (
-                    len(sources) != 1
-                    or not base
-                    or not 0 < op.addr < (1 << 32)
-                    or not ida_bytes.is_mapped(base + op.addr)
-                ):
-                    continue
-                reg = next(iter(sources))
-                if re.search(rf"\b{ida_idp.get_reg_name(reg, size)}\s*\*", text, re.I):
-                    continue
-                offsets.append(
-                    dict(
-                        addr=hex(ea),
-                        operand=op.n,
-                        base=hex(base),
-                        target=hex(base + op.addr),
-                        load=hex(live[reg]),
-                        expression=text,
-                        formatted=ida_bytes.is_off(flags, op.n),
-                    )
-                )
-            if mnemonic.startswith("j") or mnemonic == "nop":
+                flow.displacement(ea, op, regs, text, flags, base)
+            if mnemonic == "nop" or (mnemonic.startswith("j") and mnemonic not in ("jecxz", "jcxz", "jrcxz")):
+                if mnemonic == "jmp" and ins.ops[0].type not in (ida_ua.o_near, ida_ua.o_far):
+                    flow.boundary(ea, "unknown")
                 continue
             access = _accesses(ins)
             if access is None:
-                live.clear()
-                original = False
+                flow.boundary(ea, "unknown")
                 defined = True
                 incomplete.append(hex(ea))
                 continue
@@ -188,20 +164,7 @@ def machine(func, details=None):
             written.update(writes)
             if eax in writes:
                 defined = True
-            for reg, bits in writes.items():
-                live.pop(reg, None)
-                if original and reg in pending and reg not in reads:
-                    name, needed = pending[reg]
-                    if bits >= needed or (bits == 32 and size == 8):
-                        overwritten.append(
-                            dict(addr=hex(ea), name=name, register=ida_idp.get_reg_name(reg, size))
-                        )
-            if original:
-                for r in reads | writes.keys():
-                    pending.pop(r, None)
-            reg = _image_load(ins, base, size)
-            if reg is not None:
-                live[reg] = ea
+            flow.instruction(ins, reads, writes, _image_load(ins, base, size))
         path[block.id] = defined
         links[block.id] = [p.id for p in block.preds()]
         if block.start_ea == entry:
@@ -222,8 +185,15 @@ def machine(func, details=None):
     observed = _consumers(entry, {eax}).get(eax) if missing else None
     consumer = dict(call=hex(observed[0]), read=hex(observed[1])) if observed else None
     gp = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"] if size == 8 else ["eax", "ecx", "edx"]
+    offsets, unproven = flow.offsets()
+    liveness = flow.liveness()
+    overwritten = [
+        dict(addr=r["writes"][0], register=r["register"], name=r["name"]) for r in liveness if r["removable"]
+    ]
     return dict(
         addr=hex(entry),
+        liveness=liveness,
+        offsets_without_load=unproven,
         image_offsets=offsets,
         stack_offsets=stack,
         stores=stores,
@@ -251,6 +221,12 @@ def inspect(scan, exprs):
                 int(row["addr"], 0),
                 f"Operand {row['operand']} {row['expression']} uses image base loaded at {row['load']}, target {row['target']}",
             )
+    for row in report["offsets_without_load"]:
+        scan.add(
+            "offset_without_load",
+            int(row["addr"], 0),
+            f"Image-relative operand {row['operand']} {row['expression']} lacks a proven base on all paths. Target {row['target']}",
+        )
     for row in report["stack_offsets"]:
         scan.add(
             "stack_offset_conflict",

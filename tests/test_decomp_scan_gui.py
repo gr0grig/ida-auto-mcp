@@ -1923,7 +1923,7 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
         # Noisy opt-in checks are exercised separately in test_recovery_tools_gui.
         audit = {"function_inside_data", "placeholder_name", "function_boundary",
                  "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
-                 "unused_argument", "prototype_mismatch", "image_base_offset"}
+                 "unused_argument", "prototype_mismatch", "image_base_offset","offset_without_load"}
         assert set(re.search(r"audit: ([a-z0-9_, ]+)", selectors)[1].split(", ")) == audit
         assert exercised | audit == advertised
         for name in ("get_dword_4_fixture", "raw_record"):

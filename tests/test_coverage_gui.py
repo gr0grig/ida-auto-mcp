@@ -67,5 +67,43 @@ def test_export_and_custom_records(build, tmp_path, monkeypatch):
         rows = [
             json.loads(line) for line in (tmp_path / "records.jsonl").read_text(encoding="utf-8").splitlines()
         ]
-        assert len(rows)==saved["exported"] and rows==c.call("data_items",**args)["items"]
-        assert {hex(0x50000000+12*i) for i in range(4)} <= {r["addr"] for r in rows}
+        assert len(rows) == saved["exported"] and rows == c.call("data_items", **args)["items"]
+        assert {hex(0x50000000 + 12 * i) for i in range(4)} <= {r["addr"] for r in rows}
+
+
+def test_branches_and_arguments(build):
+    with gui(build("decomp_coverage", optimization="/Od"), create=True) as (c, path):
+        c.exports = a = exports(c)
+        c.types(
+            two_kills="int __fastcall two_kills(int control, int dead)",
+            sometimes_read="int __fastcall sometimes_read(int control, int live)",
+        )
+        hit, miss = c.call("register_evidence", addrs=[a["branch_base"], a["stale_base"]])["rows"]
+        assert hit["image_offsets"][0]["target"] == "0x10001000" and not miss["image_offsets"], str(
+            (hit, miss)
+        )
+        assert hit["image_offsets"][0]["target_head"] == "0x10001000"
+        item = dict(addr=a["two_kills"], indices=[1])
+        refused = c.call(
+            "remove_unused_arguments",
+            items=[item, dict(addr=a["sometimes_read"], indices=[1])],
+            preview=False,
+        )
+        assert not refused["applied"] and refused["rows"][1]["liveness"][1]["reads"], str(refused)
+        result = c.call("remove_unused_arguments", items=[item], preview=False)
+        assert result["applied"] and len(result["rows"][0]["liveness"][1]["writes"]) == 2, str(result)
+        assert "dead" not in c.python(f"print(idc.get_type({a['two_kills']}))")
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+
+
+def test_offset_without_load(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        addr = exports(c)["via_field"]
+        site = c.python(
+            f"print(hex(next(e for e in idautils.FuncItems({addr}) if idc.get_operand_value(e,1)==4096)))"
+        )
+        c.call("operand_offset", addr=site, operand=1, action="apply", base="0x10000000", target="0x10001000")
+        rows = c.scan(addrs=addr, kinds="offset_without_load")["findings"]
+        assert rows and rows[0]["ea"] == site, str(rows)
+        report = c.call("register_evidence", addrs=addr)["rows"][0]
+        assert not report["image_offsets"] and report["offsets_without_load"][0]["target"] == "0x10001000"

@@ -347,3 +347,84 @@ def matcher(fields):
         return dict(values=values)
 
     return size, row
+
+
+@tool
+@idasync
+def remove_unused_arguments(
+    items: Annotated[list[dict], "List of addr and explicit zero-based indices for each reviewed signature"],
+    preview: bool = True,
+) -> dict:
+    """Remove confirmed unused x86/x64 register arguments only after checking paths for reads, calls and partial writes. Preserve remaining physical argument locations. Reject variadic, hidden, shifting and conflicting arguments. A single undo point protects the batch."""
+    import ida_nalt
+    import ida_typeinf as ti
+    from .recovery_evidence import located, machine
+    from .api_formats import _undoable
+
+    if not 1 <= len(items) <= 100:
+        raise IDAError("Expected 1..100 functions")
+    plan = {}
+    rows = []
+    for item in items:
+        ea = parse_address(item["addr"])
+        func = ida_funcs.get_func(ea)
+        typ = ti.tinfo_t()
+        if (
+            not func
+            or func.start_ea != ea
+            or ea in plan
+            or not ida_nalt.get_tinfo(typ, ea)
+            or not typ.is_func()
+            or typ.is_vararg_cc()
+        ):
+            raise IDAError("Select distinct entries with explicit non-variadic signatures")
+        args, old = located(typ), located(typ)
+        if args is None:
+            raise IDAError("Cannot resolve argument locations")
+        remove = set(item["indices"])
+        if not remove or any(type(i) is not int or not 0 <= i < len(args) for i in remove):
+            raise IDAError("Expected valid argument indices")
+        evidence = machine(func, args)["liveness"]
+        row = dict(addr=hex(ea), before=typ._print("f", ti.PRTYPE_SEMI), liveness=evidence)
+        rows.append(row)
+        plan[ea] = None
+        if not remove <= {r["index"] for r in evidence if r["removable"]}:
+            row["reason"] = "No complete overwrite proof or protected argument"
+            continue
+        args.clear()
+        kept = [a for i, a in enumerate(old) if i not in remove]
+        for arg in kept:
+            args.push_back(arg)
+        wanted = ti.tinfo_t()
+        if not wanted.create_func(args):
+            row["reason"] = "Unsupported function signature"
+            continue
+        check = located(wanted)
+        if (
+            check is None
+            or len(check) != len(kept)
+            or any(
+                x.argloc.compare(y.argloc) != 0 or not x.type.equals_to(y.type) for x, y in zip(kept, check)
+            )
+        ):
+            row["reason"] = "Remaining argument locations would change"
+            continue
+        plan[ea] = wanted
+        row["proposed"] = wanted._print("f", ti.PRTYPE_SEMI)
+    result = dict(rows=rows, preview=preview, applied=False)
+    if preview or any(t is None for t in plan.values()):
+        return result
+
+    def apply():
+        for ea, typ in plan.items():
+            operation_progress(ea)
+            if workflow._install_prototype(ea, typ, False, True)["status"] != "applied":
+                raise IDAError(f"Prototype verification failed at {ea:#x}")
+            hx.mark_cfunc_dirty(ea)
+            fresh = workflow._tree(ea)
+            if len(fresh.argidx) != len(located(typ)):
+                raise IDAError(
+                    f"Effective argument count mismatch at {ea:#x}: {fresh.type}, {len(fresh.argidx)} vs {typ}"
+                )
+
+    return _undoable(result, apply)

@@ -1487,7 +1487,7 @@ def register_evidence(
     offsets: str = "inspect",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
 ) -> dict:
-    """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack offset conflicts and image-base loads. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
+    """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
     from .recovery_evidence import machine, located
     from .api_operand_offset import operand_offset
 
@@ -1504,6 +1504,19 @@ def register_evidence(
         typ = ti.tinfo_t()
         row = machine(f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None)
         row["stores"] = [dict(addr=hex(a), offset=p, width=w) for a, p, w in row["stores"]]
+        if row["image_offsets"] or row["offsets_without_load"]:
+            try:
+                cf = _tree(ea)
+                sites = {
+                    int(item["addr"], 0): item for item in row["image_offsets"] + row["offsets_without_load"]
+                }
+                for e in cf.treeitems:
+                    if e.is_expr() and e.ea in sites:
+                        sites[e.ea].setdefault("pseudocode", _text(e.cexpr, cf)[:400])
+            except (CancelledError, IDASyncError):
+                raise
+            except Exception as exc:
+                row["pseudocode_error"] = str(exc)
         rows.append(row)
         for item in row["image_offsets"]:
             if not item["formatted"] and int(item["addr"], 0) in selected:
