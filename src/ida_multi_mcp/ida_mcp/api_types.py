@@ -21,7 +21,7 @@ import idc
 from . import compat
 
 from .rpc import tool
-from .sync import IDAError, idasync, ida_major
+from .sync import IDAError, idasync, ida_major, CancelledError, IDASyncError
 from .utils import (
     normalize_list_input,
     normalize_dict_list,
@@ -49,11 +49,28 @@ def _invalidate_type_users():
         ida_hexrays.clear_cached_cfuncs()
 
 
+def _verify_layout(spec):
+    tif = get_type_by_name(spec["name"])
+    size = tif.get_size()
+    issues = []
+    actual = {}
+    if "size" in spec and size != spec["size"]:
+        issues.append(f"Expected {spec['size']} bytes, got {size}")
+    for name, expected in spec.get("offsets", {}).items():
+        index, member = tif.get_udm(name)
+        bit = member.offset if index >= 0 else None
+        actual[name] = bit
+        if bit != expected * 8:
+            issues.append(f"{name}: expected byte {expected}, got bit {bit}" if bit is not None else f"Missing {name}")
+    return {"size": size, "bit_offsets": actual, "mismatches": issues}
+
+
 @tool
 @idasync
 def declare_type(
     decls: Annotated[list[str] | str, "C type declarations"],
     language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
+    expected_layouts: Annotated[dict | list[dict] | None, "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."] = None,
 ) -> list[dict]:
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
@@ -68,6 +85,9 @@ def declare_type(
     results = []
     parsed = False
 
+    checks = [expected_layouts] if isinstance(expected_layouts, dict) else expected_layouts
+    if checks is not None and len(checks) != len(decls):
+        raise IDAError("Provide one layout check per input block")
     for decl in decls:
         try:
             if language == "c++":
@@ -89,7 +109,8 @@ def declare_type(
             parsed = True
             if errors:
                 results.append(
-                    {"decl": decl, "error": f"Failed to parse (error count: {errors})"}
+                    {"decl": decl, "ok": False, "error_count": errors, "block": len(results),
+                     "error": f"Failed to parse block {len(results)} (error count: {errors}). Earlier declarations may have been installed."}
                 )
             else:
                 results.append({"decl": decl, "ok": True})
@@ -98,6 +119,18 @@ def declare_type(
 
     if parsed:
         _invalidate_type_users()
+    for i, check in enumerate(checks or []):
+        row = results[i]
+        if check and row.get("ok"):
+            row.update(block=i, parsed=True)
+            try:
+                row["layout"] = layout = _verify_layout(check)
+                if layout["mismatches"]:
+                    row.update(ok=False, error=". ".join(layout["mismatches"]))
+            except (IDASyncError, CancelledError):
+                raise
+            except Exception as exc:
+                row.update(ok=False, error=str(exc))
     return results
 
 
@@ -613,7 +646,9 @@ def _shared_call_site(func, jump):
 
 
 def _callsite_edit(edit):
-    if not edit.get("ty"):
+    if edit.get("clear") and edit.get("ty"):
+        raise ValueError("Pass clear=true without ty")
+    if not edit.get("clear") and not edit.get("ty"):
         raise ValueError("kind=callsite requires ty with a function pointer typedef or declaration. "
                          "Use signature for function entry edits.")
     ea = parse_address(edit["addr"])
@@ -631,8 +666,8 @@ def _callsite_edit(edit):
             raise ValueError(f"Pseudocode call at {ea:#x} is rendered on a jump. "
                              f"Use the shared machine call at {site:#x}; its type applies to both paths.")
         raise ValueError("Expected a call or unconditional indirect tail jump")
-    pointer = get_type_by_name(edit["ty"])
-    if not pointer.is_funcptr():
+    pointer = None if edit.get("clear") else get_type_by_name(edit["ty"])
+    if pointer is not None and not pointer.is_funcptr():
         raise ValueError("Expected a function pointer type for the call operand")
     old = ida_typeinf.tinfo_t()
     previous = old if ida_nalt.get_op_tinfo(old, ea, 0) else None
@@ -678,7 +713,10 @@ def _set_callsite_group(edits):
     verified = False
     try:
         for ea, entry, pointer, previous, _ in specs:
-            if not ida_nalt.set_op_tinfo(ea, 0, pointer):
+            if pointer is None:
+                if previous is not None:
+                    ida_nalt.del_op_tinfo(ea, 0)
+            elif not ida_nalt.set_op_tinfo(ea, 0, pointer):
                 raise ValueError(f"IDA rejected the operand type at {ea:#x}")
             changed.append((ea, entry, previous))
         trees = {}
@@ -696,6 +734,12 @@ def _set_callsite_group(edits):
             # The argument list carries the signature used at this call site.
             stored = ida_typeinf.tinfo_t()
             saved = ida_nalt.get_op_tinfo(stored, ea, 0)
+            if pointer is None:
+                if saved:
+                    raise ValueError(f"Operand override still present at {ea:#x}")
+                results.append(dict(edit=edit, ok=True, addr=hex(ea), applied=not edit.get("preview"),
+                                    cleared=True, effective=[str(c.a.functype) for c in calls]))
+                continue
             requested = pointer.get_pointed_object()
             exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
             discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
@@ -1000,19 +1044,50 @@ def _global_resize_preview(ea, tif, offset):
             "items": items, "next_offset": stop if stop < extent else None}
 
 
+def _capture_local_names(entries):
+    snapshots = {}
+    for entry in entries:
+        try:
+            cf = decompile_checked(entry, fresh=True)
+            cf.get_pseudocode()
+            rows = {}
+            for var in cf.get_lvars():
+                rows.setdefault(local_id(entry, var), []).append([var.name, str(var.type())])
+            snapshots[entry] = rows
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            snapshots[entry] = str(exc)
+    return snapshots
+
+
+def _compare_local_names(before):
+    after = _capture_local_names(before)
+    result = []
+    for entry, rows in before.items():
+        current = after[entry]
+        if isinstance(rows, str) or isinstance(current, str):
+            result.append({"addr": hex(entry), "error": rows if isinstance(rows, str) else current})
+        else:
+            changed = [dict(local_id=key, before=rows.get(key), after=current.get(key))
+                       for key in sorted(rows.keys() | current.keys()) if rows.get(key) != current.get(key)]
+            result.append({"addr": hex(entry), "changes": changed[:100], "changes_total": len(changed)})
+    return result
+
+
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit,
              atomic_calls: Annotated[bool, "Apply all call-site types before verifying any caller; roll back the entire group on failure"] = False) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
-    Global edits require a data item start or an undefined data address. They
+    Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
-    For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
+    To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
     type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
     def parse_addr_type(s: str) -> dict:
@@ -1085,6 +1160,20 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     results.append({"edit": edit, "addr": hex(ea), "external": True, "ok": True})
                     continue
 
+                caller_limit = edit.get("caller_limit", 0)
+                if type(caller_limit) is not int or not 0 <= caller_limit <= 20:
+                    raise ValueError("Expected caller_limit in 0..20")
+                entries = [func.start_ea]
+                more_callers = False
+                if caller_limit:
+                    for ref in idautils.CodeRefsTo(func.start_ea, False):
+                        caller = ida_funcs.get_func(ref)
+                        if caller and caller.start_ea not in entries:
+                            if len(entries) > caller_limit:
+                                more_callers = True
+                                break
+                            entries.append(caller.start_ea)
+                baseline = _capture_local_names(entries) if edit.get("verify_locals") or caller_limit else None
                 previous = ida_typeinf.tinfo_t()
                 old_args = ida_typeinf.func_type_data_t()
                 new_args = ida_typeinf.func_type_data_t()
@@ -1102,13 +1191,15 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                             raise ValueError("Prototype saved, but IDA retained the noreturn function flag")
                     ida_auto.reanalyze_callers(current.start_ea, False)
                     ida_hexrays.mark_cfunc_dirty(current.start_ea)
-                results.append(
-                    {
-                        "edit": edit,
-                        "ok": success,
-                        "error": None if success else "Failed to apply type",
-                    }
-                )
+                row = {"edit": edit, "ok": success, "error": None if success else "Failed to apply type"}
+                if success:
+                    stored = ida_typeinf.tinfo_t()
+                    row["stored_signature"] = str(stored) if ida_nalt.get_tinfo(stored, func.start_ea) else None
+                    if not row["stored_signature"] or not stored.equals_to(tif):
+                        row.update(ok=False, error="Applied function signature differs on readback")
+                    if baseline:
+                        row.update(local_comparison=_compare_local_names(baseline), more_callers=more_callers)
+                results.append(row)
 
             elif kind == "global":
                 name = edit.get("name")
@@ -1128,6 +1219,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     raise ValueError(f"{ea:#x} has a function declaration; use kind=function")
 
                 tif = get_type_by_name(edit["ty"])
+                if "expected_size" in edit and edit["expected_size"] != tif.get_size():
+                    raise ValueError(f"Expected {edit['expected_size']} bytes but {tif} occupies {tif.get_size()}")
                 if edit.get("preview"):
                     results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
                     continue
@@ -1151,6 +1244,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     "name": idc.get_name(ea),
                     "declared_size": size,
                     "physical_size": physical,
+                    "declaration_verified": verified,
+                    "layout_matches": verified and size == physical,
                     "ok": verified,
                     "error": None if verified else "Could not verify the requested global type",
                 }
@@ -1159,6 +1254,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     if size != physical:
                         result["warning"] = "The aggregate declaration spans existing data items. Their outgoing references retain their original source addresses."
                 elif verified and size != physical:
+                    result.update(ok=False, error="Declaration saved but physical item size differs")
                     result["warning"] = (
                         "The declaration was saved, but its size differs from the IDA data item. "
                         "Inspect the item and its references with preview=true."

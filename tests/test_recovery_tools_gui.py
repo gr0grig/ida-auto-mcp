@@ -162,3 +162,31 @@ def test_ctree_usage(build):
         assert outgoing[0] in incoming["calls"] and len(incoming["calls"]) >= 2
         indirect = c.call("call_arguments", addr=symbols["one_value"], mode="outgoing")
         assert indirect["calls"][0]["arguments"]
+
+
+def test_type_readback(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        symbols = exports(c)
+        decl = "struct RawSlot { int tag; void *address; };"
+        row, = c.call("declare_type", decls=decl, expected_layouts=dict(name="RawSlot", size=8, offsets={"address": 4}))
+        assert row["ok"] and not row["layout"]["mismatches"]
+        bad, = c.call("declare_type", decls="struct TestMismatch { int tag; };",
+                      expected_layouts=dict(name="TestMismatch", size=16, offsets={"tag": 4}))
+        assert not bad["ok"] and bad["parsed"] and len(bad["layout"]["mismatches"]) == 2
+        bad, = c.call("set_type", edits=dict(addr=symbols["active_kernel"], kind="global", ty="int", expected_size=8))
+        assert "Expected 8 bytes" in bad["error"]
+        c.declare("typedef int (__fastcall *Unary)(int);")
+        c.exports = symbols
+        c.types(raw_value="int __cdecl f(RawSlot *slot, int value)")
+        site = c.call("call_arguments", addr=symbols["raw_value"], mode="outgoing")["calls"][0]["site"]
+        c.edit("set_type", edits=dict(kind="callsite", addr=site, ty="Unary"))
+        c.edit("set_type", edits=dict(kind="callsite", addr=site, clear=True, preview=True))
+        check = f"print(ida_nalt.get_op_tinfo(ida_typeinf.tinfo_t(), {site}, 0))"
+        assert c.python(check) == "True"
+        c.edit("set_type", edits=dict(kind="callsite", addr=site, clear=True))
+        assert c.python(check) == "False"
+        target = c.call("call_arguments", addr=symbols["separate_caller"], mode="outgoing")["calls"][0]["target"]
+        row, = c.call("set_type", edits=dict(kind="function", addr=target,
+                       signature="int __cdecl sample(int value)", caller_limit=1, verify_locals=True))
+        assert row["ok"] and len(row["local_comparison"]) == 2 and row["more_callers"]
+        assert all("changes" in r for r in row["local_comparison"])

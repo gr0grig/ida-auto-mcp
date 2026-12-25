@@ -164,9 +164,9 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
-            "include_reviewed", "global_start", "code_start"} == set(inputs)
+            "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache"} == set(inputs)
     assert inputs["include_reviewed"]["type"] == "boolean"
-    for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result", "unowned_code"):
+    for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result", "unowned_code", "hidden_function", "prototype_mismatch"):
         assert rule in inputs["kinds"]["description"]
     assert "callback_prototype" in schema["description"]
     result = schema["outputSchema"]["properties"]

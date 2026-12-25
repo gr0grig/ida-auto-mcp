@@ -134,7 +134,8 @@ def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
                  "assert idc.SetType(0x31000000,'struct CursorOwner')")
         edit = dict(kind="global", addr="0x31000000", ty="CursorOwner *")
         row, = c.call("set_type", edits=edit)
-        assert row["ok"] and row["declared_size"] == 4
+        assert not row["ok"] and row["declaration_verified"] and not row["layout_matches"]
+        assert row["declared_size"] == 4
         assert row["physical_size"] == 12 and "preview=true" in row["warning"]
         row, = c.call("set_type", edits=dict(edit, preview=True))
         assert (row["declared_size"], row["physical_size"]) == (4, 12)
