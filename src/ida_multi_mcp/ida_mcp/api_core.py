@@ -980,7 +980,22 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
                 _exit_process(not save)
         return False
 
-    if not ida_kernwin.execute_ui_requests([exit_after_reply]):
+    if save and not ida_auto.is_auto_enabled():
+        # A paused analysis queue can starve UI requests and MFF_WRITE on
+        # IDA 9.1. The save already ran under the write lock. Recheck the
+        # session on the GUI thread after the HTTP reply. Do not resume
+        # autoanalysis, change database flags or exit through a modal dialog.
+        def exit_when_idle():
+            if compat.SDK.qt_widgets().QApplication.activeModalWidget() is None:
+                exit_after_reply()
+            return 0
+
+        def dispatch_after_reply(done):
+            if not done.cancelled():
+                ida_kernwin.execute_sync(exit_when_idle, ida_kernwin.MFF_READ | ida_kernwin.MFF_NOWAIT)
+
+        reply.add_done_callback(dispatch_after_reply)
+    elif not ida_kernwin.execute_ui_requests([exit_after_reply]):
         raise IDAError("IDA could not schedule exit")
     return {**saved, "pid": os.getpid(), "close_scheduled": True}
 

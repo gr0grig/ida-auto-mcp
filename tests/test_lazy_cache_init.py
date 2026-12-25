@@ -183,6 +183,36 @@ def test_exit_rechecks_session_after_save(exit_session, change):
         pro.qexit.assert_not_called()
 
 
+@pytest.mark.parametrize("change", ["cancel", "switch", "debugger", "modal", "none"])
+def test_paused_exit_after_reply(exit_session, monkeypatch, change):
+    core, server, path, reply, dbg, pro = exit_session
+    core.ida_auto.is_auto_enabled.return_value = False
+    sdk = MagicMock()
+    monkeypatch.setattr(core.compat, "SDK", sdk, raising=False)
+    sdk.qt_widgets.return_value.QApplication.activeModalWidget.return_value = object() if change == "modal" else None
+    assert core._save_and_schedule_exit(path, server, reply)["close_scheduled"]
+    core.ida_loader.save_database.assert_called_once_with(None, 0)
+    core.ida_kernwin.execute_ui_requests.assert_not_called()
+    core.ida_kernwin.execute_sync.assert_not_called()
+    if change == "cancel":
+        reply.cancel()
+        core.ida_kernwin.execute_sync.assert_not_called()
+    else:
+        reply.set_result(None)
+        pro.qexit.assert_not_called()
+        callback, flags = core.ida_kernwin.execute_sync.call_args.args
+        assert flags == core.ida_kernwin.MFF_READ | core.ida_kernwin.MFF_NOWAIT
+        if change == "switch":
+            core.ida_loader.get_path.return_value = path + ".other"
+        dbg.is_debugger_on.return_value = change == "debugger"
+        assert callback() == 0
+    core.ida_auto.enable_auto.assert_not_called()
+    if change == "none":
+        pro.qexit.assert_called_once_with(0)
+    else:
+        pro.qexit.assert_not_called()
+
+
 class TestApiCoreLazyCaches:
     def test_list_funcs_builds_cache_once(self, ida_mcp_modules):
         api_core, _ = ida_mcp_modules
