@@ -323,10 +323,16 @@ def test_length_prefix_byte_order_is_independent_of_payload_encoding(build):
                     units = len(payload) // (1 << width_code)
                     raw = units.to_bytes(prefix, "big") + payload
                     ea = 0x5000 + 32 * len(addresses)
+                    # GUI analysis can fill gaps between fixtures with automatic
+                    # data items. Clear this literal's range before defining it.
+                    code = layout * 4 + width_code
                     c.python(f"import ida_bytes as b,ida_nalt as n\n"
                              f"enc=n.add_encoding({codec!r});assert enc>0\n"
-                             f"ty=n.make_str_type({layout * 4 + width_code},enc)\n"
-                             f"b.put_bytes({ea},{raw!r});assert b.create_strlit({ea},{len(raw)},ty)")
+                             f"ty=n.make_str_type({code},enc)\n"
+                             f"b.del_items({ea}, b.DELIT_SIMPLE, {len(raw)})\n"
+                             f"b.put_bytes({ea},{raw!r});assert b.create_strlit({ea},{len(raw)},ty), ({ea},ty,b.get_flags({ea}))\n"
+                             f"assert n.get_str_type({ea})==ty and b.get_item_size({ea})=={len(raw)}\n"
+                             f"assert b.get_bytes({ea},{len(raw)})=={raw!r}")
                     addresses.append(hex(ea))
             assert [r["value"] for r in c.call("get_string", addrs=addresses)] == [text] * len(addresses)
         finally:

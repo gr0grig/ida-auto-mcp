@@ -9,46 +9,25 @@ unset base URL has to say so instead of guessing a port.
 import importlib
 import sys
 import types
-from unittest.mock import MagicMock
+from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Stubs so `ida_multi_mcp.ida_mcp.__init__` can run without IDA. rpc itself is
-# left real -- it only depends on the bundled zeromcp copy. setdefault keeps
-# this idempotent when another test module has already installed stubs.
-# ---------------------------------------------------------------------------
 
-for _name in ("ida_bytes", "ida_funcs", "ida_hexrays", "ida_kernwin", "ida_nalt",
-              "ida_ua", "ida_segment", "ida_name", "ida_idp", "ida_typeinf", "ida_ida", "ida_lines", "idaapi", "idautils", "idc"):
-    sys.modules.setdefault(_name, MagicMock())
-
-_PKG = "ida_multi_mcp.ida_mcp"
-
-if f"{_PKG}.sync" not in sys.modules:
-    _sync = types.ModuleType(f"{_PKG}.sync")
-    _sync.IDAError = type("IDAError", (Exception,), {})
-    _sync.IDASyncError = type("IDASyncError", (Exception,), {})
-    _sync.CancelledError = type("CancelledError", (Exception,), {})
-    _sync.idasync = lambda f: f
-    _sync.ida_major = 9
-    sys.modules[f"{_PKG}.sync"] = _sync
-
-# Only the api_* modules and http need faking: utils and compat load fine once the
-# ida_* stubs above are in place, and other test modules import the real ones.
-for _sub in ("http", "framework", "api_reviews", "api_annotations", "api_operand_offset", "api_settings",
-             "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_scenarios", "api_analysis", "api_cpp", "api_decomp_scan", "api_memory", "api_types", "api_modify",
-             "api_stack", "api_debug", "api_python", "api_resources", "api_survey",
-             "api_composite", "api_similarity"):
-    sys.modules.setdefault(f"{_PKG}.{_sub}", MagicMock())
-
-
-@pytest.fixture
+@pytest.fixture(scope="module")
 def rpc():
-    mod = importlib.import_module(f"{_PKG}.rpc")
-    # A MagicMock would satisfy every assertion below by accident.
-    assert isinstance(mod, types.ModuleType), "expected the real rpc module, got a stub"
-    return mod
+    # Load the real RPC module and its bundled zeromcp without running the
+    # IDAPython package initializer or installing global SDK mocks at collection.
+    name = "_test_download_rpc"
+    package = types.ModuleType(name)
+    package.__path__ = [str(Path(__file__).resolve().parents[1] / "src" / "ida_multi_mcp" / "ida_mcp")]
+    sys.modules[name] = package
+    try:
+        yield importlib.import_module(f"{name}.rpc")
+    finally:
+        for key in list(sys.modules):
+            if key == name or key.startswith(name + "."):
+                del sys.modules[key]
 
 
 class TestDownloadInfoWithBaseUrl:
