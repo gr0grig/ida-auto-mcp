@@ -266,6 +266,11 @@ def test_sdk_selection(load, release, adapter, version):
     module = load(kernel_version=release)
     assert module.SDK.name == adapter and module.IDA_VERSION == version
     assert module.SDK.kernel == release
+    # The same m value can mean three bytes or three bits in Hex-Rays 9.5.
+    plain = types.SimpleNamespace(m=3)
+    native = types.SimpleNamespace(m=3, memref_bitoff=lambda: 3)
+    assert module.SDK.struct_member_bitoff(plain) == 24
+    assert module.SDK.struct_member_bitoff(native) == 3
 
 
 @pytest.mark.parametrize("release", ["9.2", "9.5", "9.6"])

@@ -748,7 +748,9 @@ def _member(expr):
     if not owner.is_udt():
         return None
     _, member = (
-        compat.tinfo_get_udm(owner, expr.m) if owner.is_union() else owner.get_udm_by_offset(expr.m * 8)
+        compat.tinfo_get_udm(owner, expr.m)
+        if owner.is_union()
+        else owner.get_udm_by_offset(compat.SDK.struct_member_bitoff(expr))
     )
     if member is not None:
         return (

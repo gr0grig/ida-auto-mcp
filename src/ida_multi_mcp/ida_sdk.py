@@ -21,6 +21,13 @@ class SdkAdapter:
         self.version = parse_kernel_version(kernel)
         self.types = types
 
+    @staticmethod
+    def struct_member_bitoff(expr):
+        """Structs only. Union accesses store a member index on every SDK."""
+        # Hex-Rays 9.5 can store bit offsets in m for native bitfield accesses.
+        bitoff = getattr(expr, "memref_bitoff", None)
+        return bitoff() if callable(bitoff) else expr.m * 8
+
     def install_helpers(self, funcs, nalt):
         """Newer SDKs provide their own convenience methods."""
 

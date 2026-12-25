@@ -1942,16 +1942,18 @@ class Inspection:
         elif op in (hx.cot_memref, hx.cot_memptr):
             tif = _target_type(e.x.type)
             if tif.is_udt():
-                # Hex-Rays stores an ordinal for union accesses and a byte offset for structs.
+                # Hex-Rays stores an ordinal for union accesses and an offset for structs.
                 if tif.is_union():
                     _, member = compat.tinfo_get_udm(tif, e.m)
                 else:
-                    _, member = tif.get_udm_by_offset(e.m * 8)
+                    _, member = tif.get_udm_by_offset(compat.SDK.struct_member_bitoff(e))
                 if member and PLACEHOLDER.fullmatch(member.name):
                     self.add(
                         "field_type",
                         self.anchor(e),
-                        f"Access to placeholder member {tif}.{member.name}",
+                        f"Access to placeholder bitfield {tif}.{member.name} at bit {member.offset}, width {member.size}"
+                        if member.type.is_bitfield()
+                        else f"Access to placeholder member {tif}.{member.name}",
                     )
         elif op == hx.cot_asg:
             left, right = _bare(e.x), _bare(e.y)
@@ -2062,7 +2064,7 @@ class Inspection:
         members = ida_typeinf.udt_type_data_t()
         if not owner.is_struct() or not owner.get_udt_details(members):
             return
-        start = field.m * 8
+        start = compat.SDK.struct_member_bitoff(field)
         end = start + width * 8
         offset = start
         fields = []
@@ -2275,7 +2277,7 @@ class Inspection:
             _, member = (
                 compat.tinfo_get_udm(owner, source.m)
                 if owner.is_union()
-                else owner.get_udm_by_offset(source.m * 8)
+                else owner.get_udm_by_offset(compat.SDK.struct_member_bitoff(source))
             )
             if not member:
                 return "", None
