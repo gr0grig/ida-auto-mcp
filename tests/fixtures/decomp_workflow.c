@@ -64,3 +64,9 @@ API int pass_tag(int x) { return tagged_dispatch(1234, x) + 20; }
 API int upstream(Record *p) { return reader(p) + 10; }
 
 API int masked_flags(int k) { return k & 0x40; }
+
+
+typedef struct Obj Obj;
+typedef struct Slots { int (__cdecl *get)(Obj *, int); } Slots;
+struct Obj { Slots *methods; int state; };
+API int use_method(Obj *p, int i) { return p->methods->get(p,i) + 1; }

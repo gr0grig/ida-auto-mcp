@@ -3866,7 +3866,7 @@
   },
   {
     "name": "narrow_parameter",
-    "description": "Check a record pointer argument against a smaller named base. Require exact type and offset matches on every directly used member. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type.",
+    "description": "Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type.",
     "inputSchema": {
       "type": "object",
       "properties": {

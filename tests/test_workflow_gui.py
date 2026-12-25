@@ -253,13 +253,27 @@ def test_reconnect_worker(build):
 
     if not os.getenv("IDA_HEADLESS"):
         pytest.skip("needs idalib")
-    first = IdalibManager(InstanceRegistry())
-    result = first.spawn_session(str(build("decomp_callsite")), persistent=True)
+    import json
+    import subprocess
+    import sys
+
+    child = (
+        "import json,sys; from ida_multi_mcp.idalib_manager import IdalibManager; "
+        "from ida_multi_mcp.registry import InstanceRegistry; "
+        "m=IdalibManager(InstanceRegistry()); "
+        "print(json.dumps(m.spawn_session(sys.argv[1],persistent=True)))"
+    )
+    output = subprocess.check_output(
+        [sys.executable, "-c", child, str(build("decomp_callsite"))],
+        timeout=100,
+        text=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    result = json.loads(output.splitlines()[-1])
     assert "instance_id" in result, result
     iid = result["instance_id"]
     second = IdalibManager(InstanceRegistry())
     try:
-        assert first.close_all_sessions() == 0
         assert second.get_status(iid)["alive"]
         assert any(row["instance_id"] == iid for row in second.list_sessions())
     finally:
@@ -478,3 +492,44 @@ def test_flag_types(build):
             ),
         )
         assert "__spoils<ecx>" in row["stored_signature"]
+
+
+def test_external_records(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.declare("struct Entry { int tag; int index; };")
+        addr = "0x50000000"
+        c.call(
+            "segments",
+            action="create",
+            start=addr,
+            end="0x50001000",
+            segment_class="XTRN",
+            name="fixture_external",
+            preview=False,
+        )
+        c.python(f"import ida_segment\nassert ida_segment.getseg({addr}).type == ida_segment.SEG_XTRN")
+        edited = c.call("define_records", addr=addr, ty="Entry", count=4, preview=False)
+        assert edited["applied"], edited
+        c.python(f"assert ida_bytes.get_item_size({addr}) == 32")
+        assert c.call("undo_annotations", undo_token=edited["undo_token"])["rolled_back"]
+        c.python(f"assert ida_bytes.get_item_size({addr}) == 1")
+
+
+def test_narrow_virtual_receiver(build):
+    with gui(build("decomp_workflow", optimization="/Od"), create=True) as (c, path):
+        c.exports = s = exports(c)
+        c.declare(
+            "struct Owner; struct BaseObject; struct BadBase;",
+            "struct DerivedMethods { int (__cdecl *get)(Owner *, int); };",
+            "struct BaseMethods { int (__cdecl *read)(BaseObject *, int); };",
+            "struct WrongMethods { int (__cdecl *read)(BadBase *, float); };",
+            "struct Owner { DerivedMethods *methods; int state; };",
+            "struct BaseObject { BaseMethods *methods; };",
+            "struct BadBase { WrongMethods *methods; };",
+        )
+        c.types(use_method="int __cdecl use_method(Owner *p, int i)")
+        args = dict(addr=s["use_method"], argument=0)
+        assert c.call("narrow_parameter", **args, base="BadBase")["rejected"]
+        result = c.call("narrow_parameter", **args, base="BaseObject", preview=False)
+        assert result["applied"] and result["uses"][0]["base_method"] == "read", str(result)
+        assert "->read(" in c.call("decompile", addr=s["use_method"])["code"]

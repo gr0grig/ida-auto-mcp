@@ -1506,7 +1506,7 @@ def register_evidence(
 @tool
 @idasync
 def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) -> dict:
-    """Check a record pointer argument against a smaller named base. Require exact type and offset matches on every directly used member. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type."""
+    """Check a record pointer argument against a smaller named base. Require exact type and offset matches on direct members or equivalent virtual slots with an explicit first receiver. Reject escaping pointers, casts and unobserved arguments. Apply only after review and verify the resulting function type."""
     from .api_decomp_scan import _function_details
     from .api_formats import _undoable
     from .transfer_metadata import _type_at
@@ -1535,9 +1535,66 @@ def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) 
     if argument >= len(cf.argidx):
         raise IDAError("Decompiler arguments differ from the declaration")
     idx = cf.argidx[argument]
+    # Match the entire dispatch, including both references to the argument.
+    # A pointer to a different table is permitted only for this exact use.
+    dispatch = {}
+    for item in cf.treeitems:
+        if item.op != hx.cot_call:
+            continue
+        call = item.cexpr
+        method = call.x
+        if not len(call.a) or method.op != hx.cot_memptr or method.x.op != hx.cot_memptr:
+            continue
+        table = method.x
+        receiver = call.a[0]
+        if not all(v.op == hx.cot_var and v.v.idx == idx for v in (receiver, table.x)):
+            continue
+        original_slot = _member(method)
+        _, base_member = target.get_udm_by_offset(table.m * 8)
+        if (
+            not original_slot
+            or not original_slot[3].is_funcptr()
+            or not base_member
+            or base_member.offset != table.m * 8
+            or not base_member.type.is_ptr()
+        ):
+            continue
+        slots = base_member.type.get_pointed_object()
+        if not slots.is_udt() or slots.is_union():
+            continue
+        _, slot = slots.get_udm_by_offset(method.m * 8)
+        if not slot or slot.offset != method.m * 8 or not slot.type.is_funcptr():
+            continue
+        previous = _function_details(original_slot[3])
+        proposed = _function_details(slot.type)
+        if (
+            not previous
+            or not proposed
+            or not previous[0].type.equals_to(params[argument].type)
+            or not proposed[0].type.is_ptr()
+            or not proposed[0].type.get_pointed_object().equals_to(target)
+            or len(previous) != len(call.a)
+        ):
+            continue
+        previous[0].type = ti.tinfo_t(proposed[0].type)
+        adjusted = ti.tinfo_t()
+        if not adjusted.create_func(previous) or not adjusted.equals_to(slot.type.get_pointed_object()):
+            continue
+        dispatch[table.x.index] = dict(
+            ea=hex(call.ea),
+            offset=table.m,
+            slot_offset=method.m,
+            method=original_slot[1],
+            base_method=slot.name,
+        )
+        dispatch[receiver.index] = None
     uses, rejected = [], []
     for item in cf.treeitems:
         if item.op != hx.cot_var or item.cexpr.v.idx != idx:
+            continue
+        if item.index in dispatch:
+            if dispatch[item.index]:
+                uses.append(dispatch[item.index])
             continue
         parent = parents.get(item.index)
         member = _member(parent) if parent is not None else None
@@ -1569,12 +1626,24 @@ def narrow_parameter(addr: str, argument: int, base: str, preview: bool = True) 
     if preview:
         return result
 
+    expected_calls = {row["ea"]: row["base_method"] for row in uses if "base_method" in row}
+
     def apply():
         if _install_prototype(ea, wanted, False, True)["status"] != "applied":
             raise IDAError("Type readback failed")
         after = _tree(ea)
         if not after.get_lvars()[after.argidx[argument]].type().equals_to(ptr):
             raise IDAError("Hex-Rays retained a different argument type")
+
+        if expected_calls:
+            confirmed = {}
+            for item in after.treeitems:
+                if item.op == hx.cot_call and hex(item.ea) in expected_calls:
+                    member = _member(item.cexpr.x)
+                    if member:
+                        confirmed[hex(item.ea)] = member[1]
+            if confirmed != expected_calls:
+                raise IDAError("Fresh pseudocode did not confirm the requested base methods")
 
     return _undoable(result, apply)
 
