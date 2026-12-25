@@ -4173,7 +4173,7 @@
   },
   {
     "name": "parser_tables",
-    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
+    "description": "Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4186,6 +4186,22 @@
         },
         "start_state": {
           "type": "integer"
+        },
+        "start_states": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enum_prefix": {
+          "type": "string"
         },
         "jam": {
           "type": "integer"
@@ -4855,7 +4871,7 @@
   },
   {
     "name": "register_evidence",
-    "description": "Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently.",
+    "description": "Inspect x86/x64 volatile GP writes, missing return writes with direct or static pointer-slot caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4877,7 +4893,7 @@
         },
         "spoils": {
           "type": "string",
-          "description": "preview or apply explicit __spoils for verified typed x86/x64 leaves, separately from offsets"
+          "description": "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct call trees, separately from offsets"
         },
         "sites": {
           "anyOf": [
@@ -4895,7 +4911,7 @@
         },
         "caller_limit": {
           "type": "integer",
-          "description": "Direct sites to inspect for missing register results, 1..512"
+          "description": "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
         }
       },
       "required": [

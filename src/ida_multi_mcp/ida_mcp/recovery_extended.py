@@ -267,11 +267,62 @@ def corrected_pointer(cf, call, ptr, cc, stack):
     return str(ptr), changes
 
 
+def _verified_writes(ea, cache, path=()):
+    from .sync import IDAError
+    from .recovery_evidence import machine
+    import ida_idp
+
+    if ea in path or len(path) >= 12 or len(cache) >= 512:
+        raise IDAError("Recursive or excessive call graph")
+    if ea in cache:
+        return cache[ea]
+    func = ida_funcs.get_func(ea)
+    if not func or func.start_ea != ea:
+        raise IDAError("Unknown call target")
+    report = machine(func)
+    if report["undecoded"]:
+        raise IDAError("Undecoded register effects")
+    regs = set(report["written"])
+    width = 8 if ida_ida.inf_is_64bit() else 4
+    returns = False
+    for site in idautils.FuncItems(ea):
+        ins = ida_ua.insn_t()
+        if not ida_ua.decode_insn(ins, site):
+            raise IDAError("Incomplete instruction")
+        if ida_idp.is_call_insn(ins):
+            if ins.ops[0].type != ida_ua.o_near:
+                raise IDAError("Unknown indirect call effects")
+            regs.update(_verified_writes(ins.ops[0].addr, cache, path + (ea,)))
+            continue
+        if ins.get_canon_mnem() in ("ret", "retn", "retf"):
+            returns = True
+        elif (
+            ins.get_canon_feature() & ida_idp.CF_JUMP
+            or ins.get_canon_mnem().startswith("j")
+            and (ins.ops[0].type != ida_ua.o_near or not ida_funcs.func_contains(func, ins.ops[0].addr))
+        ):
+            raise IDAError("Unresolved branch or tail transfer")
+        # Refuse SIMD, x87 and other non-GP writes instead of claiming they are preserved.
+        accesses = ida_idp.reg_accesses_t()
+        if ida_idp.ph_get_reg_accesses(accesses, ins, 0) > 0:
+            for a in accesses:
+                if not a.access_type & ida_idp.WRITE_ACCESS:
+                    continue
+                name = (ida_idp.get_reg_name(a.regnum, width) or "").lower()
+                if a.range.bitsize() > 64 or name.startswith(("xmm", "ymm", "zmm", "mm", "st")):
+                    raise IDAError("Non-GP writes require manual review")
+    if not returns:
+        raise IDAError("No verified return")
+    cache[ea] = regs
+    return regs
+
+
 def spoils_plan(entries, preview):
     from . import api_workflow as w, compat, api_formats
     from .sync import IDAError
-    from .recovery_evidence import machine, located
-    import ida_idp
+    from .recovery_evidence import located
+
+    cache = {}
 
     plans = []
     result = dict(preview=preview, rows=[])
@@ -281,35 +332,9 @@ def spoils_plan(entries, preview):
         if not func or not ida_nalt.get_tinfo(old, ea) or not old.is_func() or old.is_user_cc():
             raise IDAError("Expected an explicit ordinary function signature")
         details = located(old)
-        report = machine(func, details)
-        if not report["leaf_complete"] or details is None or details.flags & ti.FTI_SPOILED:
-            raise IDAError("Select a fully decoded leaf with no existing spoil declaration")
-        regs = set(report["written"])
-        width = 8 if ida_ida.inf_is_64bit() else 4
-        returns = False
-        for site in idautils.FuncItems(ea):
-            ins = ida_ua.insn_t()
-            if not ida_ua.decode_insn(ins, site):
-                raise IDAError("Incomplete instruction")
-            if ins.get_canon_mnem() in ("ret", "retn", "retf"):
-                returns = True
-            elif (
-                ins.get_canon_feature() & ida_idp.CF_JUMP
-                or ins.get_canon_mnem().startswith("j")
-                and (ins.ops[0].type != ida_ua.o_near or not ida_funcs.func_contains(func, ins.ops[0].addr))
-            ):
-                raise IDAError("Unresolved branch or tail transfer")
-            # Refuse SIMD, x87 and other non-GP writes instead of claiming they are preserved.
-            accesses = ida_idp.reg_accesses_t()
-            if ida_idp.ph_get_reg_accesses(accesses, ins, 0) > 0:
-                for a in accesses:
-                    if not a.access_type & ida_idp.WRITE_ACCESS:
-                        continue
-                    name = (ida_idp.get_reg_name(a.regnum, width) or "").lower()
-                    if a.range.bitsize() > 64 or name.startswith(("xmm", "ymm", "zmm", "mm", "st")):
-                        raise IDAError("Non-GP writes require manual review")
-        if not returns:
-            raise IDAError("No verified return")
+        if details is None or details.flags & ti.FTI_SPOILED:
+            raise IDAError("Select a function with no existing spoil declaration")
+        regs = _verified_writes(ea, cache)
         clause = "__spoils<" + ",".join(sorted(regs)) + ">"
         dummy = compat.function_signature(f"void {clause} __cdecl checked(void);")
         sample = located(dummy)

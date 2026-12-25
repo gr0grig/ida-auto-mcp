@@ -253,9 +253,10 @@ def inspect(scan, exprs):
         for ea in report["unassigned_returns"]:
             consumer = report["consumer"]
             why = (
-                f"Direct caller at {consumer['call']} reads it at {consumer['read']}"
+                ("Pointer-slot caller" if consumer["call"] in report["caller_search"].get("indirect_slots",{}) else "Direct caller")
+                + f" at {consumer['call']} reads it at {consumer['read']}"
                 if consumer
-                else "No read confirmed within 64 direct sites and 64 steps per caller"
+                else "No read confirmed within 64 direct or pointer-slot sites and 64 steps per caller"
             )
             scan.add(
                 "unused_return",

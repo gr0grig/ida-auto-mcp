@@ -389,3 +389,179 @@ def test_over_fifty(build, tmp_path, monkeypatch):
         r = c.call("name_library", action="import", token=p["token"], **kw)
         assert r["candidate_count"] == r["ok_count"] == 60, r
         c.python(f"for addr in {kw['addrs']!r}:\n    assert 'unsigned' in idc.get_type(int(addr,0))")
+
+
+def test_narrow_cast(build):
+    with sample(build, fixture="scenarios") as c:
+        c.declare(
+            "struct Stream;",
+            "struct Hooks { void *reserved; int (__cdecl *get)(void *, int); };",
+            "struct StreamTable { void *reserved; int (__cdecl *read)(Stream *, int); };",
+            "struct Device { Hooks *methods; int extra; };",
+            "struct Stream { StreamTable *methods; };",
+        )
+        c.types(
+            use_hook="int __cdecl use_hook(Device *dev,int arg)",
+            unsafe_hook="int __cdecl unsafe_hook(Device *dev,int arg)",
+        )
+        for name in ["unsafe_hook", "use_hook"]:
+            args = dict(addr=c.exports[name], argument=0, base="Stream", preview=False)
+            r = c.call("narrow_parameter", **args)
+            if name == "unsafe_hook":
+                assert r["rejected"] and not r["applied"], r
+            else:
+                assert r["applied"] and r["highest_slot"] == 1, (r, c.code(name))
+                assert "->read(" in c.code(name)
+
+
+def test_lexer(build, tmp_path):
+    ec = [0] * 256
+    for i in range(13):
+        ec[65 + i] = i + 1
+    base = [0] * 179
+    chk = [0] * 210
+    nxt = [0] * 210
+    accept = [0] * 179
+    expected = {}
+    for i in range(13):
+        chk[i + 1] = 1
+        nxt[i + 1] = 2 + i
+        base[2 + i] = 14 * (i + 1)
+        for j in range(13):
+            rule = 13 * i + j + 1
+            if rule > 164:
+                break
+            index = base[2 + i] + j + 1
+            chk[index] = 2 + i
+            nxt[index] = 14 + rule
+            accept[14 + rule] = rule
+            expected[rule] = (chr(65 + i) + chr(65 + j), 300 + rule)
+    arrays = {"ec": ec, "base": base, "nxt": nxt, "chk": chk, "def": [0] * 179, "accept": accept}
+    src = tmp_path / "lexer.c"
+    src.write_text(
+        "\n".join(
+            f"__declspec(dllexport) unsigned short yy_{key}[]={{" + ",".join(map(str, values)) + "};"
+            for key, values in arrays.items()
+        )
+        + "\n__declspec(dllexport) int scan(int rule){switch(rule){"
+        + "".join(f"case {i}: return {tok};" for i, (_, tok) in expected.items())
+        + "default:return -1;}}",
+        encoding="ascii",
+    )
+    with database(build(str(src), optimization="/Od"), create=True) as (c, _):
+        a = exports(c)
+        tables = {
+            key: dict(addr=a["yy_" + key], count=len(values), width=2) for key, values in arrays.items()
+        }
+        actual = {}
+        for pos in range(0, 164, 20):
+            r = c.call(
+                "parser_tables", tables=tables, action_addr=a["scan"], start_states=[1], offset=pos, count=20
+            )
+            assert r["total"] == 164 and not r["truncated"], r
+            actual.update({x["rule"]: (x["example"], x["token"]) for x in r["rows"]})
+        assert actual == expected
+        r = c.call("parser_tables", tables=tables, action_addr=a["scan"], enum_prefix="Scanner", count=164)
+        assert len(r["declarations"]) == 2 and " = 464" in r["declarations"][1], r.keys()
+        c.declare(*r["declarations"])
+        c.python("""import ida_typeinf as t
+for name in ['Scanner_rule','Scanner_token']:
+    obj=t.tinfo_t()
+    assert obj.get_named_type(None,name)
+    assert obj.get_enum_nmembers()==164""")
+
+
+def assemble(tmp_path, body, names):
+    import os
+    from pathlib import Path
+    import subprocess
+
+    tools = Path(os.environ["MSVC_X86_BIN"]).parent / "x64"
+    src = tmp_path / "generated.asm"
+    src.write_text("option casemap:none\n" + body + "\nend\n", encoding="ascii")
+    subprocess.run([tools / "ml64.exe", "/nologo", "/c", src], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            tools / "link.exe",
+            "/nologo",
+            "/dll",
+            "/noentry",
+            "/nodefaultlib",
+            "/out:generated.dll",
+            "generated.obj",
+            *["/export:" + n for n in names.split()],
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    return tmp_path / "generated.dll"
+
+
+def test_undefined_rax(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """
+.data
+public slot
+slot dq offset missingResult
+.code
+missingResult proc
+  mov r9d,1
+  ret
+missingResult endp
+noRead proc
+  sub rsp,28h
+  call missingResult
+  xor eax,eax
+  add rsp,28h
+  ret
+noRead endp
+indirectRead proc
+  sub rsp,28h
+  call qword ptr [slot]
+  add eax,4
+  add rsp,28h
+  ret
+indirectRead endp
+""",
+        "missingResult noRead indirectRead slot",
+    )
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        c.types(missingResult="__int64 __fastcall missingResult(void)")
+        addr = a["missingResult"]
+        r = c.call("register_evidence", addrs=addr)["rows"][0]
+        assert r["unassigned_returns"] and r["return_register"] == "rax", r
+        assert r["consumer"] and r["caller_search"]["indirect_slots"][r["consumer"]["call"]] == a["slot"], r
+        assert c.scan(addrs=addr, kinds="unused_return")["findings"]
+        c.python(f"ida_bytes.patch_qword({a['slot']},0)")
+        r = c.call("register_evidence", addrs=addr)["rows"][0]
+        assert r["consumer"] is None and r["caller_search"]["sites"] == 1, r
+
+
+def test_spoils_tree(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """
+.code
+worker proc
+  mov r10d,3
+  ret
+worker endp
+wrapper proc
+  sub rsp,28h
+  call worker
+  mov ecx,4
+  add rsp,28h
+  ret
+wrapper endp
+""",
+        "worker wrapper",
+    )
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        c.types(wrapper="void __fastcall wrapper(void)")
+        r = c.call("register_evidence", addrs=a["wrapper"], spoils="apply")
+        assert r["applied"] and set(r["rows"][0]["written"]) == {"rcx", "r10"}, r
+        saved = c.python(f"print(idc.get_type({a['wrapper']}))")
+        assert "__spoils" in saved and "rcx" in saved and "r10" in saved and "rdx" not in saved

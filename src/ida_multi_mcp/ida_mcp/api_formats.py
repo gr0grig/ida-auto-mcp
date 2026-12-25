@@ -366,6 +366,8 @@ def parser_tables(
     ],
     kind: str = "flex",
     start_state: int = 1,
+    start_states: list[int] | None = None,
+    enum_prefix: str = "",
     jam: int = 0,
     meta_threshold: int = -1,
     tokens: dict | None = None,
@@ -375,7 +377,7 @@ def parser_tables(
     offset: int = 0,
     count: int = 100,
 ) -> dict:
-    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
+    """Read reviewed Flex compressed tables (ec, base, nxt, chk, def, accept, optional meta) and show one shortest example per accepting rule. For Flex, supply action_addr of the lexer function and optionally switch_ea to infer constant tokens. Explicit tokens maps rule numbers to IDs. Conflicts are reported. Pass start_states to include additional start conditions. Optional action_tokens is a dense table indexed by rule. enum_prefix returns reviewed declaration text for rule and token enums. Bison mode reads translate and optional r1/r2 productions. Does not execute semantic actions."""
     from collections import deque
 
     if not 1 <= count <= 500 or offset < 0 or not 1 <= max_states <= 8192:
@@ -403,17 +405,21 @@ def parser_tables(
         representatives = {}
         for byte in sorted(range(1, 256), key=lambda x: not 32 <= x <= 126):
             representatives.setdefault(ec[byte], byte)
-        seen = {start_state}
-        queue = deque([(start_state, b"")])
+        roots = list(dict.fromkeys(start_states if start_states is not None else [start_state]))
+        if not roots or len(roots) > max_states or jam in roots:
+            raise IDAError("Expected valid start states")
+        seen = set(roots)
+        queue = deque((root, b"", root) for root in roots)
         rules = {}
         steps = 0
         while queue:
-            state, sample = queue.popleft()
+            state, sample, root = queue.popleft()
             rule = _at(accept, state)
             if rule and rule not in rules:
                 rules[rule] = dict(
                     rule=rule,
                     state=state,
+                    start_state=root,
                     example=sample.decode("latin1"),
                     hex=sample.hex(),
                     token=(tokens or {}).get(str(rule)),
@@ -437,11 +443,19 @@ def parser_tables(
                                 truncated = True
                             else:
                                 seen.add(target)
-                                queue.append((target, sample + bytes([byte])))
+                                queue.append((target, sample + bytes([byte]), root))
                         break
                     current = _at(fallback, current)
                     if meta and current >= meta_threshold:
                         cls = _at(meta, cls)
+        if "action_tokens" in tables:
+            ids = _integers(tables, "action_tokens")
+            for key, record in rules.items():
+                value = _at(ids, key)
+                if record["token"] not in (None, value):
+                    record["conflict"] = True
+                else:
+                    record["token"] = value
         if action_addr:
             from .api_coverage import flex_tokens
 
@@ -459,7 +473,24 @@ def parser_tables(
         rows = [rules[k] for k in sorted(rules)]
     else:
         raise IDAError("Expected flex or bison")
+    declarations = []
+    if enum_prefix:
+        import re
+
+        if kind != "flex" or not re.fullmatch(r"[a-zA-Z_]\w{0,47}", enum_prefix):
+            raise IDAError("Choose a C identifier prefix and flex mode")
+        for key in ("rule", "token"):
+            fields = []
+            for row in rows[offset : offset + count]:
+                value = row[key]
+                if not isinstance(value, int) or key == "token" and row.get("conflict"):
+                    continue
+                suffix = re.sub("[^a-zA-Z0-9_]", "_", row["example"])[:32]
+                fields.append(f"{enum_prefix}_{key}_{row['rule']}_{suffix} = {value}")
+            if fields:
+                declarations.append("enum " + enum_prefix + "_" + key + " { " + ", ".join(fields) + " };")
     return dict(
+        declarations=declarations,
         rows=rows[offset : offset + count],
         total=len(rows),
         truncated=truncated,

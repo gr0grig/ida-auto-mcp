@@ -24,3 +24,9 @@ API int layer0(Entry *p) { return p->amount; }
 #define LAYER(i,j) API int layer##i(Entry *p) { return layer##j(p)+i; }
 LAYER(1,0) LAYER(2,1) LAYER(3,2) LAYER(4,3) LAYER(5,4) LAYER(6,5) LAYER(7,6) LAYER(8,7) LAYER(9,8) LAYER(10,9) LAYER(11,10) LAYER(12,11) LAYER(13,12)
 __declspec(dllexport) unsigned char weights[8192] = {1,2,3};
+
+
+typedef struct Hooks { void *reserved; int (__cdecl *read)(void *, int); } Hooks;
+typedef struct Device { Hooks *methods; int extra; } Device;
+API int use_hook(Device *dev,int arg) { return dev->methods->read((void *)dev,arg); }
+API int unsafe_hook(Device *dev,int arg) { return dev->methods->read((void *)dev,arg)+dev->extra; }

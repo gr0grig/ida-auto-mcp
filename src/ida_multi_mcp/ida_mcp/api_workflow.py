@@ -1805,12 +1805,15 @@ def register_evidence(
     addrs: list[str] | str,
     offsets: str = "inspect",
     spoils: Annotated[
-        str, "preview or apply explicit __spoils for verified typed x86/x64 leaves, separately from offsets"
+        str,
+        "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct call trees, separately from offsets",
     ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
-    caller_limit: Annotated[int, "Direct sites to inspect for missing register results, 1..512"] = 64,
+    caller_limit: Annotated[
+        int, "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
+    ] = 64,
 ) -> dict:
-    """Inspect x86/x64 volatile GP writes, missing return writes with direct caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
+    """Inspect x86/x64 volatile GP writes, missing return writes with direct or static pointer-slot caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
     from .recovery_evidence import machine, located
     from .api_operand_offset import operand_offset
 
@@ -1910,12 +1913,13 @@ def narrow_parameter(
         if item.op != hx.cot_call:
             continue
         call = item.cexpr
-        method = call.x
-        if not len(call.a) or method.op != hx.cot_memptr or method.x.op != hx.cot_memptr:
+        method = _bare(call.x)
+        if not len(call.a) or method.op != hx.cot_memptr or _bare(method.x).op != hx.cot_memptr:
             continue
-        table = method.x
-        receiver = call.a[0]
-        if not all(v.op == hx.cot_var and v.v.idx == idx for v in (receiver, table.x)):
+        table = _bare(method.x)
+        receiver = _bare(call.a[0])
+        table_owner = _bare(table.x)
+        if not all(v.op == hx.cot_var and v.v.idx == idx for v in (receiver, table_owner)):
             continue
         original_slot = _member(method)
         _, base_member = target.get_udm_by_offset(table.m * 8)
@@ -1938,7 +1942,12 @@ def narrow_parameter(
         if (
             not previous
             or not proposed
-            or not previous[0].type.equals_to(params[argument].type)
+            or not previous[0].type.is_ptr()
+            or not (
+                previous[0].type.equals_to(params[argument].type)
+                or previous[0].type.get_pointed_object().equals_to(target)
+                or previous[0].type.get_pointed_object().is_void()
+            )
             or not proposed[0].type.is_ptr()
             or not proposed[0].type.get_pointed_object().equals_to(target)
             or len(previous) != len(call.a)
@@ -1948,7 +1957,7 @@ def narrow_parameter(
         adjusted = ti.tinfo_t()
         if not adjusted.create_func(previous) or not adjusted.equals_to(slot.type.get_pointed_object()):
             continue
-        dispatch[table.x.index] = dict(
+        dispatch[table_owner.index] = dict(
             ea=hex(call.ea),
             offset=table.m,
             slot_offset=method.m,
@@ -1981,7 +1990,15 @@ def narrow_parameter(
             rejected.append(dict(row, reason="no compatible base member"))
         else:
             uses.append(dict(row, base_member=alternate.name))
-    result = dict(uses=uses, rejected=rejected, applied=False, preview=preview, before=str(declared))
+    slots = [r["slot_offset"] for r in uses if "slot_offset" in r]
+    result = dict(
+        uses=uses,
+        rejected=rejected,
+        applied=False,
+        preview=preview,
+        before=str(declared),
+        highest_slot=max(slots) // (8 if ida_ida.inf_is_64bit() else 4) if slots else None,
+    )
     if rejected or not uses:
         return result
     ptr = _receiver_pointer(target, get_type_by_name(parent_type) if parent_type else None, receiver_offset)

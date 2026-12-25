@@ -20,10 +20,10 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 108 | Stabilize types through a large call graph | 9.2 + 9.5 · `test_graph` · two directions, 13 layers, over 100 functions |
 | 110 | Find spurious functions inside record tables | 9.2 + 9.5 · `test_record_functions` · 363 uncalled entries, one excluded |
 | 111 | Resume a long Python traversal | 9.2 + 9.5 · `test_resume_ctree` · 60 distinct functions |
-| 124 | Extract lexer rules and parser symbols | Pending |
-| 128 | Narrow base receivers through casts | Pending |
-| 130 | Report missing return writes and caller reads | Pending |
-| 142 | Determine preserved registers across calls | Pending |
+| 124 | Extract lexer rules and parser symbols | 9.2 + 9.5 · `test_lexer` · 164 Flex rules, 164 inferred tokens, 2 complete enums |
+| 128 | Narrow base receivers through casts | 9.2 + 9.5 · `test_narrow_cast` · cast receiver, highest slot, derived-only negative |
+| 130 | Report missing return writes and caller reads | 9.2 + 9.5 · `test_undefined_rax` · Win64 direct caller and pointer-slot read |
+| 142 | Determine preserved registers across calls | 9.2 + 9.5 · `test_spoils_tree` · x64 transitive writes and prototype readback |
 | 153 | Format composite enum masks | Pending |
 | 155 | Reconstruct generated instruction sequences | Pending |
 | 165 | Preserve caller names or undo an unsafe change | Pending |
