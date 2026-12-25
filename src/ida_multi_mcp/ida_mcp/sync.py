@@ -10,7 +10,7 @@ import time
 import idaapi
 import ida_kernwin
 from . import compat
-from .rpc import McpToolError
+from .rpc import MCP_SERVER, McpToolError
 from .zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
 # ============================================================================
@@ -136,12 +136,16 @@ def _sync_wrapper(ff):
             ))
             return
 
+        # A queued Qt timer may not run between a cancellation and the
+        # next status request. Only count work on the actual IDA thread.
+        MCP_SERVER.thread_heartbeat()
         call_stack.put((ff.__name__))
         try:
             res_container.put(ff())
         except Exception as x:
             res_container.put(x)
         finally:
+            MCP_SERVER.thread_heartbeat()
             # Non-blocking: a reentrant @idasync invoked synchronously inside
             # ff() may have already popped our entry. A blocking get() here
             # would freeze the IDA main thread and hang every later call.

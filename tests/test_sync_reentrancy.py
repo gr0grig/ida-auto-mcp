@@ -215,6 +215,7 @@ def test_idasync_does_not_enable_global_batch_mode(sync_mod):
 
     assert tool() == "ok"
     assert observed["during"] == 0
+    assert sync_mod.MCP_SERVER.thread_heartbeat.call_count == 2
     assert sync_mod._test_batch_state["value"] == 0
     sys.modules["idc"].batch.assert_not_called()
 
