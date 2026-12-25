@@ -103,7 +103,7 @@ RULES.update(GROUPS["audit"])
 DATA_AUDIT = {"global_auto_name", "item_size_mismatch"}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
-) + ". The audit group is opt-in. Standalone pages: unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
+) + ". The audit group is opt-in. Standalone pages use unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
 
 
 class CallbackStub(TypedDict):

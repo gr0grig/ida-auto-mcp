@@ -1920,7 +1920,12 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
             for rules in case.values()
             for rule in rules.split()
         }
-        assert exercised == advertised
+        # Noisy opt-in checks are exercised separately in test_recovery_tools_gui.
+        audit = {"function_inside_data", "placeholder_name", "function_boundary",
+                 "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
+                 "unused_argument", "prototype_mismatch", "image_base_offset"}
+        assert set(re.search(r"audit: ([a-z0-9_, ]+)", selectors)[1].split(", ")) == audit
+        assert exercised | audit == advertised
         for name in ("get_dword_4_fixture", "raw_record"):
             result = c.call(
                 "rename",
@@ -2415,10 +2420,18 @@ assert ida_name.set_name(0x30000000, "sample_limit")
         )
         # Prime the listing before changing the global to catch stale dependency caches.
         c.code("read_word")
-        c.edit(
+        typed, = c.call(
             "set_type",
             edits={"kind": "global", "addr": "storage", "ty": "unsigned char[32]"},
         )
+        assert typed["declaration_verified"] and typed["declared_size"] == 32
+        physical = int(c.python("print(ida_bytes.get_item_size(idc.get_name_ea_simple('storage')))"))
+        assert physical == typed["physical_size"]
+        assert typed["ok"] == typed["layout_matches"] == (physical == 32)
+        if physical != 32:
+            assert typed["error"] and "warning" in typed
+            page = c.scan(kinds="item_size_mismatch", global_start=typed["addr"])
+            assert any(row["ea"] == typed["addr"] for row in page["findings"])
         assert "&storage[" in c.code("read_word")
         c.verify_findings(RECOVERY_CASES["abi"])
         undefined = c.scan(kinds="uninitialized_local", addrs=c.exports["plus_reg"])["findings"]
@@ -2489,7 +2502,7 @@ assert ida_name.set_name(0x30000000, "sample_limit")
             do_x87="void __cdecl f(void)",
             narrow_result="unsigned char __cdecl f(unsigned char value)",
         )
-        c.edit(
+        changed = c.call(
             "set_type",
             edits=[
                 {"kind": "global", "addr": "storage", "ty": "unsigned short[16]"},
@@ -2497,6 +2510,17 @@ assert ida_name.set_name(0x30000000, "sample_limit")
                 {"kind": "global", "addr": "sample_limit", "ty": "volatile int"},
             ],
         )
+
+        assert len(changed) == 3
+        for row in changed:
+            assert row["declaration_verified"], row
+            actual = int(c.python(f"print(ida_bytes.get_item_size({row['addr']}))"))
+            assert row["physical_size"] == actual
+            assert row["ok"] == row["layout_matches"] == (actual == row["declared_size"])
+            if not row["ok"]:
+                assert row["error"] and row["warning"]
+                page = c.scan(kinds="item_size_mismatch", global_start=row["addr"])
+                assert any(f["ea"] == row["addr"] for f in page["findings"])
 
         def verify_abi(client):
             for name, fragments in {

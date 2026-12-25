@@ -1,4 +1,4 @@
-"""Registration logic for ida-multi-mcp plugin.
+"""Registration logic for ida-auto-mcp plugin.
 
 Handles instance registration with the central registry.
 """
@@ -33,7 +33,7 @@ def register_instance(pid: int, port: int, idb_path: str, **metadata) -> str:
     registry = InstanceRegistry(get_default_registry_path())
     instance_id = registry.register(pid, port, idb_path, **metadata)
 
-    print(f"[ida-multi-mcp] Registered as instance '{instance_id}'")
+    print(f"[ida-auto-mcp] Registered as instance '{instance_id}'")
     return instance_id
 
 
@@ -53,9 +53,9 @@ def unregister_instance(instance_id: str) -> None:
     success = registry.unregister(instance_id)
 
     if success:
-        print(f"[ida-multi-mcp] Unregistered instance '{instance_id}'")
+        print(f"[ida-auto-mcp] Unregistered instance '{instance_id}'")
     else:
-        print(f"[ida-multi-mcp] Failed to unregister instance '{instance_id}'")
+        print(f"[ida-auto-mcp] Failed to unregister instance '{instance_id}'")
 
 
 def update_heartbeat(instance_id: str) -> None:
@@ -129,7 +129,7 @@ def get_binary_metadata():
             "input_fingerprint": read_input_fingerprint(),
         }
     except Exception as e:
-        print(f"[ida-multi-mcp] Failed to get binary metadata: {e}")
+        print(f"[ida-auto-mcp] Failed to get binary metadata: {e}")
         return {
             "binary_name": "unknown",
             "binary_path": "unknown",
