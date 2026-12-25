@@ -1,0 +1,47 @@
+"""Live headless catalogue checks on disposable IDBs only."""
+
+# ruff: noqa: F401, F811
+from test_original_cases import build, pytestmark, sample
+
+
+def test_search_text_and_read_back(build):
+    with sample(build) as c:
+        base = int(c.exports["blob"], 0) + 128
+        text = "Я,IDА"
+        narrow = text.encode("utf-8") + b"\0"
+        wide = text.encode("utf-16le") + b"\0\0"
+        raw = narrow * 2 + wide
+        c.python(f"ida_bytes.patch_bytes({base}, {raw!r})")
+        addrs = [hex(base + i * len(narrow)) for i in range(3)]
+        quoted = f'"{text}"'
+        (first,) = c.call("find_bytes", patterns=quoted, limit=1)
+        assert first["matches"] == addrs[:1] and first["cursor"] == {"next": 1}, first
+        (last,) = c.call("find_bytes", patterns=quoted, limit=1, offset=first["cursor"]["next"])
+        assert last["matches"] == addrs[1:2] and last["cursor"] == {"done": True}, last
+        invalid, wildcard, utf16 = c.call(
+            "find_bytes", patterns=["ZZ", "D0 ?? 2C 49 44 D0 90 00", "L" + quoted]
+        )
+        assert invalid["error"] and invalid["matches"] == []
+        assert wildcard["matches"] == addrs[:2] and utf16["matches"] == addrs[2:]
+        for addr, encoding in zip(addrs, ("utf-8", "utf-8", "utf-16le")):
+            (row,) = c.call("get_string", addrs=addr, encoding=encoding)
+            assert row["value"] == text
+        (row,) = c.call("get_bytes", regions=dict(addr=addrs[0], size=len(raw)))
+        assert bytes(int(v, 16) for v in row["data"].split()) == raw
+        values = c.call("get_int", queries=[dict(addr=addrs[0], ty=t) for t in ("i16le", "u16be")])
+        assert [x["value"] for x in values] == [
+            int.from_bytes(raw[:2], "little", signed=True),
+            int.from_bytes(raw[:2], "big"),
+        ]
+
+
+def test_gui_commands_reject_managed_session(build):
+    with sample(build) as c:
+        info = c.call("server_health")
+        assert c.call_result("instance_dialogs") == {"error": "Requires an IDA GUI"}
+        reply = c.server.server.registry.methods["tools/call"](
+            "ida_close", dict(instance_id=c.instance, expected_path=info["idb_path"])
+        )
+        assert reply["isError"] and "ida_close requires a GUI instance" in str(reply), reply
+        assert c.call("server_health")["idb_path"] == info["idb_path"]
+        assert c.python("print(int(idaapi.is_idaq()))") == "0"
