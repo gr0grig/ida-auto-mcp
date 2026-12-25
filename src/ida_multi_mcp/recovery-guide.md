@@ -4,7 +4,7 @@ If the end marker is missing, call `get_instructions()`, then pass each `next_of
 
 ## Select the database
 
-**Primary database.** Always work on the primary database through the interactive IDA GUI. Route all MCP reads, edits and saves for that database to its GUI instance. Never open the primary IDB in CLI, headless or idalib mode. Reserve those modes for separate reference databases and temporary copies.
+**Primary database.** Use the interactive IDA GUI by default. If the user explicitly requests a mode, use that mode, including CLI, headless or IDA Library (idalib). Route reads, edits and saves to the selected instance.
 
 **One agent per database.** Only one agent may work on a given IDB at a time, even for read-only queries. Concurrent access by multiple agents can cause IDA to hang. Wait until the current agent has finished all pending operations and explicitly handed over the database before taking over.
 
@@ -14,10 +14,10 @@ If the end marker is missing, call `get_instructions()`, then pass each `next_of
 
 Before calling `ida_close`, verify the PID with `list_instances` and pass the exact `idb_path` from `server_health` as `expected_path`. If saving fails, leave IDA open and report the error. Never use `save=false` without explicit approval to discard unsaved changes. After `close_scheduled=true`, verify that the returned PID has exited before reopening the IDB or removing temporary files.
 
-1. Call `list_instances()`. For the primary database, select an instance with `type="gui"` and confirm the exact `idb_path` with `server_health(instance_id=...)`. If no matching GUI instance exists, open the primary IDB in the IDA GUI and verify it before proceeding. Verify input identity, architecture and image base before interpreting addresses. Pass the selected `instance_id` on routed calls, especially when comparing modules.
+1. Call `list_instances()`. Select the instance matching both the database path and the chosen mode. If the IDB is closed, open it in that mode. Confirm the exact `idb_path` with `server_health(instance_id=...)`. Verify input identity, architecture and image base before interpreting addresses. Pass the selected `instance_id` on routed calls, especially when comparing modules.
 2. On a newly opened binary, call `analysis_wait` before surveying it. While analysis is running, functions, references and strings can be INCOMPLETE. Repeat a timed-out wait and recheck after edits that queue analysis. Use `analysis_status` for a nonblocking check.
 3. Call `survey_binary` for an overview. If comparing another build or emulating instructions, verify the input hash and use the bytes of the build under review.
-4. When selecting an instance, record its process ID, launch mode (GUI or CLI/headless), and the absolute path of the open IDB. If it remains unresponsive for more than five consecutive minutes, restart only that instance. Measure from the first failed responsiveness check and retry during that interval. A long-running operation that continues to report progress is healthy. Confirm the process ID before restarting. Relaunch in the original mode (always GUI for the primary database) and reopen the exact database copy at the recorded IDB path, even if other copies of the same binary exist. Repeat the checks in step 1 and use the new `instance_id`.
+4. When selecting an instance, record its process ID, launch mode (GUI or CLI/headless), and the absolute path of the open IDB. If it remains unresponsive for more than five consecutive minutes, restart only that instance. Measure from the first failed responsiveness check and retry during that interval. A long-running operation that continues to report progress is healthy. Confirm the process ID before restarting. Relaunch in the original mode and reopen the exact database copy at the recorded IDB path, even if other copies of the same binary exist. Repeat the checks in step 1 and use the new `instance_id`.
 
 ## Use the built-in tools first
 
@@ -48,7 +48,7 @@ For different builds of the same module, use `transfer_functions(action="match",
 
 ## Repair decompilation failures
 
-**Use the scoped tools.** Open an existing primary IDB with `gui_open` if needed. If a request stalls, inspect `operation_status`, cancel only the matching `operation_id` with `cancel_operation` and inspect `instance_dialogs`. Never auto-confirm a question. Check completed changes before retrying. Use `idb_verify` on the saved backup when a reopening check is needed.
+**Use the scoped tools.** Use `gui_open` for GUI sessions and `idalib_open` for managed headless sessions. If a request stalls, inspect `operation_status` and cancel only the matching `operation_id` with `cancel_operation`. In GUI mode, also check `instance_dialogs`. Never auto-confirm a question. Check completed changes before retrying. Use `idb_verify` on the saved backup when a reopening check is needed.
 
 Preview `apply_annotations` and check conflicting rows before writing. Mark verified library functions with `set_func_flags(library=true, preview=false)` and confirm with `func_query`. Inspect `call_arguments`, `local_usage` and `read_table` before choosing types. Verify field offsets and global sizes. Inspect `declaration_verified` and `layout_matches` separately. After signature changes use `verify_locals` and a bounded `caller_limit`. Review any lost names or changed bindings.
 
@@ -97,6 +97,6 @@ IDA queues analysis calls on each instance's main thread. Use batch and query to
 
 For long per-item work, give `py_eval` a context, a list in `data`, a `checkpoint` name and a small `batch_size`. Process `mcp_item` at `mcp_index`. Repeat the same code and data to continue. After interruption inspect the checkpoint and check for partial effects before retrying.
 
-For version-specific behavior, check `ida_version` and `sdk_adapter` in the selected worker’s `server_health` result. Use `operation_status(instance_id=...)` to check the running GUI operation, elapsed time and last progress. Use `cancel_operation(instance_id=..., operation_id=...)` only for your own operation. Alternatively, send `notifications/cancelled` with its original client request ID. Cancellation is cooperative. Changes already applied remain in the database.
+For version-specific behavior, check `ida_version` and `sdk_adapter` in the selected worker’s `server_health` result. Use `operation_status(instance_id=...)` to check the running operation, elapsed time and last progress. Use `cancel_operation(instance_id=..., operation_id=...)` only for your own operation. Alternatively, send `notifications/cancelled` with its original client request ID. Cancellation is cooperative. Changes already applied remain in the database.
 
 **End of recovery guide.**

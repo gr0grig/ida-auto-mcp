@@ -3,7 +3,7 @@
 Last updated: 2026-12-25
 Status: Active
 
-The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Select the intended GUI database, check its identity and use a single writer. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
+The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Use the interactive IDA GUI for the primary database by default. Follow the user's explicit choice of mode, including CLI or headless operation. Select the matching instance, verify its identity and use one agent per database. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
 
 Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.7](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
 

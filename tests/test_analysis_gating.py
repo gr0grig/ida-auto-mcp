@@ -248,8 +248,12 @@ def test_instructions_are_advertised_on_initialize(srv):
         protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "t", "version": "0"}
     )
     assert result["instructions"] == _SERVER_INSTRUCTIONS
-    assert "Always work on the primary database through the interactive IDA GUI" in result["instructions"][:500]
-    assert "always GUI for the primary database" in result["instructions"]
+    guide = result["instructions"]
+    assert "Use the interactive IDA GUI by default" in guide[:500]
+    assert "If the user explicitly requests a mode, use that mode" in guide[:500]
+    assert "Use `gui_open` for GUI sessions and `idalib_open` for managed headless sessions" in guide
+    assert "Never open the primary IDB in CLI" not in guide
+    assert "always GUI for the primary database" not in guide
     assert "Only one agent may work on a given IDB at a time" in result["instructions"][:1000]
     assert "Concurrent access by multiple agents can cause IDA to hang" in result["instructions"]
     opening = result["instructions"].split("## Full recovery checklist")[0]
