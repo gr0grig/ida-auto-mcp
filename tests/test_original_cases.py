@@ -623,3 +623,151 @@ def test_preserve_return_change(build):
         assert all(not x["ok"] and x["rolled_back"] for x in rows), rows
         assert "bool" not in c.python(f"print(idc.get_type({a['test_size']}))")
         assert "zero_size" in c.code("reader_size")
+
+
+def test_unaligned_store(build, tmp_path):
+    dll = assemble(
+        tmp_path,
+        """.code
+consume proc
+  mov eax,dword ptr [rcx]
+  ret
+consume endp
+getinfo proc
+  sub rsp,48h
+  mov dword ptr [rsp+20h],19
+  mov qword ptr [rsp+24h],1
+  mov dword ptr [rsp+2ch],8
+  mov dword ptr [rsp+24h],edx
+  mov dword ptr [rsp+28h],ecx
+  lea rcx,[rsp+20h]
+  call consume
+  add rsp,48h
+  ret
+getinfo endp
+""",
+        "consume getinfo",
+    )
+    with database(dll, create=True) as (c, path):
+        a = c.exports = exports(c)
+        c.declare("struct Info { int kind; unsigned priority; unsigned record_count; int limit; };")
+        c.types(consume="int __fastcall consume(Info *obj)")
+        ea = a["getinfo"]
+        assert c.call("merge_stack_locals", addr=ea, offset=32, ty="Info", name="info", preview=False)[
+            "applied"
+        ]
+        assert "info.priority = 1" not in c.code("getinfo")
+        (row,) = c.call("reconstruct_stack_store", addr=ea)["rows"]
+        assert row["width"] == 8 and row["offset"] == 4
+        kw = dict(addr=ea, sites=[row["site"]], insert=True, preview=False)
+
+        def verify(c):
+            code = c.call("decompile", addr=ea)["code"]
+            assert (
+                "info.priority = 1" in code
+                and "info.record_count = 0" in code
+                and "Machine store" not in code
+            ), code
+            assert (
+                c.python(f"""import ida_hexrays as h
+cf=h.decompile({ea},None,h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+print(sum(i.op==h.cot_asg and i.ea=={row["site"]} for i in cf.treeitems))""")
+                == "2"
+            )
+
+        result = c.call("reconstruct_stack_store", **kw)
+        assert result["applied"], result
+        verify(c)
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert "info.priority = 1" not in c.code("getinfo")
+        assert c.call("reconstruct_stack_store", **kw)["applied"]
+        assert c.call("idb_save")["ok"]
+    with database(path) as (c, _):
+        verify(c)
+        c.python(f"ida_bytes.patch_byte({row['site']}+5,2)")
+        assert "info.priority = 1" not in c.call("decompile", addr=ea)["code"]
+
+
+@pytest.mark.parametrize(
+    "name,offset,delta,mode,ty",
+    [("ctor", 32, 32, "constructor", "Text"), ("reuse", 80, 24, "argument_home", "unsigned __int64")],
+)
+def test_stack_lifetimes(build, tmp_path, name, offset, delta, mode, ty):
+    dll = assemble(
+        tmp_path,
+        """.code
+observe proc
+  mov rax,qword ptr [rcx]
+  ret
+observe endp
+copyObj proc
+  mov [rcx],rdx
+  ret
+copyObj endp
+tell proc
+  mov eax,42
+  ret
+tell endp
+reuse proc
+  sub rsp,48h
+  mov [rsp+50h],rcx
+  lea rcx,[rsp+50h]
+  call observe
+  call tell
+  mov [rsp+50h],rax
+  lea rcx,[rsp+50h]
+  call observe
+  add rsp,48h
+  ret
+reuse endp
+ctor proc
+  sub rsp,38h
+  mov qword ptr [rsp+20h],rcx
+  mov qword ptr [rsp+28h],rdx
+  lea rcx,[rsp+20h]
+  call observe
+  mov rdx,rax
+  lea rcx,[rsp+20h]
+  call copyObj
+  lea rcx,[rsp+20h]
+  call observe
+  add rsp,38h
+  ret
+ctor endp
+""",
+        "observe copyObj ctor reuse tell",
+    )
+    with database(dll, create=True) as (c, path):
+        a = c.exports = exports(c)
+        c.declare("struct Keys { __int64 len; void *ptr; };", "struct Text { void *buf; __int64 size; };")
+        c.types(
+            observe="__int64 __fastcall observe(void *obj)",
+            copyObj="void __fastcall copyObj(Text *out, __int64 value)",
+            reuse="__int64 __fastcall reuse(void *ctx)",
+        )
+        c.types(tell="__int64 __fastcall tell(void)")
+        ea = a[name]
+        if mode == "constructor":
+            assert c.call("merge_stack_locals", addr=ea, offset=32, ty="Keys", name="keys", preview=False)[
+                "applied"
+            ]
+
+        def bindings(c):
+            return [x for x in c.call("list_locals", addr=ea)["locals"] if x.get("stack_offset") == offset]
+
+        (old,) = bindings(c)
+        args = dict(addr=ea, local=old["local_id"], at=hex(int(ea, 0) + delta), boundary=mode, new_type=ty)
+        assert c.call("split_stack_local", **args, preview=True)["ok"]
+        assert bindings(c) == [old]
+        r = c.call("split_stack_local", **args, preview=False)
+        assert r["ok"], r
+        c.call("idb_save")
+    with database(path) as (c, _):
+        current = bindings(c)
+        assert len(current) == 2 and any(x["type"] == ty for x in current), current
+        code = c.call("decompile", addr=ea)["code"]
+        if mode == "constructor":
+            assert "keys.len" in code and "copyObj(&" in code and "Text " in code, code
+        else:
+            assert " = ctx;" in code and "tell()" in code and "SPLIT" in code, code

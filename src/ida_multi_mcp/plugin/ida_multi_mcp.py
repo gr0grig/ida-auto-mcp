@@ -136,6 +136,8 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         try:
             # Initialize caches (function cache, etc.)
             init_caches()
+            from ida_multi_mcp.ida_mcp import ctree_repairs
+            ctree_repairs.restore()
             from ida_multi_mcp import masked_xor
             if masked_xor.enabled():
                 masked_xor.install()

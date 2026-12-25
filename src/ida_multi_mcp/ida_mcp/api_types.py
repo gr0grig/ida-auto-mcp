@@ -571,17 +571,19 @@ def split_stack_local(
     use_offset: Annotated[int, "First ctree occurrence on each preview page"] = 0,
     use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
     boundary: Annotated[str, "assignment, constructor or argument_home"] = "assignment",
+    new_type: Annotated[str,"Optional second type for an argument home or constructor split"] = "",
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
-    Preview counts a direct return of the local as a read.
+    Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
     An unconfirmed split and a preview restore all prior local settings.
     """
     if boundary in ("constructor", "argument_home"):
         from .api_workflow import _split_storage
-        return _split_storage(addr, local, at, preview, boundary)
+        return _split_storage(addr, local, at, preview, boundary,new_type)
+    if new_type:raise IDAError("Use new_type with constructor or argument_home")
     if boundary != "assignment":
         raise IDAError("Expected assignment, constructor or argument_home")
     if use_offset < 0 or not 1 <= use_limit <= 200:

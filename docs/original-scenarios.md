@@ -12,7 +12,7 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 134 | Create eight missing entries from two embedded Mach-O images | 9.2 + 9.5 · `test_embedded` · opt-in straight-line entries, matching x86 CPU only |
 | 139/172 | Explicitly discard without saving a damaged session | 9.2 + 9.5 · `test_discard`, `test_busy_and_cancel` · real qexit and byte comparison, simulated GUI queue and router |
 | 159 | Join split string items | 9.2 + 9.5 · `test_strings` · UTF-8 and unreferenced controls |
-| 194 | Restore a lost unaligned store in actual pseudocode | Pending |
+| 194 | Restore a lost unaligned store in actual pseudocode | 9.2 + 9.5 · `test_unaligned_store` · lost qword, two real ctree assignments, undo, reopen and byte invalidation |
 | 45–50 | Guide users to existing tools | 9.2 + 9.5 · `test_guide` |
 | 20 | Suppress modal prompts during evaluation | 9.2 + 9.5 · `test_silent_prompts` · Python calls, no interactive window |
 | 35 | Follow pointer chains and writes | 9.2 + 9.5 · `test_alias_writes` · nested array, global and two hops |
@@ -31,4 +31,4 @@ The source line numbers refer to the 2026-12-25 08:00 wishlist. A scenario needs
 | 175/198 | Separate automatically merged register lifetimes | Pending |
 | 179 | Recover dispatch through an array of table pointers | Pending |
 | 185 | Select local types by position or register | 9.2 + 9.5 · `test_selectors` |
-| 191/192 | Split argument homes and constructor lifetimes | Pending |
+| 191/192 | Split argument homes and constructor lifetimes | 9.2 + 9.5 · `test_stack_lifetimes` · Win64 home and by-reference constructor, typed readback after reopen |

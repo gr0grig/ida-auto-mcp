@@ -118,6 +118,8 @@ def main() -> None:
 
     # --- Import tool package (triggers @tool registration) -------------------
     from ida_multi_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE  # noqa: E402
+    from ida_multi_mcp.ida_mcp import ctree_repairs
+    ctree_repairs.restore()
     from ida_multi_mcp import masked_xor
     if masked_xor.enabled():
         masked_xor.install()

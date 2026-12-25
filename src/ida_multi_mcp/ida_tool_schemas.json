@@ -4754,7 +4754,7 @@
   },
   {
     "name": "reconstruct_stack_store",
-    "description": "Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Does not change code, insert ctree statements, suppress findings or overwrite existing notes.",
+    "description": "Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Set insert=true instead to persist actual ctree field assignments for a verified struct store. Requires the plugin on reopen. Never changes machine code.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4775,6 +4775,9 @@
           ]
         },
         "preview": {
+          "type": "boolean"
+        },
+        "insert": {
           "type": "boolean"
         }
       },
@@ -6089,7 +6092,7 @@
   },
   {
     "name": "split_stack_local",
-    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Preview counts a direct return of the local as a read.\n    An unconfirmed split and a preview restore all prior local settings.",
+    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.\n    An unconfirmed split and a preview restore all prior local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6120,6 +6123,10 @@
         "boundary": {
           "type": "string",
           "description": "assignment, constructor or argument_home"
+        },
+        "new_type": {
+          "type": "string",
+          "description": "Optional second type for an argument home or constructor split"
         }
       },
       "required": [

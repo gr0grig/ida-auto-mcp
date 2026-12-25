@@ -1264,7 +1264,7 @@ def split_register_local(addr: str, local: str, at: str, preview: bool = True) -
     return _split_storage(addr, local, at, preview, "register")
 
 
-def _split_storage(addr, local, at, preview, mode):
+def _split_storage(addr, local, at, preview, mode, new_type=""):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
 
@@ -1283,7 +1283,27 @@ def _split_storage(addr, local, at, preview, mode):
     ):
         raise IDAError("Expected an instruction in the selected function")
     if mode == "argument_home" and not var.is_arg_var:
-        raise IDAError("Select an argument stored on the stack")
+        import ida_frame
+
+        fn = ida_funcs.get_func(ea)
+        off = var.get_stkoff() - cf.get_stkoff_delta()
+        slot = off - ida_frame.frame_off_args(fn)
+        if not (
+            ida_ida.inf_is_64bit()
+            and ida_ida.inf_get_procname() == "metapc"
+            and slot in (0, 8, 16, 24)
+            and var.defea < site
+        ):
+            raise IDAError("Select a stack argument or a Win64 home slot")
+        spill = ida_ua.insn_t()
+        if (
+            not ida_ua.decode_insn(spill, ida_bytes.get_item_head(var.defea))
+            or spill.get_canon_mnem() != "mov"
+            or spill.ops[1].type != ida_ua.o_reg
+            or spill.ops[1].reg != ida_idp.str2reg(("rcx", "rdx", "r8", "r9")[slot // 8])
+            or ida_frame.calc_stkvar_struc_offset(fn, spill, 0) != off
+        ):
+            raise IDAError("Expected an incoming register spill in its home slot")
     if mode == "constructor":
         valid = False
         for item in cf.treeitems:
@@ -1345,6 +1365,20 @@ def _split_storage(addr, local, at, preview, mode):
             return dict(
                 ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored."
             )
+        if new_type:
+            key = local_id(ea, added[0])
+            updated = api_types._set_local_type(ea, dict(local_id=key, ty=new_type))
+            if not updated.get("ok"):
+                raise IDAError("New local type rejected")
+            fresh = _tree(ea)
+            current = {local_id(ea, v): v for v in visible(fresh)}
+            if (
+                key not in current
+                or local not in current
+                or not current[key].type().equals_to(get_type_by_name(new_type))
+            ):
+                raise IDAError("Typed split missing on readback")
+            added = [current[key]]
         result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
         keep = not preview
         return result
@@ -2110,8 +2144,10 @@ def constant_stores(
 
 @tool
 @idasync
-def reconstruct_stack_store(addr: str, sites: list[str] | None = None, preview: bool = True) -> dict:
-    """Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Does not change code, insert ctree statements, suppress findings or overwrite existing notes."""
+def reconstruct_stack_store(
+    addr: str, sites: list[str] | None = None, preview: bool = True, insert: bool = False
+) -> dict:
+    """Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Set insert=true instead to persist actual ctree field assignments for a verified struct store. Requires the plugin on reopen. Never changes machine code."""
     from .recovery_evidence import store_plan
     from .api_formats import _undoable
 
@@ -2131,6 +2167,31 @@ def reconstruct_stack_store(addr: str, sites: list[str] | None = None, preview: 
         or any("reason" in r for r in rows)
     ):
         return dict(result, reason="Missing, ambiguous or unsupported sites")
+    if insert:
+        from .ctree_repairs import save
+
+        def apply_store():
+            records = []
+            for row in rows:
+                (var,) = [v for v in cf.get_lvars() if v.name == row["local"] and v.is_stk_var()]
+                records.append(
+                    dict(
+                        site=row["site"],
+                        anchor=row["anchor"],
+                        offset=row["offset"],
+                        width=row["width"],
+                        stack=var.get_stkoff(),
+                        type=str(var.type()),
+                    )
+                )
+            save(ea, "stores", records)
+            fresh = _tree(ea)
+            for row in rows:
+                stored = [i for i in fresh.treeitems if i.ea == int(row["site"], 0) and i.op == hx.cot_asg]
+                if len(stored) != len(row["assignments"]):
+                    raise IDAError("Missing assignment after decompilation")
+
+        return _undoable(result, apply_store)
     pending = [r for r in rows if not r["already_visible"]]
     if not pending:
         return dict(result, unchanged=True)
