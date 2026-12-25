@@ -125,7 +125,12 @@ for i in range(2):
         p = c.call("join_string_items", **kw)
         assert len(p["rows"]) == 1 and p["rows"][0]["widths"] == [8, 4, 2, 1], p
         assert p["rows"][0]["text"] == "ПримерXY"
-        r = c.call("join_string_items", **kw, preview=False)
+        # A comment on an interior item must survive, even when unreferenced
+        # chunks are explicitly enabled.
+        c.python(f"assert ida_bytes.set_cmt({ea + 15 + 8},'keep me',False)")
+        r = c.call("join_string_items", **kw, preview=False, require_refs=False)
+        assert len(r["rows"]) == 1, r
+        assert c.python(f"print(ida_bytes.get_cmt({ea + 15 + 8},False))") == "keep me"
         assert r["applied"], r
         assert c.python(f"print(ida_bytes.get_item_size({ea}),ida_bytes.get_item_size({ea + 15}))") == "15 8"
 

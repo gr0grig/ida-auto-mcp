@@ -27,34 +27,47 @@ def _access(ins, reg):
 
 
 def _call_targets(entry, include_slots):
-    seen=set()
-    for site in idautils.CodeRefsTo(entry,False):
-        ins=ida_ua.insn_t()
-        if (ida_ua.decode_insn(ins,site) and ida_idp.is_call_insn(ins)
-                and ins.ops[0].type in (ida_ua.o_near,ida_ua.o_far) and ins.ops[0].addr==entry):
+    seen = set()
+    for site in idautils.CodeRefsTo(entry, False):
+        ins = ida_ua.insn_t()
+        if (
+            ida_ua.decode_insn(ins, site)
+            and ida_idp.is_call_insn(ins)
+            and ins.ops[0].type in (ida_ua.o_near, ida_ua.o_far)
+            and ins.ops[0].addr == entry
+        ):
             seen.add(site)
-            yield site,None
-    if not include_slots:return
+            yield site, None
+    if not include_slots:
+        return
     import ida_ida
-    width=8 if ida_ida.inf_is_64bit() else 4
+
+    width = 8 if ida_ida.inf_is_64bit() else 4
     for slot in idautils.DataRefsTo(entry):
-        if not ida_bytes.is_data(ida_bytes.get_flags(slot)):continue
-        raw=ida_bytes.get_bytes(slot,width)
-        if not raw or int.from_bytes(raw,"little")!=entry:continue
+        if not ida_bytes.is_data(ida_bytes.get_flags(slot)):
+            continue
+        raw = ida_bytes.get_bytes(slot, width)
+        if not raw or int.from_bytes(raw, "little") != entry:
+            continue
         for site in idautils.DataRefsTo(slot):
-            if site in seen:continue
-            ins=ida_ua.insn_t()
-            if (ida_ua.decode_insn(ins,site) and ida_idp.is_call_insn(ins)
-                    and ins.ops[0].type==ida_ua.o_mem and ins.ops[0].addr==slot):
+            if site in seen:
+                continue
+            ins = ida_ua.insn_t()
+            if (
+                ida_ua.decode_insn(ins, site)
+                and ida_idp.is_call_insn(ins)
+                and ins.ops[0].type == ida_ua.o_mem
+                and ins.ops[0].addr == slot
+            ):
                 seen.add(site)
-                yield site,slot
+                yield site, slot
 
 
 def _consumers(entry, registers, limit=64, stats=None):
     seen = {}
     if stats is not None:
         stats.update(sites=0, site_limit=limit, step_limit=64, truncated=False)
-    for index, (site,slot) in enumerate(islice(_call_targets(entry,stats is not None), limit+1)):
+    for index, (site, slot) in enumerate(islice(_call_targets(entry, stats is not None), limit + 1)):
         if index == limit:
             if stats is not None:
                 stats["truncated"] = True
@@ -65,7 +78,7 @@ def _consumers(entry, registers, limit=64, stats=None):
         if not ida_ua.decode_insn(ins, site) or not ida_idp.is_call_insn(ins):
             continue
         if slot is not None:
-            stats.setdefault("indirect_slots",{})[hex(site)]=hex(slot)
+            stats.setdefault("indirect_slots", {})[hex(site)] = hex(slot)
         caller = ida_funcs.get_func(site)
         if not caller:
             continue
@@ -78,8 +91,12 @@ def _consumers(entry, registers, limit=64, stats=None):
             if not pending or state in visited or not ida_funcs.func_contains(caller, ea):
                 continue
             visited.add(state)
-            if (not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(ins, ea)
-                    or ida_idp.is_call_insn(ins) or ins.get_canon_mnem() in ("ret", "retn")):
+            if (
+                not ida_bytes.is_code(ida_bytes.get_flags(ea))
+                or not ida_ua.decode_insn(ins, ea)
+                or ida_idp.is_call_insn(ins)
+                or ins.get_canon_mnem() in ("ret", "retn")
+            ):
                 continue
             mnem = ins.get_canon_mnem()
             if mnem.startswith("j"):
@@ -89,7 +106,8 @@ def _consumers(entry, registers, limit=64, stats=None):
             for reg in tuple(pending):
                 rw = _access(ins, reg)
                 if rw is None:
-                    if stats is not None:stats["truncated"]=True
+                    if stats is not None:
+                        stats["truncated"] = True
                     pending.remove(reg)
                 elif rw[0] or rw[1]:
                     if rw[0]:

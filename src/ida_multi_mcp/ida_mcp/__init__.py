@@ -70,6 +70,11 @@ __all__ = [
     "api_resources",
     "api_survey",
     "api_composite",
+    "api_recovery",
+    "api_workflow",
+    "api_formats",
+    "api_coverage",
+    "api_scenarios",
     "api_similarity",
     # Re-exported components
     "idasync",

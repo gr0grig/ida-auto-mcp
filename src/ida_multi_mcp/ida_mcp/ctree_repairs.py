@@ -350,7 +350,11 @@ def _split_branch(cf, record):
     if not found:
         return
     block, index, uses = found
-    typ = get_type_by_name(record["type"])
+    try:
+        typ = get_type_by_name(record["type"])
+    except (IDAError, ValueError, RuntimeError):
+        # The recorded UDT may have been renamed or removed since the edit.
+        return
     if not typ.is_ptr() or not typ.get_pointed_object().is_struct() or typ.get_size() != variables[idx].width:
         return
     fields = []
@@ -454,7 +458,12 @@ def virtual_slot(call, table, apply=False):
     if not path or path != _access_key(load.x) or not receiver.type.is_ptr():
         return
     owner = receiver.type.get_pointed_object()
-    derived = get_type_by_name(table)
+    try:
+        derived = get_type_by_name(table)
+    except (IDAError, ValueError, RuntimeError):
+        if apply:
+            return
+        raise
     if not owner.is_struct() or not derived.is_struct():
         return
     _, vptr = owner.get_udm_by_offset(0)

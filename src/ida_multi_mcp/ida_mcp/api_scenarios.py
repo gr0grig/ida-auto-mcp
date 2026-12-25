@@ -100,6 +100,7 @@ def join_string_items(start: str, end: str, preview: bool = True, require_refs: 
         operation_progress(pos)
         parts = []
         refs = set()
+        protected = False
         cursor = pos
         while cursor < hi and cursor - pos < 4096:
             flags = ida_bytes.get_flags(cursor)
@@ -109,18 +110,25 @@ def join_string_items(start: str, end: str, preview: bool = True, require_refs: 
                 or not ida_bytes.is_head(flags)
                 or width not in (1, 2, 4, 8)
                 or ida_bytes.is_strlit(flags)
-                or ida_bytes.has_user_name(flags)
-                or ida_nalt.has_ti(cursor)
-                or ida_bytes.is_off(flags, 0)
                 or cursor + width > hi
             ):
                 break
+            # A protected fragment rules out the entire run, including any
+            # otherwise printable suffix after that fragment.
+            protected |= (
+                ida_bytes.has_user_name(flags)
+                or ida_bytes.has_cmt(flags)
+                or ida_nalt.has_ti(cursor)
+                or ida_bytes.is_off(flags, 0)
+                or (flags & ida_bytes.DT_TYPE)
+                not in (ida_bytes.FF_BYTE, ida_bytes.FF_WORD, ida_bytes.FF_DWORD, ida_bytes.FF_QWORD)
+            )
             parts.append(width)
             refs.update(x for x in idautils.DataRefsTo(cursor) if ida_bytes.is_code(ida_bytes.get_flags(x)))
             cursor += width
             if 0 in data[cursor - lo - width : cursor - lo]:
                 break
-        if len(parts) >= 2 and (refs or not require_refs):
+        if not protected and len(parts) >= 2 and (refs or not require_refs):
             raw = data[pos - lo : cursor - lo]
             if raw.endswith(b"\0") and b"\0" not in raw[:-1]:
                 try:

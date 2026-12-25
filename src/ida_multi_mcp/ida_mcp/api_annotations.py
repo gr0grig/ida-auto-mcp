@@ -411,40 +411,67 @@ def set_pseudocode_constant(
         tif = ida_typeinf.tinfo_t()
         if not tif.get_named_type(enum_name) or not tif.is_enum():
             raise IDAError("Unknown enum")
-        labels=[x.strip() for x in member.split("|")]
-        if len(labels)>1 and not tif.is_bitmask_enum():raise IDAError("Expected a bitmask enum")
-        member_value=0
+        labels = [x.strip() for x in member.split("|")]
+        if len(labels) > 1 and not tif.is_bitmask_enum():
+            raise IDAError("Expected a bitmask enum")
+        member_value = 0
         for label in labels:
-            idx,edm=tif.get_edm(label)
-            if idx<0 or not edm:raise IDAError("Unknown enum member")
+            idx, edm = tif.get_edm(label)
+            if idx < 0 or not edm:
+                raise IDAError("Unknown enum member")
             member_value |= edm.value
         values = {int(row["value"], 16) for row in before}
         if len(values) > 1:
             labels = ", ".join(hex(v) for v in sorted(values))
-            raise IDAError(f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
-                           "a saved number format would affect all of them. Inspect the enclosing statements for comment locations")
+            raise IDAError(
+                f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
+                "a saved number format would affect all of them. Inspect the enclosing statements for comment locations"
+            )
         # IDA sign-extends negative enum members to 64 bits, even for a DWORD enum.
-        widths = {item.cexpr.type.get_size() for item in cf.treeitems
-                  if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand}
+        widths = {
+            item.cexpr.type.get_size()
+            for item in cf.treeitems
+            if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand
+        }
         if widths == {tif.get_size()} and 0 < tif.get_size() < 8:
             mask = (1 << (8 * tif.get_size())) - 1
             member_value &= mask
             values = {value & mask for value in values}
         if member_value not in values:
             raise IDAError("The enum member value differs from the pseudocode literal")
-        serial = 0 if tif.is_bitmask_enum() else next((i for i in range(256)
-                       if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx), None)
+        serial = (
+            0
+            if tif.is_bitmask_enum()
+            else next(
+                (
+                    i
+                    for i in range(256)
+                    if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx
+                ),
+                None,
+            )
+        )
         if serial is None:
             raise IDAError("Could not resolve the enum member serial")
         nf = hx.number_format_t(operand)
+
         def inversion(item):
-            parent=cf.body.find_parent_of(item)
-            while parent and parent.op==hx.cot_cast:
-                parent=cf.body.find_parent_of(parent)
-            return hx.NF_BITNOT if parent and parent.op==hx.cot_bnot else ord(item.cexpr.n.nf.props)&hx.NF_BITNOT
-        props={inversion(item) for item in cf.treeitems
-               if item.op==hx.cot_num and item.ea==ea and ord(item.cexpr.n.nf.opnum)==operand}
-        if len(props)!=1:raise IDAError("Inconsistent inversion of shared operand")
+            parent = cf.body.find_parent_of(item)
+            while parent and parent.op == hx.cot_cast:
+                parent = cf.body.find_parent_of(parent)
+            return (
+                hx.NF_BITNOT
+                if parent and parent.op == hx.cot_bnot
+                else ord(item.cexpr.n.nf.props) & hx.NF_BITNOT
+            )
+
+        props = {
+            inversion(item)
+            for item in cf.treeitems
+            if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand
+        }
+        if len(props) != 1:
+            raise IDAError("Inconsistent inversion of shared operand")
         nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID | props.pop())
         nf.type_name, nf.serial = enum_name, serial
         # IDAPython inserts into this map without replacing an existing entry.

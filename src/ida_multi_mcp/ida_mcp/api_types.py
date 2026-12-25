@@ -602,8 +602,10 @@ def split_stack_local(
     """
     if boundary in ("constructor", "argument_home"):
         from .api_workflow import _split_storage
-        return _split_storage(addr, local, at, preview, boundary,new_type)
-    if new_type:raise IDAError("Use new_type with constructor or argument_home")
+
+        return _split_storage(addr, local, at, preview, boundary, new_type)
+    if new_type:
+        raise IDAError("Use new_type with constructor or argument_home")
     if boundary != "assignment":
         raise IDAError("Expected assignment, constructor or argument_home")
     if use_offset < 0 or not 1 <= use_limit <= 200:
