@@ -63,3 +63,42 @@ def test_operation_control(build):
             "instance_id": c.instance, "timeout_sec": 1, "code": "for n in range(50000000):\n    value = n + 1"}})
         assert "timed out" in str(response)
         assert c.python("print(43)") == "43"
+
+
+def test_audit_and_stats(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        first = c.call("decomp_scan", kinds="audit", count=100, timeout_sec=30)
+        assert not first["errors"] and first["functions_scanned"], first
+        stats = c.call("recovery_stats", kinds="audit", use_cache=True)
+        assert stats["counts"] == first["counts"] and stats["page_complete"]
+        assert "findings" not in stats and stats["cache_mode"] == "allowed"
+        for selector, key in [("hidden_function", "code"), ("data_audit", "global")]:
+            page = c.call("decomp_scan", kinds=selector, count=1)
+            assert not page["errors"]
+            cursor = page["next_" + key + "_start"]
+            if cursor:
+                c.scan(kinds=selector, **{key + "_start": cursor})
+        addr = c.python("print(hex(ida_funcs.getn_func(0).start_ea))")
+        for name in ("unknown_libname_987", "sub_ABCDEF_suffix", "parse_sub_123abc"):
+            assert c.python(f"print(ida_name.set_name({addr}, '{name}'))") == "True"
+            assert c.scan(kinds="placeholder_name", addrs=addr)["findings_total"] == 1
+        assert c.python(f"print(ida_name.set_name({addr}, 'subtract_value'))") == "True"
+        assert not c.scan(kinds="placeholder_name", addrs=addr)["findings_total"]
+
+
+def test_batch_review(build):
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        addr = c.python("print(hex(ida_funcs.getn_func(0).start_ea))")
+        assert c.python(f"print(ida_name.set_name({addr}, 'unknown_libname_999'))") == "True"
+        kinds = ["placeholder_name", "function_name"]
+        findings = c.scan(addrs=addr, kinds=kinds)["findings"]
+        items = [dict(row, note="Reviewed fixture label", subject=None) for row in findings]
+        assert len(items) == 2
+        failed = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+            "instance_id": c.instance, "items": [items[0], dict(items[1], evidence="stale")]}})
+        assert failed["isError"] and not c.call("review_finding", action="list")["total"]
+        assert len(c.call("review_batch", items=items)["reviews"]) == 2
+        c.python(f"ida_funcs.set_func_cmt(ida_funcs.get_func({addr}), 'cosmetic change', False)")
+        assert c.scan(addrs=addr, kinds=kinds)["reviewed_omitted"] == 2
+        assert c.python(f"print(ida_name.set_name({addr}, 'unknown_libname_998'))") == "True"
+        assert c.scan(addrs=addr, kinds=kinds)["findings_total"] == 2

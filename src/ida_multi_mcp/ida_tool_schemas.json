@@ -996,7 +996,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. Use unowned_code alone to inspect executable segments outside the function list."
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset. The audit group is opt-in. Standalone pages: unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
         },
         "addrs": {
           "anyOf": [
@@ -1043,6 +1043,14 @@
         "code_start": {
           "type": "string",
           "description": "Inclusive address to resume unowned_code (next_code_start)"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "Page time budget in seconds (1..240). Resume an incomplete function page at next_offset."
+        },
+        "use_cache": {
+          "type": "boolean",
+          "description": "Allow cached ctrees. Leave off for validation after edits."
         }
       },
       "required": []
@@ -1050,6 +1058,12 @@
     "outputSchema": {
       "type": "object",
       "properties": {
+        "timed_out": {
+          "type": "boolean"
+        },
+        "cache_mode": {
+          "type": "string"
+        },
         "reviewed_omitted": {
           "type": "integer"
         },
@@ -1192,6 +1206,12 @@
               },
               "review_note": {
                 "type": "string"
+              },
+              "changed_components": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "related_addrs": {
                 "type": "array",
@@ -3520,6 +3540,65 @@
     }
   },
   {
+    "name": "recovery_stats",
+    "description": "Summarize one scan page without finding text. Counts are per page. Follow the returned cursor until null. Errors and unexamined pages preclude a clean verdict.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant, global_write_extent. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits, x87_rounding_cast. control_flow: xadd_zero_test, missing_nan_call, missing_x87_env_store, folded_x87_word, seh_target_data, jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end. audit: placeholder_name, function_inside_data, function_boundary, stack_offset_conflict, local_lifetime_conflict, unused_return, unused_argument, prototype_mismatch, image_base_offset. The audit group is opt-in. Standalone pages: unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Optional functions"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "global_start": {
+          "type": "string"
+        },
+        "code_start": {
+          "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        },
+        "use_cache": {
+          "type": "boolean"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "refresh_caches",
     "description": "Force-refresh all caches (strings, functions, globals).",
     "inputSchema": {
@@ -3762,6 +3841,28 @@
     }
   },
   {
+    "name": "review_batch",
+    "description": "Revalidate all findings grouped by function, then save decisions in one IDB write. Ambiguous, stale or duplicate entries abort the batch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "review_finding",
     "description": "Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions.",
     "inputSchema": {
@@ -3802,7 +3903,14 @@
           "description": "Additional evidence addresses in this IDB"
         },
         "subject": {
-          "type": "string",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Optional exact subject to distinguish findings at the same address"
         },
         "evidence": {

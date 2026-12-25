@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from itertools import islice
 from typing import Annotated, NotRequired, TypedDict
 import re
+import time
 
 import ida_bytes
 import ida_funcs
@@ -21,12 +22,13 @@ import ida_problems
 import ida_segment
 import ida_tryblks
 import ida_typeinf
+import ida_xref
 import ida_ua
 import idautils
 
 from . import compat
 from .rpc import tool
-from .sync import CancelledError, IDAError, IDASyncError, idasync
+from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, tool_timeout
 from .utils import enclosing_named_aggregate, has_subscript_in_name, parse_address
 
 BAD = ida_idaapi.BADADDR
@@ -75,7 +77,7 @@ AUTO_DATA = re.compile(
     r"(?:unk|off|dword|word|qword|byte|oword|xmmword|flt|dbl|stru|asc|jpt)_[0-9A-Fa-f]+"
 )
 AUTO_FN = re.compile(
-    r"(?:sub_[0-9A-Fa-f]+|get_(?:dword|byte|word)_(?:0x[0-9A-Fa-f]+|[0-9]+)(?:_\w*)?)"
+    r"(?:unknown_libname_\d+|(?:\w+_)?sub_[0-9A-Fa-f]+(?:_\w+)?|get_(?:dword|byte|word)_(?:0x[0-9A-Fa-f]+|[0-9]+)(?:_\w*)?)"
 )
 PLACEHOLDER = re.compile(r"(?:field|gap|pad|unk)_[0-9a-fA-F]+")
 STUB = re.compile(r"(?:_+purecall|nullsub_\d+|ret[01]_?\w*)")
@@ -93,9 +95,15 @@ X87_UNTRACKED = {
     "fldenv", "finit", "fninit", "fsave", "fnsave", "emms", "femms",
 }
 RULES = {rule for rules in GROUPS.values() for rule in rules}
+DEFAULT_RULES = RULES.copy()
+GROUPS["audit"] = ("placeholder_name", "function_inside_data", "function_boundary",
+                   "stack_offset_conflict", "local_lifetime_conflict", "unused_return",
+                   "unused_argument", "prototype_mismatch", "image_base_offset")
+RULES.update(GROUPS["audit"])
+DATA_AUDIT = {"global_auto_name", "item_size_mismatch"}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
-) + ". Use unowned_code alone to inspect executable segments outside the function list."
+) + ". The audit group is opt-in. Standalone pages: unowned_code or hidden_function (code_start), data_audit or global_auto_name or item_size_mismatch (global_start)."
 
 
 class CallbackStub(TypedDict):
@@ -124,6 +132,7 @@ class Finding(TypedDict):
     review_id: NotRequired[str]
     review_state: NotRequired[str]
     review_note: NotRequired[str]
+    changed_components: NotRequired[list[str]]
     related_addrs: NotRequired[list[str]]
 
 
@@ -133,6 +142,8 @@ class ScanError(TypedDict):
 
 
 class ScanPage(TypedDict):
+    timed_out: NotRequired[bool]
+    cache_mode: NotRequired[str]
     reviewed_omitted: NotRequired[int]
     code_spans_scanned: NotRequired[Annotated[int, "Executable segment spans inspected"]]
     next_code_start: NotRequired[Annotated[str | None, "Inclusive address for the next executable segment page"]]
@@ -165,7 +176,7 @@ def _select(kinds, include_remnants):
     visible_remnants = set()
     for kind in kinds:
         if kind == "all":
-            selected.update(RULES)
+            selected.update(DEFAULT_RULES)
         elif kind in GROUPS:
             selected.update(GROUPS[kind])
             if kind in {"width", "remnants"}:
@@ -1104,7 +1115,25 @@ class Inspection:
                     self.add("ida_problem", pos, evidence)
                     pos = ida_problems.get_problem(kind, pos + 1)
 
-    def inspect(self, cfunc=None):
+    def inspect(self, cfunc=None, use_cache=False):
+        if "function_inside_data" in self.selected:
+            owner = enclosing_named_aggregate(self.ea)
+            if owner:
+                self.add("function_inside_data", self.ea, f"Entry overlaps {owner[1]} at {hex(owner[0])}")
+        if "function_boundary" in self.selected:
+            for site in idautils.FuncItems(self.ea):
+                for ref in idautils.XrefsFrom(site, 0):
+                    if ref.type not in (ida_xref.fl_CN, ida_xref.fl_CF):
+                        continue
+                    target = ida_funcs.get_func(ref.to)
+                    if target and target.start_ea != ref.to:
+                        self.add("function_boundary", site, f"Call to {hex(ref.to)} inside {hex(target.start_ea)}")
+        if "placeholder_name" in self.selected:
+            name = ida_funcs.get_func_name(self.ea)
+            if AUTO_FN.fullmatch(name):
+                self.add("placeholder_name", self.ea, f"Generated function name {name}", status="defect")
+        if self.selected <= {"function_boundary", "function_inside_data", "placeholder_name"}:
+            return None
         if self.selected & {"function_prototype", "callback_prototype"}:
             entry_type = _declared_type(self.ea)
             self.prototype = (
@@ -1143,7 +1172,7 @@ class Inspection:
             self.cf = cfunc if cfunc is not None else hx.decompile(
                 self.ea,
                 failure,
-                hx.DECOMP_NO_WAIT | hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD,
+                hx.DECOMP_NO_WAIT | (0 if use_cache else hx.DECOMP_NO_CACHE) | hx.DECOMP_GXREFS_NOUPD,
             )
         except hx.DecompilationFailure as exc:
             self.add("decompile_failed", self.ea, str(exc), status="defect")
@@ -1254,6 +1283,8 @@ class Inspection:
                         item.ea,
                         f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
                     )
+        if self.selected.intersection(GROUPS["audit"]):
+            self.audit(exprs)
         if "missing_nan_call" in self.selected and ida_ida.inf_get_procname() == "metapc":
             self.check_nan_calls(exprs)
         if ("missing_x87_env_store" in self.selected and ida_ida.inf_is_32bit_exactly()
@@ -1273,6 +1304,50 @@ class Inspection:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    def audit(self, exprs):
+        declared = _declared_type(self.ea)
+        if declared.is_func() and not declared.equals_to(self.cf.type):
+            self.add("prototype_mismatch", self.ea, f"Declared {declared}, effective {self.cf.type}")
+        uses = defaultdict(list)
+        base = ida_nalt.get_imagebase()
+        for e in exprs:
+            if e.op == hx.cot_var:
+                uses[e.v.idx].append(self.anchor(e))
+            elif e.op == hx.cot_num and base and "image_base_offset" in self.selected:
+                value = _number(e)
+                if (value is not None and 0x1000 <= value < BAD - base and not ida_bytes.is_mapped(value)
+                        and ida_bytes.is_head(ida_bytes.get_flags(base + value))
+                        and ida_name.get_ea_name(base + value)):
+                    self.add("image_base_offset", self.anchor(e), f"Possible RVA {hex(value)} points to {hex(base + value)}")
+            elif e.op == hx.cot_call and e.x.op == hx.cot_obj:
+                typ = _declared_type(e.x.obj_ea)
+                if typ.is_func() and e.x.type.is_funcptr() and not _callback_signature(typ).equals_to(_callback_signature(e.x.type)):
+                    self.add("prototype_mismatch", self.anchor(e), f"Target {typ}, effective {e.x.type}")
+        if "unused_return" in self.selected:
+            for item in self.cf.treeitems:
+                if item.op == hx.cit_expr:
+                    call = _bare(item.cinsn.cexpr)
+                    if call.op == hx.cot_call and not call.type.is_void():
+                        self.add("unused_return", self.anchor(call), f"Discarded {call.type} result of {_text(call, self.cf)}")
+        slots = defaultdict(list)
+        for idx, var in enumerate(self.locals):
+            sites = uses[idx]
+            if var.is_arg_var and not sites:
+                self.add("unused_argument", self.ea, f"No ctree references to argument {idx}", subject=var.name or str(idx))
+            if not sites or not var.is_stk_var():
+                continue
+            start = var.get_stkoff() - self.cf.get_stkoff_delta()
+            for other_start, others in slots.items():
+                for width, name, first, last in others:
+                    if start >= other_start + width or other_start >= start + var.width:
+                        continue
+                    text = f"{name} and {var.name} share frame bytes at {max(start, other_start):+#x}"
+                    if start != other_start or width != var.width:
+                        self.add("stack_offset_conflict", min(sites), text)
+                    if min(sites) <= last and max(sites) >= first:
+                        self.add("local_lifetime_conflict", min(sites), text + " with overlapping reference ranges")
+            slots[start].append((var.width, var.name, min(sites), max(sites)))
 
     def check_x87_rounding_casts(self, exprs):
         candidates = {}
@@ -2420,6 +2495,7 @@ class Inspection:
 
 @tool
 @idasync
+@tool_timeout(120.0)
 def decomp_scan(
     kinds: Annotated[
         list[str] | str,
@@ -2443,6 +2519,8 @@ def decomp_scan(
     ] = "",
     include_reviewed: Annotated[bool, "Return previously accepted findings with their review notes"] = False,
     code_start: Annotated[str, "Inclusive address to resume unowned_code (next_code_start)"] = "",
+    timeout_sec: Annotated[int, "Page time budget in seconds (1..240). Resume an incomplete function page at next_offset."] = 120,
+    use_cache: Annotated[bool, "Allow cached ctrees. Leave off for validation after edits."] = False,
 ) -> ScanPage:
     """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument honors __unused parameters and follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. A byte store from AL after a TEST AL, AL / JNZ loop exit is a remnant when a single fallthrough path preserves zero through the length and bounds checks. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit function and function-pointer operand types at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Pointer equality and inequality casts, including comparison-only comma temporaries, do not imply an indirect call. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. raw_fields also reports a possible prefix when code compares a value at a fixed negative byte offset from a generic pointer with a literal and passes that same address to a call. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     if (
@@ -2455,6 +2533,15 @@ def decomp_scan(
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
     selectors = {s.strip() for s in (kinds.split(",") if isinstance(kinds, str) else kinds)}
+    if selectors & (DATA_AUDIT | {"data_audit", "hidden_function"}):
+        hidden = selectors == {"hidden_function"}
+        if (offset or addrs != "" or (global_start if hidden else code_start)
+                or not (hidden or selectors == {"data_audit"} or selectors <= DATA_AUDIT)):
+            raise IDAError("Use hidden_function with code_start, or data audit with global_start, without addrs/offset")
+        start = (code_start if hidden else global_start)
+        start = parse_address(start) if start else ida_ida.inf_get_min_ea()
+        return _audit_page(start, count, finding_offset, limit, reviews,
+                           DATA_AUDIT if "data_audit" in selectors else selectors)
     if "unowned_code" in selectors:
         if selectors != {"unowned_code"} or addrs != "" or offset or global_start:
             raise IDAError("Use unowned_code alone without addrs, offset or global_start; resume with code_start")
@@ -2478,7 +2565,13 @@ def decomp_scan(
     findings, errors = [], []
     counts = Counter()
     seen = 0
+    deadline = time.monotonic() + timeout_sec * .90
+    timed_out = False
     for i in range(offset, end):
+        if time.monotonic() >= deadline:
+            timed_out = True
+            end = i
+            break
         addr = items[i] if items else None
         try:
             func = (
@@ -2489,8 +2582,11 @@ def decomp_scan(
             if not func:
                 raise ValueError("No function at this address")
             addr = hex(func.start_ea)
+            operation_progress(addr, offset=i, total=total)
             scan = Inspection(func, selected, visible_remnants)
-            failure = scan.inspect()
+            failure = scan.inspect(use_cache=use_cache)
+            if getattr(scan, "cf", None) and reviews.records:
+                reviews.cache[("cf", func.start_ea)] = scan.cf
             if failure:
                 errors.append({"addr": addr, "error": failure})
             for row in scan.rows.values():
@@ -2500,12 +2596,20 @@ def decomp_scan(
                 if finding_offset <= seen < finding_offset + limit:
                     findings.append(row)
                 seen += 1
-        except (CancelledError, IDASyncError):
+            reviews.cache.pop(("cf", func.start_ea), None)
+        except CancelledError:
             raise
+        except IDASyncError as exc:
+            timed_out = True
+            end = i
+            errors.append({"addr": addr, "error": str(exc)})
+            break
         except Exception as exc:
             errors.append({"addr": addr, "error": str(exc)})
     return {
         "reviewed_omitted": reviews.omitted,
+        "timed_out": timed_out,
+        "cache_mode": "allowed" if use_cache else "fresh",
         "functions_total": total,
         "functions_scanned": max(0, end - offset),
         "errors": errors,
@@ -2517,3 +2621,101 @@ def decomp_scan(
         else None,
         "next_offset": end if end < total else None,
     }
+
+
+def _data_audit_rows(ea, rules):
+    flags = ida_bytes.get_flags(ea)
+    if not ida_bytes.is_data(flags) or ida_bytes.is_align(flags):
+        return
+    name = ida_name.get_ea_name(ea)
+    addr = hex(ea)
+    if "item_size_mismatch" in rules:
+        tif = _declared_type(ea)
+        actual = ida_bytes.get_item_size(ea)
+        size = tif.get_size()
+        if 0 < size < BAD and actual != size and not tif.empty():
+            yield Finding(rule="item_size_mismatch", status="review", function=None, ea=addr, global_ea=addr,
+                          evidence=f"{tif} occupies {size} bytes, item spans {actual}. Check split data and xrefs.")
+    if ("global_auto_name" in rules and name and (AUTO_DATA.fullmatch(name) or ida_bytes.has_dummy_name(flags))
+            and not enclosing_named_aggregate(ea)):
+        ref = next(iter(idautils.DataRefsTo(ea)), None)
+        if ref is not None:
+            kind = "literal" if ida_bytes.is_strlit(flags) else "object"
+            yield Finding(rule="global_auto_name", status="review", function=None, ea=addr, global_ea=addr,
+                          subject=name, evidence=f"Generated {kind} name {name}, referenced from {hex(ref)}")
+
+
+def _hidden_windows(start):
+    seg = ida_segment.getseg(start) or ida_segment.get_next_seg(start)
+    while seg:
+        if seg.perm & ida_segment.SEGPERM_EXEC or (not seg.perm and seg.type == ida_segment.SEG_CODE):
+            for ea in range(max(start, seg.start_ea), seg.end_ea, 1024):
+                yield ea, min(ea + 1024, seg.end_ea)
+        seg = ida_segment.get_next_seg(seg.start_ea)
+
+
+def _hidden_rows(start, end):
+    # Decode only as evidence. Never call create_insn or mutate item boundaries.
+    candidates = set()
+    if ida_ida.inf_get_procname() == "metapc":
+        buf = ida_bytes.get_bytes(start, min(end + 4, ida_segment.getseg(start).end_ea) - start)
+        if buf:
+            for match in re.finditer(rb"\x55(?:\x48)?(?:\x8b\xec|\x89\xe5)", buf):
+                if start + match.start() < end:
+                    candidates.add(start + match.start())
+    for ea in idautils.Heads(start, end):
+        if not ida_bytes.is_code(ida_bytes.get_flags(ea)) and ida_bytes.has_xref(ida_bytes.get_flags(ea)):
+            candidates.add(ea)
+    for ea in sorted(candidates):
+        if ida_funcs.get_fchunk(ea) or ida_bytes.is_code(ida_bytes.get_flags(ea)):
+            continue
+        pos = ea
+        for _ in range(3):
+            length = ida_ua.decode_insn(ida_ua.insn_t(), pos)
+            if not length or ida_funcs.get_fchunk(pos):
+                break
+            pos += length
+        else:
+            yield Finding(rule="hidden_function", status="review", function=None, ea=hex(ea),
+                          end_ea=hex(pos), evidence="Executable data or unknown bytes with a frame prologue or xref and three decodable instructions")
+
+
+def _audit_page(start, count, offset, limit, reviews, rules):
+    hidden = rules == {"hidden_function"}
+    windows = (_hidden_windows(start) if hidden else
+               ((ea, ea + 1) for ea in idautils.Heads(start, ida_ida.inf_get_max_ea())))
+    rows = []
+    scanned = 0
+    for ea, end in islice(windows, count):
+        operation_progress(ea)
+        scanned += 1
+        found = _hidden_rows(ea, end) if hidden else _data_audit_rows(ea, rules)
+        rows.extend(r for r in found if reviews.visible(r))
+    following = next(windows, None)
+    cursor = hex(following[0]) if following else None
+    coverage = (dict(code_spans_scanned=scanned, next_code_start=cursor) if hidden
+                else dict(data_items_scanned=scanned, next_global_start=cursor))
+    return ScanPage(functions_total=0, functions_scanned=0, errors=[], next_offset=None,
+                    findings=rows[offset:offset + limit], counts=dict(Counter(r["rule"] for r in rows)),
+                    findings_total=len(rows), reviewed_omitted=reviews.omitted,
+                    next_finding_offset=offset + limit if offset + limit < len(rows) else None, **coverage)
+
+
+@tool
+@idasync
+@tool_timeout(120.0)
+def recovery_stats(
+    kinds: Annotated[str | list[str], KIND_HELP] = "all",
+    addrs: Annotated[str | list[str], "Optional functions"] = "",
+    offset: int = 0, count: int = 100, global_start: str = "", code_start: str = "",
+    timeout_sec: int = 120, use_cache: bool = False,
+) -> dict:
+    """Summarize one scan page without finding text. Counts are per page. Follow the returned cursor until null. Errors and unexamined pages preclude a clean verdict."""
+    result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=1,
+                                     global_start=global_start, code_start=code_start, timeout_sec=timeout_sec,
+                                     use_cache=use_cache)
+    del result["findings"], result["next_finding_offset"]
+    result["categories"] = {name: sum(result["counts"].get(rule, 0) for rule in group)
+                            for name, group in GROUPS.items() if set(group).intersection(result["counts"])}
+    result["page_complete"] = not (result["errors"] or result.get("timed_out"))
+    return result

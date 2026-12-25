@@ -69,12 +69,13 @@ def _entity(ea, detailed, cache):
         from .api_analysis import _snapshot_function
 
         try:
-            cf = hx.decompile(start, None, hx.DECOMP_NO_CACHE)
+            cf = cache.get(("cf", start)) or hx.decompile(start, None, hx.DECOMP_NO_CACHE)
         except hx.DecompilationFailure:
             cf = None
         if cf:
             cf.get_pseudocode()
-            state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}).items()})
+            state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}).items()
+                          if k != "pseudocode"})
         else:
             state.append("decompilation unavailable")
     digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
@@ -82,16 +83,18 @@ def _entity(ea, detailed, cache):
     return digest
 
 
-def _fingerprint(row, related, cache):
+def _components(row, related, cache):
     addresses = {int(row[k], 16) for k in ("function", "ea", "global_ea") if row.get(k)}
     addresses.update(related)
     evidence = [row["evidence"], row["status"]]
-    if row["rule"] == "unowned_code":
+    if row["rule"] in {"unowned_code", "hidden_function"}:
         evidence.append(_range_digest(int(row["ea"], 16), int(row["end_ea"], 16)))
+    parts = {"evidence": hashlib.sha256(json.dumps(evidence).encode()).hexdigest()}
     for ea in sorted(addresses):
         refs = sorted((x.frm, x.type, _entity(x.frm, False, cache)) for x in idautils.XrefsTo(ea, 0))
-        evidence.append((ea, _entity(ea, True, cache), refs))
-    return hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        parts[f"entity:{ea:#x}"] = _entity(ea, True, cache)
+        parts[f"references:{ea:#x}"] = hashlib.sha256(json.dumps(refs).encode()).hexdigest()
+    return parts
 
 
 class ReviewFilter:
@@ -108,8 +111,12 @@ class ReviewFilter:
         record = self.records.get(key)
         if record is None:
             return True
-        current = _fingerprint(row, record["related"], self.cache)
-        accepted = current == record["fingerprint"]
+        current = _components(row, record["related"], self.cache)
+        previous = record.get("components")
+        accepted = current == previous
+        if not accepted:
+            row["changed_components"] = ([k for k in current if current[k] != previous.get(k)]
+                                         if previous else ["legacy review needs verification"])
         if accepted and not self.include_reviewed:
             self.omitted += 1
             return False
@@ -127,15 +134,13 @@ def review_finding(
     function: Annotated[str, "Containing function from decomp_scan; omit for standalone database findings"] = "",
     note: Annotated[str, "Reason for the review decision"] = "",
     related_addrs: Annotated[list[str] | None, "Additional evidence addresses in this IDB"] = None,
-    subject: Annotated[str, "Optional exact subject to distinguish findings at the same address"] = "",
+    subject: Annotated[str | None, "Optional exact subject to distinguish findings at the same address"] = None,
     evidence: Annotated[str, "Optional exact finding text to guard against a stale decision"] = "",
     review_id: Annotated[str, "Saved review ID for forget"] = "",
     offset: Annotated[int, "First saved review for list"] = 0,
     count: Annotated[int, "Maximum saved reviews to list (1..100)"] = 25,
 ) -> dict:
     """Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions."""
-    from .api_decomp_scan import Inspection, RULES, _code_spans, _global_row, _unnamed_global
-
     records = _records()
     if action == "list":
         if offset < 0 or not 1 <= count <= 100:
@@ -150,32 +155,80 @@ def review_finding(
         del records[review_id]
         _save(records)
         return {"forgotten": review_id}
-    if action != "record" or (rule not in RULES and rule != "unowned_code") or not addr or not note.strip():
-        raise IDAError("Record requires an exact rule, evidence address and review note")
-    ea = parse_address(addr)
-    if rule == "unowned_code" and not function:
-        span = next(_code_spans(ea), None)
-        rows = [span[1]] if span and span[0] == ea and span[1] else []
-    elif rule == "global_name" and not function:
-        obj = _unnamed_global(ea)
-        rows = [_global_row(*obj)] if obj else []
-    else:
-        func = ida_funcs.get_func(parse_address(function) if function else ea)
-        if not func:
-            raise IDAError("No containing function")
-        scan = Inspection(func, {rule}, {rule})
+    if action != "record":
+        raise IDAError("Expected record, list or forget")
+    return _record_many([dict(addr=addr, function=function, note=note, rule=rule, related_addrs=related_addrs,
+                              subject=subject, evidence=evidence)], records)[0]
+
+
+def _record_many(items, records):
+    from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
+                                  _unnamed_global, _data_audit_rows, _hidden_rows)
+
+    grouped, prepared, cache = {}, [], {}
+    for i, item in enumerate(items):
+        rule = item.get("rule")
+        note = item.get("note")
+        if not isinstance(note, str) or not note.strip() or not (item.get("ea") or item.get("addr")):
+            raise IDAError(f"Item {i} requires an evidence address and review note")
+        ea = parse_address(item.get("ea") or item["addr"])
+        function = item.get("function")
+        entry = None
+        if rule in RULES and (function or rule != "global_name"):
+            func = ida_funcs.get_func(parse_address(function) if function else ea)
+            if not func:
+                raise IDAError(f"No containing function for item {i}")
+            entry = func.start_ea
+            grouped.setdefault(entry, set()).add(rule)
+        elif function or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code"}:
+            raise IDAError(f"Unknown or incompatible rule for item {i}")
+        related = sorted({parse_address(a) for a in item.get("related_addrs") or ()})
+        if any(not ida_bytes.is_mapped(a) for a in related):
+            raise IDAError(f"A related address in item {i} is outside the database")
+        prepared.append((entry, ea, rule, item, note.strip(), related))
+
+    scanned = {}
+    for entry, rules in grouped.items():
+        scan = Inspection(ida_funcs.get_func(entry), rules, rules)
         scan.inspect()
-        rows = scan.rows.values()
-    matches = [r for r in rows if r["ea"] == hex(ea) and (not subject or r.get("subject") == subject)
-               and (not evidence or r["evidence"] == evidence)]
-    if len(matches) != 1:
-        raise IDAError(f"Matched {len(matches)} current findings; check the address, function, subject and evidence")
-    row = matches[0]
-    related = sorted({parse_address(a) for a in related_addrs or ()})
-    if any(not ida_bytes.is_mapped(a) for a in related):
-        raise IDAError("A related address is outside the database")
-    key = _key(row)
-    records[key] = {"finding": row, "note": note.strip(), "related": related,
-                    "fingerprint": _fingerprint(row, related, {})}
+        scanned[entry] = scan.rows.values()
+        if getattr(scan, "cf", None):
+            cache[("cf", entry)] = scan.cf
+
+    result, seen = [], set()
+    for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
+        if entry is not None:
+            rows = scanned[entry]
+        elif rule == "unowned_code":
+            span = next(_code_spans(ea), None)
+            rows = [span[1]] if span and span[0] == ea and span[1] else []
+        elif rule == "global_name":
+            obj = _unnamed_global(ea)
+            rows = [_global_row(*obj)] if obj else []
+        elif rule == "hidden_function":
+            rows = _hidden_rows(ea, ea + 1)
+        else:
+            rows = _data_audit_rows(ea, {rule})
+        matches = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule
+                   and (not item.get("subject") or r.get("subject") == item["subject"])
+                   and (not item.get("evidence") or r["evidence"] == item["evidence"])]
+        if len(matches) != 1:
+            raise IDAError(f"Matched {len(matches)} current findings for item {i}. Check address, function, subject and evidence")
+        row = matches[0]
+        key = _key(row)
+        if key in seen:
+            raise IDAError(f"Duplicate review in item {i}")
+        seen.add(key)
+        records[key] = {"finding": row, "note": note, "related": related, "components": _components(row, related, cache)}
+        result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     _save(records)
-    return {"review_id": key, "finding": row, "note": note.strip(), "related_addrs": [hex(a) for a in related]}
+    return result
+
+
+@tool
+@idasync
+def review_batch(items: Annotated[list[dict], "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."]) -> dict:
+    """Revalidate all findings grouped by function, then save decisions in one IDB write. Ambiguous, stale or duplicate entries abort the batch."""
+    if not 1 <= len(items) <= 100:
+        raise IDAError("Expected 1..100 reviews")
+    return {"reviews": _record_many(items, _records())}
