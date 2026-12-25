@@ -734,3 +734,233 @@ def propagate_types(addrs: str | list[str], direction: str = "to_caller",
     if prototypes and not preview:
         api_types._invalidate_type_users()
     return dict(preview=preview, proposals=rows)
+
+
+@tool
+@idasync
+def merge_stack_locals(addr: str, offset: Annotated[int, "Byte offset shown by stack_frame"],
+                       name: str, ty: str, preview: bool = True,
+                       clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False) -> dict:
+    """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
+    import ida_frame
+    import ida_undo
+    import uuid
+    ea = parse_address(addr)
+    func = api_recovery._entry(ea)
+    _identifier(name)
+    typ = get_type_by_name(ty)
+    size = typ.get_size()
+    end = offset + size
+    if not (typ.is_udt() or typ.is_array()) or size <= 0 or offset < 0 or end > func.frsize:
+        raise IDAError("Expected a complete local range inside the frame")
+    frame = ti.tinfo_t()
+    if not ida_frame.get_func_frame(frame, func):
+        raise IDAError("No frame")
+    affected = []
+    for i, member in enumerate(frame.iter_udt()):
+        start = member.offset // 8
+        stop = (member.offset + member.size + 7) // 8
+        if start >= end or stop <= offset:
+            if member.name == name:
+                raise IDAError("Requested name already exists outside this range")
+            continue
+        if (start < offset or stop > end or ida_frame.is_funcarg_off(func, start)
+                or ida_frame.is_special_frame_member(frame.get_udm_tid(i))):
+            raise IDAError(f"Protected or partially covered frame member {member.name}")
+        affected.append(dict(name=member.name, offset=start, type=str(member.type)))
+    cf = _tree(ea)
+    delta = cf.get_stkoff_delta()
+    for var in cf.get_lvars():
+        if var.is_stk_var():
+            pos = var.get_stkoff() - delta
+            if pos < end and pos + var.width > offset and (pos < offset or pos+var.width > end or var.is_arg_var):
+                raise IDAError(f"Cannot absorb part of {var.name} or an argument")
+    previous, cleaned = hx.lvar_uservec_t(), hx.lvar_uservec_t()
+    hx.restore_user_lvar_settings(previous, ea)
+    hx.restore_user_lvar_settings(cleaned, ea)
+    indices = [i for i, row in enumerate(cleaned.lvvec) if row.ll.location.is_stkoff()
+               and offset <= row.ll.location.stkoff() - delta < end]
+    result = dict(offset=offset, size=size, before=affected, saved_overrides=len(indices), applied=False,
+                  fp_offset=ida_frame.soff_to_fpoff(func, offset))
+    if preview:
+        return result
+    if indices and not clear_saved:
+        raise IDAError("Saved overrides present. Review the range and specify clear_saved to remove them.")
+    token = "ida-auto-mcp-" + uuid.uuid4().hex
+    if not ida_undo.create_undo_point("ida-auto-mcp", token):
+        raise IDAError("Undo unavailable")
+    try:
+        if indices:
+            cleaned.lvvec.clear()
+            for i, row in enumerate(previous.lvvec):
+                if i not in indices:
+                    cleaned.lvvec.push_back(row)
+            hx.save_user_lvar_settings(ea, cleaned)
+        if affected and not ida_frame.delete_frame_members(func, offset, end):
+            raise ValueError("Could not clear previous members")
+        if not ida_frame.define_stkvar(func, name, result["fp_offset"], typ):
+            raise ValueError("Could not define the replacement")
+        if not ida_frame.get_func_frame(frame, func):
+            raise ValueError("Cannot read back the frame")
+        index, member = frame.get_udm(name)
+        if index < 0 or member.offset != offset*8 or member.size != size*8:
+            raise ValueError("Unexpected frame layout")
+        fresh = _tree(ea)
+        observed = [api_types._local_row(ea, v) for v in fresh.get_lvars() if v.is_stk_var()
+                    and offset <= v.get_stkoff() - fresh.get_stkoff_delta() < end]
+        if len(observed) != 1 or observed[0]["width"] != size:
+            raise ValueError(f"Hex-Rays did not confirm one {size}-byte local: {observed}")
+        return dict(result, applied=True, undo_token=token, local=observed[0])
+    except BaseException as exc:
+        rolled_back = ida_undo.get_undo_action_label() == token and api_recovery._undo(token)
+        if indices:
+            hx.save_user_lvar_settings(ea, previous)
+            hx.mark_cfunc_dirty(ea)
+        if isinstance(exc, (ValueError, RuntimeError, IDAError)):
+            return dict(result, reason=str(exc), rolled_back=rolled_back)
+        raise
+
+
+@tool
+@idasync
+def split_register_local(addr: str, local: str, at: str, preview: bool = True) -> dict:
+    """Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register."""
+    return _split_storage(addr, local, at, preview, "register")
+
+
+def _split_storage(addr, local, at, preview, mode):
+    cf = _tree(parse_address(addr))
+    ea, site = cf.entry_ea, parse_address(at)
+    before = {local_id(ea, v): v for v in cf.get_lvars()}
+    var = before.get(local)
+    if not var or (mode == "register" and not var.is_reg1()) or (mode != "register" and not var.is_stk_var()):
+        raise IDAError("Select the correct current local_id and storage class")
+    if not ida_funcs.func_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(ida_bytes.get_flags(site)):
+        raise IDAError("Expected an instruction in the selected function")
+    if mode == "constructor":
+        valid = False
+        for item in cf.treeitems:
+            if item.ea != site or item.op != hx.cot_call or not len(item.cexpr.a):
+                continue
+            first = _bare(item.cexpr.a[0])
+            if first.op == hx.cot_ref:
+                first = _bare(first.x)
+            if first.op == hx.cot_var and local_id(ea, cf.get_lvars()[first.v.idx]) == local:
+                valid = True
+        if not valid:
+            raise IDAError("Expected a constructor-like call with the selected local as its first argument")
+    previous = hx.lvar_uservec_t()
+    hx.restore_user_lvar_settings(previous, ea)
+    keep = False
+    try:
+        entry = hx.lvar_saved_info_t()
+        entry.ll = hx.lvar_locator_t(var.location, site)
+        if mode == "register":
+            entry.set_nomap_lvar()
+        else:
+            entry.set_split_lvar()
+        if not hx.modify_user_lvar_info(ea, hx.MLI_SET_FLAGS, entry):
+            return dict(ok=False, reason="SDK rejected this lifetime boundary")
+        fresh = _tree(ea)
+        shared = [v for v in fresh.get_lvars() if v.location.compare(var.location) == 0]
+        added = [v for v in shared if v.defea == site and local_id(ea,v) not in before]
+        if len(added) != 1 or not any(local_id(ea, v) == local for v in shared):
+            return dict(ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored.")
+        result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
+        keep = not preview
+        return result
+    finally:
+        if not keep:
+            hx.save_user_lvar_settings(ea, previous)
+            hx.mark_cfunc_dirty(ea)
+
+
+@tool
+@idasync
+def apply_call_types(addrs: list[str] | str, by_value: dict | None = None,
+                     arg_index: int = 0, callee: str = "", preview: bool = True,
+                     sites: list[str] | None = None) -> dict:
+    """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
+    entries, more = _entries(addrs, 0, 100)
+    if more or arg_index < 0 or bool(by_value) != bool(callee):
+        raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
+    allowed = {parse_address(s) for s in sites} if sites is not None else None
+    target = parse_address(callee) if callee else None
+    mapping = {int(k,0): v for k,v in (by_value or {}).items()}
+    edits, evidence = [], []
+    for ea in entries:
+        cf = _tree(ea)
+        for item in cf.treeitems:
+            if item.op != hx.cot_call or item.ea == BAD or (allowed is not None and item.ea not in allowed):
+                continue
+            expr = item.cexpr
+            fn = _bare(expr.x)
+            if mapping:
+                if fn.op != hx.cot_obj or fn.obj_ea != target or len(expr.a) <= arg_index:
+                    continue
+                selector = _bare(expr.a[arg_index])
+                if selector.op != hx.cot_num or selector.numval() not in mapping:
+                    continue
+                ty = mapping[selector.numval()]
+                origin = str(selector.numval())
+            else:
+                member = _member(fn)
+                if not member or not member[3].is_funcptr():
+                    continue
+                ty = str(member[3])
+                origin = member[0] + "." + member[1]
+            current = ti.tinfo_t()
+            stored = ida_nalt.get_op_tinfo(current, item.ea, 0)
+            evidence.append(dict(site=hex(item.ea), origin=origin, type=ty, current=str(current) if stored else None,
+                                 expression=_text(expr, cf)))
+            if not stored:
+                edits.append(dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview))
+    if len(edits) > 100:
+        raise IDAError("Narrow the selection to at most 100 call sites")
+    return dict(preview=preview, evidence=evidence,
+                results=api_types.set_type.__wrapped__(edits, atomic_calls=True) if edits else [])
+
+
+@tool
+@idasync
+def derive_vtable(base: str, derived: str, name: str, preview: bool = True) -> dict:
+    """Create a new flat table from an existing typed table. Substitute Derived* for each explicit first receiver argument while preserving remaining parameters and slot offsets. Never overwrite a table."""
+    parent = get_type_by_name(base)
+    receiver = get_type_by_name(derived)
+    if not parent.is_udt() or parent.is_union() or not receiver.is_udt():
+        raise IDAError("Expected a base table and a declared derived record")
+    _identifier(name)
+    if ti.tinfo_t().get_named_type(None, name):
+        raise IDAError("Destination type exists")
+    pointer = ti.tinfo_t()
+    pointer.create_ptr(receiver)
+    layout = ti.udt_type_data_t()
+    if not parent.get_udt_details(layout):
+        raise IDAError("Missing table details")
+    slots, expected = [], []
+    for member in layout:
+        if not member.type.is_funcptr():
+            raise IDAError(f"Expected a flat table. Non-function field {member.name}")
+        details = ti.func_type_data_t()
+        if (not member.type.get_pointed_object().get_func_details(details, ti.GTD_NO_ARGLOCS)
+                or not len(details) or not details[0].type.is_ptr()):
+            raise IDAError(f"Missing explicit receiver for {member.name}")
+        details[0].type = pointer
+        details[0].name = "self"
+        fn, ptr = ti.tinfo_t(), ti.tinfo_t()
+        if not fn.create_func(details) or not ptr.create_ptr(fn):
+            raise IDAError(f"Could not derive {member.name}")
+        member.type = ptr
+        expected.append(ti.tinfo_t(ptr))
+        slots.append(dict(field=member.name, offset=member.offset//8, type=str(ptr)))
+    result = ti.tinfo_t()
+    if not slots or not result.create_udt(layout, ti.BTF_STRUCT) or result.get_size() != parent.get_size():
+        raise IDAError("Invalid resulting table layout")
+    if not preview and result.set_named_type(None, name) != ti.TERR_OK:
+        raise IDAError("Failed to install table")
+    check = result if preview else get_type_by_name(name)
+    for index, row in enumerate(slots):
+        _, slot = check.get_udm(row["field"])
+        if not slot or slot.offset != row["offset"]*8 or not slot.type.equals_to(expected[index]):
+            raise IDAError("Derived slot readback failed")
+    return dict(name=name, applied=not preview, slots=slots)

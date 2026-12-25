@@ -46,7 +46,8 @@ def idalib_open(arguments: dict) -> dict:
         return {"error": "Missing required argument 'input_path'"}
     timeout = int(arguments.get("timeout", 120))
     unsafe = bool(arguments.get("unsafe", False))
-    result = mgr.spawn_session(input_path, timeout=timeout, unsafe=unsafe)
+    result = mgr.spawn_session(input_path, timeout=timeout, unsafe=unsafe,
+                               **({"persistent": True} if arguments.get("persistent") is True else {}))
     if "instance_id" in result:
         result["py_eval_enabled"] = unsafe
     return result
@@ -111,6 +112,10 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
                     "type": "integer",
                     "description": "Seconds to wait for analysis to complete (default 120)",
                 },
+                "persistent": {
+                    "type": "boolean",
+                    "description": "Windows only. Keep the worker across stdio client exits until explicit idalib_close. Defaults to false.",
+                },
                 "unsafe": {
                     "type": "boolean",
                     "description": "Enable unsafe tools including py_eval (default false)",
@@ -122,7 +127,7 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
     {
         "name": "idalib_close",
         "description": (
-            "Close a headless session owned by this manager. Normal shutdown saves the IDB. "
+            "Close an owned or explicitly persistent headless session. Normal shutdown saves the IDB. "
             "An unresponsive worker can be terminated after a timeout. The manager removes the instance after it exits."
         ),
         "inputSchema": {

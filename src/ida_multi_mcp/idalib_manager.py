@@ -114,12 +114,15 @@ class IdalibManager:
         host: str = "127.0.0.1",
         timeout: int = _READY_TIMEOUT,
         unsafe: bool = False,
+        persistent: bool = False,
     ) -> dict:
         """Spawn a headless idalib worker for *input_path*.
 
         Returns a dict with ``instance_id``, ``host``, ``port``, ``pid``,
         ``binary`` on success, or ``error`` on failure.
         """
+        if persistent and sys.platform != "win32":
+            return {"error": "Persistent sessions require Windows worker close events"}
         if not is_idalib_available():
             return {
                 "error": (
@@ -167,7 +170,7 @@ class IdalibManager:
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL if persistent else subprocess.PIPE,
                 creationflags=creation_flags,
                 env=worker_env,
             )
@@ -196,17 +199,21 @@ class IdalibManager:
 
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
         try:
-            stderr_thread.start()
+            if not persistent:
+                stderr_thread.start()
             if not self._wait_for_ready(host, port, proc, timeout):
                 raise TimeoutError(f"idalib worker did not become ready within {timeout}s")
 
             # Ask the worker for its canonical module name so the registry matches
-            # what the metadata resource reports. Falls back to basename when the
-            # input was an IDB (e.g. foo.exe.i64 → module is "foo.exe") or query fails.
+            # the loaded input, even if an IDB copy has a different file name.
             metadata = query_binary_metadata(host, port, timeout=5.0)
             module_name = (metadata or {}).get("module") if metadata else None
             binary_name = module_name or os.path.basename(resolved_path)
             identity = query_binary_identity(host, port)
+            if identity and identity.get("module"):
+                binary_name = identity["module"]
+            if persistent and not (identity and identity.get("input_fingerprint")):
+                raise ValueError("A persistent worker requires a stored input identity")
             instance_id = self.registry.register(
                 pid=proc.pid,
                 port=port,
@@ -216,6 +223,8 @@ class IdalibManager:
                 binary_path=resolved_path,
                 input_fingerprint=(identity or {}).get("input_fingerprint"),
                 type="idalib",
+                **({"persistent": True, "close_namespace": self._close_namespace,
+                    "py_eval_enabled": unsafe} if persistent else {}),
             )
         except BaseException as exc:
             self._terminate_gracefully(proc, self._close_namespace)
@@ -226,8 +235,13 @@ class IdalibManager:
             stderr_text = b"".join(list(stderr_chunks)).decode(errors="replace")[-500:]
             return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}"}
 
-        self._processes[instance_id] = proc
+        if not persistent:
+            self._processes[instance_id] = proc
+        else:
+            # Reap a worker closed by another client while this manager lives.
+            threading.Thread(target=proc.wait, daemon=True).start()
         return {
+            **({"persistent": True} if persistent else {}),
             "instance_id": instance_id,
             "host": host,
             "port": port,
@@ -242,6 +256,25 @@ class IdalibManager:
         """
         proc = self._processes.get(instance_id)
         if proc is None:
+            session = self._persistent(instance_id)
+            if session:
+                from .idalib_win_close import request_close
+                from .identity import normalize_fingerprint
+                pid = session["pid"]
+                expected = normalize_fingerprint(session.get("input_fingerprint"))
+                actual = query_binary_identity(session["host"], session["port"], timeout=2, control=True)
+                if (not expected or not actual or normalize_fingerprint(actual.get("input_fingerprint")) != expected
+                        or actual.get("module") != session.get("binary_name")):
+                    return {"error": "Persistent worker identity is not confirmed. No close request sent."}
+                if not request_close(session["close_namespace"], pid):
+                    return {"error": "Worker close event unavailable"}
+                deadline = time.monotonic() + 30
+                while is_process_alive(pid):
+                    if time.monotonic() > deadline:
+                        return {"error": "Close pending. Check idalib_status before reopening."}
+                    time.sleep(.1)
+                self.registry.unregister(instance_id)
+                return {"ok": True}
             # The registry is shared; another manager may own this live process.
             return {"error": f"Instance '{instance_id}' is not a managed idalib session"}
 
@@ -301,6 +334,12 @@ class IdalibManager:
         proc.kill()
         proc.wait(timeout=5)
 
+    def _persistent(self, iid):
+        info = self.registry.get_instance(iid)
+        if (sys.platform == "win32" and info and info.get("type") == "idalib"
+                and info.get("persistent") is True and info.get("close_namespace")):
+            return info
+
     def close_all_sessions(self) -> int:
         """Terminate all managed idalib workers. Returns count closed."""
         ids = list(self._processes.keys())
@@ -328,12 +367,22 @@ class IdalibManager:
                 "binary_path": info.get("binary_path", "") if info else "",
                 "type": "idalib",
             })
+        for iid, info in self.registry.list_instances().items():
+            if info.get("type") == "idalib" and info.get("persistent") and is_process_alive(info["pid"]):
+                result.append({k:info.get(k) for k in ("instance_id", "pid", "host", "port", "binary_name",
+                                                      "binary_path", "type", "persistent", "py_eval_enabled")} | {"instance_id":iid})
         return result
 
     def get_status(self, instance_id: str) -> dict:
         """Health / readiness check for a specific idalib session."""
         proc = self._processes.get(instance_id)
         if proc is None:
+            session = self._persistent(instance_id)
+            if session:
+                alive = is_process_alive(session["pid"])
+                return dict(instance_id=instance_id, pid=session["pid"], alive=alive, persistent=True,
+                            reachable=alive and ping_instance(session["host"],session["port"],timeout=2),
+                            binary_name=session["binary_name"], py_eval_enabled=session.get("py_eval_enabled",False))
             return {"error": f"Instance '{instance_id}' is not a managed idalib session"}
 
         info = self.registry.get_instance(instance_id)

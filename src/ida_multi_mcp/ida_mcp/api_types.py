@@ -504,6 +504,7 @@ def split_stack_local(
     preview: Annotated[bool, "Return the verified result and restore the original settings"] = False,
     use_offset: Annotated[int, "First ctree occurrence on each preview page"] = 0,
     use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
+    boundary: Annotated[str, "assignment, constructor or argument_home"] = "assignment",
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 
@@ -512,6 +513,11 @@ def split_stack_local(
     Preview counts a direct return of the local as a read.
     An unconfirmed split and a preview restore all prior local settings.
     """
+    if boundary in ("constructor", "argument_home"):
+        from .api_workflow import _split_storage
+        return _split_storage(addr, local, at, preview, boundary)
+    if boundary != "assignment":
+        raise IDAError("Expected assignment, constructor or argument_home")
     if use_offset < 0 or not 1 <= use_limit <= 200:
         raise IDAError("Expected use_offset >= 0 and use_limit in 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)
@@ -1044,7 +1050,7 @@ def _global_resize_preview(ea, tif, offset):
             "items": items, "next_offset": stop if stop < extent else None}
 
 
-def _capture_local_names(entries):
+def _capture_local_names(entries, protected=None):
     snapshots = {}
     for entry in entries:
         try:
@@ -1052,13 +1058,43 @@ def _capture_local_names(entries):
             cf.get_pseudocode()
             rows = {}
             for var in cf.get_lvars():
-                rows.setdefault(local_id(entry, var), []).append([var.name, str(var.type())])
+                key = local_id(entry, var)
+                rows.setdefault(key, []).append([var.name, str(var.type())])
+                if protected is not None and not var.is_arg_var and var.has_user_name and var.name:
+                    protected.setdefault(entry, {}).setdefault(key, []).append((var.name, var.width))
             snapshots[entry] = rows
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:
             snapshots[entry] = str(exc)
     return snapshots
+
+
+def _restore_protected(protected):
+    from .api_modify import _rename_local
+    results = []
+    for entry, saved in protected.items():
+        for key, names in saved.items():
+            row = dict(addr=hex(entry), local_id=key, expected=names[0][0])
+            results.append(row)
+            try:
+                cf = decompile_checked(entry, fresh=True)
+                cf.get_pseudocode()
+                matches = [v for v in cf.get_lvars() if local_id(entry, v) == key]
+                if len(names) != 1 or len(matches) != 1 or matches[0].is_arg_var or matches[0].width != names[0][1]:
+                    row["status"] = "missing_or_changed"
+                elif matches[0].name == names[0][0]:
+                    row["status"] = "retained"
+                elif matches[0].has_user_name:
+                    row["status"] = "conflict"
+                else:
+                    _rename_local(entry, key, names[0][0], clear_stale=True)
+                    row["status"] = "restored"
+            except (CancelledError, IDASyncError):
+                raise
+            except Exception as exc:
+                row.update(status="failed", error=str(exc))
+    return results
 
 
 def _compare_local_names(before):
@@ -1173,7 +1209,9 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                                 more_callers = True
                                 break
                             entries.append(caller.start_ea)
-                baseline = _capture_local_names(entries) if edit.get("verify_locals") or caller_limit else None
+                protected = {} if edit.get("preserve_locals") else None
+                baseline = (_capture_local_names(entries, protected) if edit.get("verify_locals")
+                            or protected is not None or caller_limit else None)
                 previous = ida_typeinf.tinfo_t()
                 old_args = ida_typeinf.func_type_data_t()
                 new_args = ida_typeinf.func_type_data_t()
@@ -1197,6 +1235,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     row["stored_signature"] = str(stored) if ida_nalt.get_tinfo(stored, func.start_ea) else None
                     if not row["stored_signature"] or not stored.equals_to(tif):
                         row.update(ok=False, error="Applied function signature differs on readback")
+                    if protected is not None:
+                        row["preserved_locals"] = _restore_protected(protected)
                     if baseline:
                         row.update(local_comparison=_compare_local_names(baseline), more_callers=more_callers)
                 results.append(row)

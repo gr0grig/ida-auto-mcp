@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import ExitStack
 
 import ida_bytes
+import ida_hexrays as hx
 import ida_funcs
 import ida_name
 import ida_nalt
@@ -182,6 +183,21 @@ def _locals(ea, sites, side):
     cf.get_pseudocode()
     indices = {addr: index for index, addr in enumerate(sites)}
     sequence = hashlib.sha256("".join(sites.values()).encode()).hexdigest()
+    from .api_decomp_scan import _children
+    parents = {child.index: item.cexpr for item in cf.treeitems if item.is_expr() for child in _children(item.cexpr)}
+    uses = defaultdict(list)
+    for item in cf.treeitems:
+        if not item.is_expr() or item.op != hx.cot_var:
+            continue
+        expr = item.cexpr
+        parent = parents.get(item.index)
+        if parent is None:
+            continue
+        site = expr.ea if expr.ea != idaapi.BADADDR else parent.ea
+        if site in sites:
+            children = list(_children(parent))
+            position = next((i for i, child in enumerate(children) if child.index == item.index), -1)
+            uses[expr.v.idx].append((sites[site], parent.op, position))
     rows = []
     for v in cf.get_lvars():
         ident = local_id(ea, v)
@@ -201,6 +217,10 @@ def _locals(ea, sites, side):
         keys = [f"{loc}/{v.width}/{delta}/{anchor}"] if anchor else []
         if head in indices:
             keys.append(f"{loc}/{v.width}/{delta}/{sequence}/{indices[head]}")
+        accesses = uses.get(len(rows), [])
+        if len(set(accesses)) >= 2:
+            summary = hashlib.sha256(repr(sorted(accesses)).encode()).hexdigest()
+            keys.append(f"uses/{loc}/{v.width}/{summary}")
         if v.is_arg_var:
             index = list(cf.argidx).index(len(rows))
             keys = [f"argument/{index}/{loc}/{v.width}"]

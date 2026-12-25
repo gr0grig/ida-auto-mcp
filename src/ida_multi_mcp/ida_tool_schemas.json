@@ -566,6 +566,66 @@
     }
   },
   {
+    "name": "apply_call_types",
+    "description": "Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "by_value": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "arg_index": {
+          "type": "integer"
+        },
+        "callee": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "sites": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "apply_header",
     "description": "Apply standalone C function declarations by exact name or explicit name-to-address bindings. Resolve import pointers and chained thunks. Declare dependent types first. Reports each source line and protects existing types by default.",
     "inputSchema": {
@@ -1814,6 +1874,35 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "derive_vtable",
+    "description": "Create a new flat table from an existing typed table. Substitute Derived* for each explicit first receiver argument while preserving remaining parameters and slot offsets. Never overwrite a table.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "derived": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "base",
+        "derived",
+        "name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {
@@ -3509,6 +3598,44 @@
     }
   },
   {
+    "name": "merge_stack_locals",
+    "description": "Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Byte offset shown by stack_frame"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "clear_saved": {
+          "type": "boolean",
+          "description": "Allow clearing saved local overrides within the exact range"
+        }
+      },
+      "required": [
+        "addr",
+        "offset",
+        "name",
+        "ty"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "name_library",
     "description": "Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Install referenced types first.",
     "inputSchema": {
@@ -4975,6 +5102,10 @@
                     "type": "integer",
                     "description": "Reject a global type before writing if its size in bytes differs"
                   },
+                  "preserve_locals": {
+                    "type": "boolean",
+                    "description": "Restore displaced user local names only for unique matching storage, width and definition. Excludes arguments."
+                  },
                   "verify_locals": {
                     "type": "boolean",
                     "description": "Compare local names and types by storage and definition across a prototype edit"
@@ -5051,6 +5182,10 @@
                   "type": "integer",
                   "description": "Reject a global type before writing if its size in bytes differs"
                 },
+                "preserve_locals": {
+                  "type": "boolean",
+                  "description": "Restore displaced user local names only for unique matching storage, width and definition. Excludes arguments."
+                },
                 "verify_locals": {
                   "type": "boolean",
                   "description": "Compare local names and types by storage and definition across a prototype edit"
@@ -5122,6 +5257,35 @@
     }
   },
   {
+    "name": "split_register_local",
+    "description": "Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "local": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "addr",
+        "local",
+        "at"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "split_stack_local",
     "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Preview counts a direct return of the local as a read.\n    An unconfirmed split and a preview restore all prior local settings.",
     "inputSchema": {
@@ -5150,6 +5314,10 @@
         "use_limit": {
           "type": "integer",
           "description": "Occurrences per page with local identity and control flow (1..200)"
+        },
+        "boundary": {
+          "type": "string",
+          "description": "assignment, constructor or argument_home"
         }
       },
       "required": [

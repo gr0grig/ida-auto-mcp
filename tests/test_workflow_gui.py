@@ -137,3 +137,76 @@ def test_fields_and_propagation(build):
         assert suggestions["suggestions"], suggestions
         applied = c.call("auto_rename_locals", addrs=[s["reader"],s["indexed"]], preview=False)
         assert all(r["ok"] for r in applied["results"]), applied
+
+
+def test_merge_frame_and_restore(build):
+    with gui(build("decomp_stack_lifetimes"), create=True) as (c, path):
+        addr = exports(c)["reused"]
+        args = dict(addr=addr, offset=0, name="record", ty="int[2]")
+        rows = c.call("list_locals",addr=addr)["locals"]
+        slot = next(v for v in rows if v["local_id"].endswith(":s4"))
+        c.edit("set_type", edits=dict(addr=addr,kind="local",local_id=slot["local_id"],ty="unsigned int"))
+        plan = c.call("merge_stack_locals",**args)
+        assert plan["saved_overrides"] and len(plan["before"]) == 2, plan
+        merged = c.call("merge_stack_locals", **args, preview=False, clear_saved=True)
+        assert merged["applied"] and merged["local"]["width"] == 8, merged
+        assert c.call("undo_annotations", undo_token=merged["undo_token"])["rolled_back"]
+        assert len(c.call("merge_stack_locals",**args)["before"]) == 2
+        reg = next(v for v in rows if ":r" in v["local_id"])
+        old = c.call("list_locals",addr=addr)
+        trial = c.call("split_register_local", addr=addr, local=reg["local_id"], at=addr)
+        assert not trial["ok"] and old == c.call("list_locals",addr=addr)
+
+
+def test_derived_table_and_preserve(build):
+    with gui(build("decomp_workflow",optimization="/Od"), create=True) as (c, path):
+        s = exports(c)
+        c.declare("struct Base { int tag; };", "struct Child { int tag; int extra; };",
+                  "struct BaseSlots { int (__cdecl *get)(Base *self, int i); };")
+        out = c.call("derive_vtable", base="BaseSlots", derived="Child", name="ChildSlots", preview=False)
+        assert "Child" in out["slots"][0]["type"]
+        addr = s["reader"]
+        v = next(r for r in c.call("list_locals",addr=addr)["locals"] if not r["argument"] and r["name"])
+        changed = c.call("rename",batch={"local":dict(func_addr=addr,old=v["local_id"],new="savedResult")})
+        assert changed["local"][0]["ok"]
+        row, = c.call("set_type", edits=dict(kind="function",addr=s["limit_value"],preserve_locals=True,
+                      signature="int __cdecl target(Base *obj)", caller_limit=2))
+        assert row["ok"] and any(r["expected"]=="savedResult" for r in row["preserved_locals"]),row
+        assert "savedResult" in c.call("decompile",addr=addr)["code"]
+
+
+def test_reregister(build):
+    from ida_multi_mcp.registry import InstanceRegistry
+    with gui(build("decomp_callsite"), create=True) as (c, path):
+        reg = InstanceRegistry()
+        info = reg.get_instance(c.instance)
+        register = c.server.server.registry.methods["tools/call"]
+        args = {k: info[k] for k in ("pid", "port")}
+        res = register("instance_register", args)
+        assert res["structuredContent"]["reused"], res
+        reg.unregister(c.instance)
+        res = register("instance_register", args)
+        assert res["structuredContent"]["instance_id"] == c.instance, res
+        assert not res["structuredContent"]["reused"]
+
+
+def test_reconnect_worker(build):
+    import os
+    import pytest
+    from ida_multi_mcp.idalib_manager import IdalibManager
+    from ida_multi_mcp.registry import InstanceRegistry
+    if not os.getenv("IDA_HEADLESS"):
+        pytest.skip("needs idalib")
+    first = IdalibManager(InstanceRegistry())
+    result = first.spawn_session(str(build("decomp_callsite")), persistent=True)
+    assert "instance_id" in result, result
+    iid = result["instance_id"]
+    second = IdalibManager(InstanceRegistry())
+    try:
+        assert first.close_all_sessions() == 0
+        assert second.get_status(iid)["alive"]
+        assert any(row["instance_id"] == iid for row in second.list_sessions())
+    finally:
+        closed = second.close_session(iid)
+        assert closed.get("ok"), closed
+    assert second.registry.get_instance(iid) is None

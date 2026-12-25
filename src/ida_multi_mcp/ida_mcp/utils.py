@@ -248,6 +248,7 @@ class TypeEdit(TypedDict, total=False):
     signature: Annotated[str, "Function signature (for kind=function)"]
     clear: Annotated[bool, "Remove a stored callsite operand override and verify the removal. Omit ty."]
     expected_size: Annotated[int, "Reject a global type before writing if its size in bytes differs"]
+    preserve_locals: Annotated[bool, "Restore displaced user local names only for unique matching storage, width and definition. Excludes arguments."]
     verify_locals: Annotated[bool, "Compare local names and types by storage and definition across a prototype edit"]
     caller_limit: Annotated[int, "Include up to 20 direct callers in local comparison (0 disables)"]
     variable: Annotated[str, "Local variable name (for kind=local)"]

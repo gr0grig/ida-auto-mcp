@@ -93,7 +93,7 @@ class TestIdalibManagerSpawn:
         assert "error" not in result
         assert "instance_id" in result
         assert result["pid"] == 99999
-        assert result["binary"] == "test.bin"
+        assert result["binary"] == "test.exe"  # worker identity takes precedence over the path
 
         # Verify registered in registry
         info = tmp_registry.get_instance(result["instance_id"])
@@ -260,7 +260,7 @@ class TestIdalibManagerList:
         sessions = mgr.list_sessions()
         assert len(sessions) == 1
         assert sessions[0]["type"] == "idalib"
-        assert sessions[0]["binary_name"] == "test.bin"
+        assert sessions[0]["binary_name"] == "test.exe"
 
 
 class TestIdalibManagerStatus:

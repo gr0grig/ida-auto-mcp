@@ -25,6 +25,8 @@ _PATH = dict(type="string", description="Absolute local .i64 or .idb path")
 _VERSION = dict(type="string", description="IDA version, e.g. 9.2 or 9.5. Defaults to configured installation.")
 _TIMEOUT = dict(type="integer", minimum=1, maximum=240, default=60)
 SCHEMAS = {
+    "instance_register": _schema("instance_register", "Re-register one running local IDA GUI by PID and/or port. Requires a unique IDA listener and consistent loaded input identity.", [],
+                                 pid=dict(type="integer", minimum=1), port=dict(type="integer", minimum=1, maximum=65535)),
     "gui_open": _schema("gui_open", "Open an existing IDB interactively. Wait for the new PID, IDB path and input identity. A timeout leaves the GUI open. Existing sessions are reused by exact path.",
                         ["path"], path=_PATH, version=_VERSION, timeout=_TIMEOUT),
     "idb_verify": _schema("idb_verify", "Check a packed IDB by opening a disposable copy with idat. Optionally compare its stored input digest and function count to an open instance. Does not verify every annotation.",
@@ -168,8 +170,38 @@ def _verify(router, path, exe, timeout, instance_id):
         return dict(data, ok=True, compared=bool(expected), path=str(path))
 
 
+def _register(registry, args):
+    from ..health import _find_ida_listening_ports, query_binary_metadata
+    pid, port = args.get("pid"), args.get("port")
+    if not pid and not port:
+        raise ValueError("Specify a PID or local IDA listener port")
+    matches = {(p,q) for p,q in _find_ida_listening_ports()
+               if (pid is None or pid == p) and (port is None or port == q)}
+    if len(matches) != 1:
+        raise ValueError("Expected one matching local IDA listener. Supply both PID and port.")
+    pid, port = matches.pop()
+    host = "127.0.0.1"
+    metadata = query_binary_metadata(host, port, timeout=3) or {}
+    identity = query_binary_identity(host, port, timeout=3) or {}
+    digest = normalize_fingerprint(identity.get("input_fingerprint"))
+    if not digest or not metadata.get("path") or not metadata.get("module") or metadata["module"] != identity.get("module"):
+        raise ValueError("No matching loaded database and input identity")
+    for iid, info in registry.list_instances().items():
+        if info.get("pid") == pid and info.get("port") == port:
+            if (normalize_fingerprint(info.get("input_fingerprint")) != digest
+                    or Path(info.get("idb_path") or "") != Path(metadata["path"])):
+                raise ValueError("Existing registration differs. Check the owning database first.")
+            return dict(instance_id=iid, reused=True, pid=pid, port=port)
+    iid = registry.register(pid=pid, port=port, host=host, idb_path=metadata["path"],
+                            binary_name=metadata["module"], binary_path=metadata.get("input_file",""),
+                            input_fingerprint=digest, arch=metadata.get("arch","unknown"), type="gui")
+    return dict(instance_id=iid, reused=False, pid=pid, port=port)
+
+
 def dispatch(router, name, args):
     try:
+        if name == "instance_register":
+            return _register(router.registry, args)
         path = Path(args.get("path", ""))
         if not path.is_absolute() or path.drive.startswith("\\\\") or path.suffix.lower() not in {".idb", ".i64"}:
             raise ValueError("Expected an absolute local .i64 or .idb path")
