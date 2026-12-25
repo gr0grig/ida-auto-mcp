@@ -62,7 +62,7 @@ For a sequential transfer, export pages with `name_library(action="export", libr
 
 ### Persistent decompiler edits
 
-The [Hex-Rays callbacks](../src/ida_multi_mcp/ida_mcp/ctree_repairs.py) store checked instructions for reconstructing assignments, separating lifetimes, resolving virtual calls and enforcing call types inside the IDB. The plugin must be loaded on reopen. These operations leave executable bytes unchanged. Use `repair_status(addrs=[...])` to check active and inactive edits against fresh trees. Inline records remain readable. Larger sets use alternating verified storage banks with a 1 MiB encoded limit per function. A changed function byte digest disables the stored reconstruction. Check fresh pseudocode after changes to types or control flow. Keep the undo token for `undo_annotations` in the active session and a separate backup for later recovery. See [headless reopen cases](../tests/test_original_cases.py).
+The [Hex-Rays callbacks](../src/ida_multi_mcp/ida_mcp/ctree_repairs.py) store checked instructions for reconstructing assignments, separating lifetimes, resolving virtual calls and enforcing call types inside the IDB. The plugin must be loaded on reopen. These operations leave executable bytes unchanged. Pass 1–100 nonblank function addresses to [`repair_status`](../src/ida_multi_mcp/ida_mcp/api_scenarios.py) to check active and inactive edits against fresh trees. If the stored record is malformed or a storage bank fails its checksum, the command reports `Cannot load repairs` and leaves the saved data intact. Inline records remain readable. Larger sets use alternating verified storage banks with a 1 MiB encoded limit per function. A changed function byte digest disables the stored reconstruction. Check fresh pseudocode after changes to types or control flow. Keep the undo token for `undo_annotations` in the active session and a separate backup for later recovery. See [headless reopen cases](../tests/test_original_cases.py).
 
 ## Structure and table evidence
 
@@ -152,6 +152,15 @@ The [SDK selection tests](../tests/test_compat_fallbacks.py) include patch versi
 The [annotation tests](../tests/test_recovery_annotations.py) check both unresolved and already recovered pseudocode. Hex-Rays can split a wide store, render a NaN branch or recognize an x87 rounding operation directly. The scanner should report a missing operation only if it is missing from that ctree. The tests also check XADD zero tests, vector overlap previews and invalid-name handling when the kernel permits angle brackets in decorated symbols.
 
 ## Implementation and regression tests
+
+Run `python -m pytest -q tests/test_new_tools_headless.py` with the environment below for each release. The [11 headless cases](../tests/test_new_tools_headless.py) use disposable x86 and x64 inputs and check the selected SDK adapter, MCP discovery and calls through the central server. The matrix covers IDA Pro 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5 on Windows.
+
+| Tools | Checks |
+| --- | --- |
+| `search_structs`, `table_convention` | Find structures and unions, filter callback fields by calling convention, preserve the layout and undo the edit. |
+| `join_string_items`, `cpp_metadata` | Check UTF-8 across item boundaries, preserve existing names and comments, reject incompatible metadata and recheck saved types after reopening. |
+| `reconstruct_stack_store`, `resolve_virtual_call`, `repair_status` | Reject partial batches and mismatched signatures. Verify the resulting pseudocode, undo, persistence, changes to function bytes, address limits and damaged records. |
+| `audit_vtables`, `review_drafts` | Check conflicting slot evidence, stale findings, duplicate requests and UTF-8 templates without saving a review. |
 
 The [coverage tools](../src/ida_multi_mcp/ida_mcp/api_coverage.py), [MSVC plans](../src/ida_multi_mcp/ida_mcp/cpp_metadata.py), [register flow](../src/ida_multi_mcp/ida_mcp/register_flow.py), [workflow tools](../src/ida_multi_mcp/ida_mcp/api_workflow.py), [format readers](../src/ida_multi_mcp/ida_mcp/api_formats.py), [machine evidence](../src/ida_multi_mcp/ida_mcp/recovery_evidence.py) and [central server](../src/ida_multi_mcp/server.py) implement these paths. The [workflow suite](../tests/test_workflow_gui.py) uses [MSVC fixtures](../tests/fixtures/decomp_workflow.c) and isolated registries. It exercises IDA Pro 9.2 and 9.5 on Windows. The [scan tests](../tests/test_recovery_scan_rules.py) cover pagination and false-positive controls. The [extended checks](../tests/test_recovery_extended_gui.py) cover typed transfers, stack stores, management and SDK readback. The [compiler matrix](compiler-test-matrix.md) is a separate group.
 

@@ -37,14 +37,48 @@ def _storage(ea, create=False):
     return ida_netnode.netnode(f"{_NODE}.{ea:x}", 0, create)
 
 
+_RECORD_FIELDS = {
+    "virtual": {"table": str},
+    "registers": {"name": str, "local": str, "type": str},
+    "calls": {"type": str},
+    "stores": {"anchor": str, "stack": int, "offset": int, "width": int, "type": str},
+}
+
+
+def _checked_records(info):
+    """Validate both inline and banked records before passing them to Hex-Rays."""
+    if not isinstance(info, dict) or not isinstance(info.get("digest"), str):
+        raise ValueError("Invalid repair directory")
+    digest = info["digest"]
+    if len(digest) != 64 or len(bytes.fromhex(digest)) != 32:
+        raise ValueError("Invalid repair digest")
+    for kind, fields in _RECORD_FIELDS.items():
+        records = info.get(kind, {})
+        if not isinstance(records, dict):
+            raise ValueError(f"Invalid {kind} collection")
+        for key, record in records.items():
+            if (
+                not isinstance(record, dict)
+                or record.get("site") != key
+                or not 0 <= int(key, 0) < ida_idaapi.BADADDR
+                or any(type(record.get(field)) is not typ for field, typ in fields.items())
+            ):
+                raise ValueError(f"Invalid {kind} record")
+            if kind == "stores" and (
+                not 0 <= int(record["anchor"], 0) < ida_idaapi.BADADDR or record["width"] not in (1, 2, 4, 8)
+            ):
+                raise ValueError("Invalid store range")
+    return info
+
+
 def _read(ea, strict=False):
     try:
         raw = ida_netnode.netnode(_NODE).supval(ea, "R")
         if not raw:
             return {}
         info = json.loads(raw)
-        if "bank" not in info:
-            return info
+        if not isinstance(info, dict) or "bank" not in info:
+            return _checked_records(info)
         bank = info["bank"]
         node = _storage(ea)
         if bank not in ("B", "C") or not 0 < node.blobsize(0, bank) <= _LIMIT:
@@ -52,7 +86,7 @@ def _read(ea, strict=False):
         blob = node.getblob(0, bank)
         if not blob or hashlib.sha256(blob).hexdigest() != info["sha256"]:
             raise ValueError("Repair checksum mismatch")
-        return json.loads(blob)
+        return _checked_records(json.loads(blob))
     except (ValueError, TypeError, KeyError, RuntimeError) as exc:
         if strict:
             raise IDAError(f"Cannot load repairs for {ea:#x}: {exc}") from exc

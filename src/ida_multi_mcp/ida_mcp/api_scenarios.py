@@ -198,9 +198,14 @@ def resolve_virtual_call(site: str, table: str, preview: bool = True) -> dict:
 @idasync
 def repair_status(addrs: str | list[str]) -> dict:
     """Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Requires the plugin after reopening. Does not rewrite the saved records."""
-    from . import api_workflow,ctree_repairs
-    entries, more=api_workflow._entries(addrs,0,100)
-    if more or not addrs:
+    from . import api_workflow, ctree_repairs
+
+    items = [addrs] if isinstance(addrs, str) else addrs
+    if not 1 <= len(items) <= 100 or any(not item.strip() for item in items):
         raise IDAError("Select 1..100 functions")
-    rows=[ctree_repairs.status(ea) for ea in entries]
+    entries, _ = api_workflow._entries(items, 0, 100)
+    rows = []
+    for ea in entries:
+        operation_progress(ea)
+        rows.append(ctree_repairs.status(ea))
     return dict(rows=rows, inactive=sum(len(r["inactive"]) for r in rows))
