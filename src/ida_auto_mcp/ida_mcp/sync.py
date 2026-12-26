@@ -346,10 +346,14 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 from .data_guard import protect_records, _Created, _Records
                 hook_codes += (_Created.make_data.__code__, _Records.ev_undefine.__code__)
                 _execution.protected_types = True
+                result = None
+                guard_failed = False
                 def guarded():
+                    nonlocal result
                     try:
                         _execution.protected_types = False
-                        return ff()
+                        result = ff()
+                        return result
                     finally:
                         # The postcondition check owns native hooks. Never
                         # interrupt unhook or recovery from the profile hook.
@@ -357,20 +361,39 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 report = None
                 try:
                     result = protect_records(guarded)
-                    if absolute is not None and isinstance(result, list) and result:
-                        rolled = all(row.get("rolled_back") for row in result)
-                        applied = all(row.get("ok") for row in result)
-                        outcome.update(status="rolled_back" if rolled else "applied" if applied else "check_required",
-                                       applied=False if rolled else True if applied else None,
-                                       rolled_back=True if rolled else False if applied else None,
-                                       total=len(result), timeout_at=result[0].get("timeout_at"))
                     rows = result if isinstance(result, list) else (result,)
                     report = next((r["data_integrity"] for r in rows
                                    if isinstance(r, dict) and r.get("data_integrity")), None)
                 except Exception as exc:
+                    guard_failed = True
                     report = getattr(exc, "data_integrity", None)
                     raise
                 finally:
+                    if absolute is not None and isinstance(result, list) and result:
+                        rolled = all(row.get("rolled_back") for row in result)
+                        applied = all(row.get("ok") for row in result)
+                        token = result[0].get("undo_token")
+                        if token and (guard_failed or cancel_event.is_set() or time.monotonic() >= deadline):
+                            # Native type propagation runs after the transaction
+                            # body and may consume the remaining deadline.
+                            from .api_recovery import _undo
+                            try:
+                                rolled = bool(_undo(token))
+                            except Exception as exc:
+                                outcome["rollback_error"] = str(exc)[:180]
+                            applied = False
+                            for row in result:
+                                row.pop("stored_signature", None)
+                                row.pop("undo_token", None)
+                                row.update(ok=False, rolled_back=rolled, applied=False if rolled else None,
+                                           timed_out=time.monotonic() >= deadline, status="interrupted",
+                                           partial=not rolled, error="Protected edit interrupted during type propagation")
+                        outcome.update(status="rolled_back" if rolled else "applied" if applied else "check_required",
+                                       applied=False if rolled else True if applied else None,
+                                       rolled_back=True if rolled else False if applied else None,
+                                       total=len(result), timeout_at=result[0].get("timeout_at"),
+                                       timed_out=bool(result[0].get("timed_out")),
+                                       cancelled=bool(cancel_event.is_set() or result[0].get("cancelled")))
                     if report and (report.get("mismatches") or report.get("complete") is False):
                         outcome.update(status="integrity_failed", integrity_failed=True,
                                        mismatches=report.get("mismatches"), complete=report.get("complete"))

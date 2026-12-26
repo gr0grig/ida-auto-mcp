@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.23](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.24](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -215,3 +215,9 @@ The [live tests](../tests/test_review_followup.py) inject a delayed return after
 The GUI saved five reviews at 0x1802EBC50. IDA Library reopened a byte copy with the same five IDs and notes, all still accepted. The two callback locals at 0x1803A47C0 and 0x1803A5200 kept their findings after a review and save while the visible page digest changed. The 42-item RTTI and EH case ran with queued analysis and timeouts. The persistent Python context survived a failed registry read on a copy of ctc.dll.
 
 For the deleted snapshot in incident 44, the test opened a surviving copy five times with idat, injected truncation, then required both idat and a persistent IDA Library worker to identify the truncated section. The control case opened six times and then loaded in IDA Library. This establishes how the diagnostic handles known damage. The cause of the historical failure remains unknown.
+
+### Deadline and output checks in 1.24
+
+Protected prototype edits check cancellation and the deadline around the undo checkpoint, cache refresh, commit and subsequent analysis. If the reply is pending, match its operation ID against `operation_status.recent_type_operations`. Check the rollback and integrity fields independently. A completed undo does not certify that propagation succeeded.
+
+A capped `decomp_scan` reply retains complete rows, totals, the page digest and a cache ID. Read the cached JSON from offset zero if no row fits. Otherwise exhaust the finding cursor on this same page. A capped `recovery_stats` reply points to the complete cached counts. The data guard reports lost declarations and stale structure types even on same-width replacements. See the [incident regressions](../tests/test_audit_123.py).

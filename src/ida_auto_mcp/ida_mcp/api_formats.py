@@ -31,20 +31,28 @@ def _bytes(ea, size):
     return data
 
 
-def _undoable(result, apply):
+def _undoable(result, apply, *, checkpoint=None):
     import ida_undo
 
     token = "ida-auto-mcp-" + uuid.uuid4().hex
     if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
+    finished = None
     try:
+        if checkpoint:
+            checkpoint()
         apply()
         api_types._invalidate_type_users()
-        return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token))
+        if checkpoint:
+            checkpoint()
+        finished = compat.SDK.finish_undo(ida_undo, token)
+        if checkpoint:
+            checkpoint()
+        return dict(result, applied=True, undo_token=finished)
     except BaseException as exc:
-        rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(
-            ida_undo
-        ) and api_recovery._undo(token)
+        if finished is None:
+            finished = compat.SDK.finish_undo(ida_undo, token)
+        rolled_back = finished == token == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         if isinstance(exc, (ValueError, RuntimeError, IDAError)):
             return dict(result, applied=False, reason=str(exc), rolled_back=rolled_back)
         raise

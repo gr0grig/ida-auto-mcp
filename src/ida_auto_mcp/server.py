@@ -192,6 +192,49 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _scan_summary(value, limit, cache_id, offset):
+    """Truncate only between complete rows. Keep original totals and cursors."""
+    rows = value["findings"]
+    result = dict(value, partial=True, truncated=True, cache_id=cache_id, findings=[])
+    if len(_json_text(result)) + 160 > limit:
+        # Keep the digest of the *whole* page, never a prefix of a hash.
+        result.pop("ctree_digests", None)
+    if len(_json_text(result)) + 160 > limit:
+        for key in ("errors", "unstable_functions", "changed_ctrees", "changed_findings"):
+            if result.get(key):
+                result[key + "_total"] = len(result[key])
+                result[key] = []
+    if len(_json_text(result)) + 160 > limit:
+        result.pop("unreviewed_by_rule", None)
+        if result.get("counts"):
+            result.update(counts={}, counts_omitted=True)
+    if len(_json_text(result)) + 125 > limit:
+        for key in ("cache_mode", "primed_functions", "reviewed_omitted", "legacy_reopened",
+                    "unstable_functions", "changed_ctrees", "changed_findings", "rules_version"):
+            result.pop(key, None)
+    remaining = limit - len(_json_text(result)) - 125
+    for row in rows:
+        cost = len(_json_text(row)) + 1
+        if remaining < cost:
+            break
+        result["findings"].append(row)
+        remaining -= cost
+    n = len(result["findings"])
+    if n < len(rows):
+        if n:
+            result.update(next_finding_offset=offset+n,
+                          coverage_warning="Resume at next_finding_offset on this page or read cache_id from offset 0.")
+        else:
+            result.update(next_finding_offset=None, next_offset=None,
+                          coverage_warning="No row fits. Retry with max_output_chars=0 or read cache_id from offset 0.")
+            for key in ("next_code_start", "next_global_start"):
+                if key in result:
+                    result[key] = None
+    else:
+        result["coverage_warning"] = "Read cache_id from offset 0 for complete page metadata."
+    return result
+
+
 def _write_summary(name, value, limit, cache_id):
     """Keep write outcomes parseable even when a single detail exceeds the budget."""
     rows = value.get("result") if isinstance(value, dict) else value
@@ -204,7 +247,7 @@ def _write_summary(name, value, limit, cache_id):
         if not failure and not report.get("affected"):
             continue
         brief = {k: report[k] for k in ("complete", "checked", "affected", "protected", "mismatches") if k in report}
-        brief["examples"] = [{k: ex[k] for k in ("addr", "declared", "physical", "restored") if k in ex}
+        brief["examples"] = [{k: ex[k] for k in ("addr", "declared", "physical", "restored", "declaration_lost") if k in ex}
                              for ex in report.get("examples", [])[:1]]
         if report.get("error"):
             brief["error"] = str(report["error"])[:100]
@@ -681,7 +724,13 @@ class IdaAutoMcpServer:
                     instance_id = arguments.get("instance_id") or "unknown"
                     cache_id = cache.store(structured_text, tool_name=name, instance_id=instance_id)
 
-                    summary = _write_summary(name, structured, max_output, cache_id)
+                    if name == "decomp_scan" and isinstance(structured, dict) and "findings" in structured:
+                        summary = _scan_summary(structured, max_output, cache_id, arguments.get("finding_offset", 0))
+                    elif name == "recovery_stats" and isinstance(structured, dict):
+                        summary = dict(partial=True, complete=False, truncated=True, cache_id=cache_id,
+                                       coverage_warning="Read cache_id from offset 0 for complete counts and resume state.")
+                    else:
+                        summary = _write_summary(name, structured, max_output, cache_id)
                     if summary is not None:
                         return {"content": [{"type": "text", "text": _json_text(summary)}] + analysis_note,
                                 "structuredContent": summary, "isError": False}

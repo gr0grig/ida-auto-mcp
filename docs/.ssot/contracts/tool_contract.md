@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.23
+Version: v1.24
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.

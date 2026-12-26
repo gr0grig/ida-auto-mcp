@@ -1142,7 +1142,10 @@ def test_cancel_protected_callers(copy_case):
         response = f.result(timeout=100)
         assert response.get("isError") and "cancel" in str(response).lower(), str(response)[:500]
         assert signatures() == before
-        assert not c.call("operation_status")["operations"]
+        final = c.call("operation_status")
+        assert not final["operations"]
+        op=next(r for r in final["recent_type_operations"] if r["operation_id"]==active["operation_id"])
+        assert op["cancelled"] and op["rolled_back"] and op["applied"] is False,op
 
 
 def test_28_timeout(copy_case):

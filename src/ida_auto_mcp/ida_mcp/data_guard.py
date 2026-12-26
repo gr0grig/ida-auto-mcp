@@ -81,7 +81,12 @@ class _Records(ida_idp.IDP_Hooks):
         if ea not in self.before and b.is_struct(b.get_flags(ea)):
             t = ti.tinfo_t()
             size = b.get_item_size(ea)
-            if ida_nalt.get_tinfo(t, ea) and t.is_udt() and t.get_size() == size:
+            # A script can clear semantic tinfo before undefining the
+            # physical UDT. Retain the layout even in this order.
+            tid = ida_nalt.get_strid(ea)
+            if not ida_nalt.get_tinfo(t, ea):
+                t.get_type_by_tid(tid)
+            if t.is_udt() and t.get_size() == size:
                 comments = _comments(ea, size) if size <= 65536 else {}
                 if self.created.draining or ida_auto.get_auto_state() != ida_auto.AU_NONE:
                     self.created.auto.add(ea)
@@ -192,17 +197,23 @@ def protect_records(call):
                 current = ti.tinfo_t()
                 actual = b.get_item_size(ea)
                 if actual >= size:
-                    if ea in created.auto and (actual != size or b.get_item_head(ea) != ea
-                            or not b.is_struct(b.get_flags(ea)) or ida_nalt.get_strid(ea) != tid
-                            or not ida_nalt.get_tinfo(current, ea) or str(current) != name):
+                    struct = b.is_struct(b.get_flags(ea))
+                    typed = ida_nalt.get_tinfo(current, ea)
+                    same = typed and str(current) == name
+                    bad_layout = (b.get_item_head(ea) != ea or (typed and current.get_size() != actual)
+                                  or (same and (not struct or actual != size or ida_nalt.get_strid(ea) != tid)))
+                    if (not struct and not typed) or bad_layout or (ea in created.auto and not same):
                         changed.append(dict(addr=hex(ea), type=name, declared=size, physical=actual,
-                                            restored=False, error="Autoanalysis replaced the original structure"))
+                                            restored=False, declaration_lost=not typed,
+                                            error="Replaced structure has inconsistent layout or lost its declaration"))
                     continue
                 row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
-                if (b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)
-                        or str(current) != name or current.get_size() != size):
-                    if ea in created.auto:
-                        changed.append(dict(row, error="Autoanalysis changed or removed the original declaration"))
+                if b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea):
+                    changed.append(dict(row, declaration_lost=True, error="Original structure declaration lost"))
+                    continue
+                if str(current) != name or current.get_size() != size:
+                    if ea in created.auto or current.get_size() != actual:
+                        changed.append(dict(row, error="Original declaration replaced or physical size inconsistent"))
                     continue
                 row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)
             except Exception as exc:

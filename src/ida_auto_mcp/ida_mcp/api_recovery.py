@@ -236,9 +236,14 @@ def _undo(token):
     compat.SDK.finish_undo(ida_undo, None)
     ok = ida_undo.perform_undo()
     if ok:
-        api_core.invalidate_funcs_cache()
-        api_core.invalidate_globals_cache()
-        api_types._invalidate_type_users()
+        # A cache refresh failure cannot undo the native undo itself.
+        for refresh in (api_core.invalidate_funcs_cache, api_core.invalidate_globals_cache,
+                        api_types._invalidate_type_users):
+            try:
+                refresh()
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Cache refresh failed after undo")
     return ok
 
 

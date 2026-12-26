@@ -1684,23 +1684,37 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         rows = []
 
         timed_out = None
+        cancelled = False
         begin_protected_types()
 
-        def checked():
-            nonlocal timed_out
+        def checkpoint(action=None):
+            nonlocal timed_out, cancelled
             try:
-                _edit_types(edits, in_transaction=True, results=rows)
+                if action:
+                    action()
                 check_type_budget()
+            except CancelledError as exc:
+                # The sync layer delivers cancellation after retaining the
+                # transaction outcome, even when the response is discarded.
+                cancelled = True
+                raise IDAError(str(exc)) from exc
             except IDASyncError as exc:
                 if "timed out" not in str(exc):
                     raise
                 timed_out = min(len(rows), len(edits) - 1)
                 raise IDAError(str(exc)) from exc
+
+        def checked():
+            checkpoint(lambda: _edit_types(edits, in_transaction=True, results=rows))
             for index, row in enumerate(rows):
                 if not row.get("ok"):
                     raise IDAError(f"Protected batch failed at item {index}: {row.get('error') or 'verification failed'}")
 
-        state = _undoable({}, checked)
+        state = _undoable({}, checked, checkpoint=checkpoint)
+        if cancelled:
+            return [dict(edit=e, ok=False, status="cancelled", cancelled=True,
+                         rolled_back=state["rolled_back"], applied=False if state["rolled_back"] else None,
+                         error=state["reason"]) for e in edits]
         if timed_out is not None:
             rows.extend(dict(edit=e) for e in edits[len(rows):])
             for i, row in enumerate(rows):
