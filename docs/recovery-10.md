@@ -86,3 +86,9 @@ The original damaged snapshots from incidents 12 and 44 had been deleted. Reprod
 [rename](../src/ida_auto_mcp/ida_mcp/api_modify.py) now participates in [record protection](../src/ida_auto_mcp/ida_mcp/data_guard.py). [Argument synchronization](../src/ida_auto_mcp/ida_mcp/api_types.py) preserves explicit argument types across prototype writes and supports clearing a saved argument name. An explicit type moved to a stored prototype may no longer require a separate Hex-Rays override.
 
 [Report reproductions](../tests/test_review_10_cases.py) start with a mismatched prototype and rename directly. The 42-record check runs with an empty queue, pending work before type propagation and pending work on a structure before creation. Disabled or interrupted propagation cannot report verified success.
+
+## 1.10 - repeatable first scans
+
+[decomp_scan](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) primes selected entries and up to 256 related functions in address order for ordinary fresh all-rules calls. The search considers callers, callees and shared data with up to 32 references. Broad scans prime the IDB once. Resume a timed-out page at its returned offset. Use stabilize=true for full priming of a selected page, stabilize=false to opt out and verify_stability=true to compare two fresh inspections. A neighborhood cannot guarantee independence from every distant guess.
+
+[Name reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) accept equivalent inferred integer array views including multidimensional buffers only when the old full entity matches. [Pointer roles](../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) distinguish indexing and tail linking from conflicting register lifetimes. Exact type_conflict requests include these remnants. The layout group hides them by default. Set IDA_MCP_BACKUPS alongside IDA_MCP_CASES for the nine reported sites in six module backups.

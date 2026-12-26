@@ -31,7 +31,7 @@ def scanner(monkeypatch):
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
     monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
-    bindings = dict(_rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
+    bindings = dict(_prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
                     CancelledError=Cancelled, IDASyncError=TimedOut, parse_address=lambda addr: int(addr, 16),
                     _select=lambda kinds, remnants: ({"placeholder_name"}, set()), DATA_AUDIT=set(),
                     operation_progress=lambda *args, **kwargs: None, time=Obj(monotonic=lambda: 0),
@@ -184,10 +184,10 @@ def test_vector_loop_requires_proven_step(step, expected):
 def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, second, expected):
     path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "repeated_pointers"]
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in {"repeated_pointers", "_uncast", "_indexed_role", "_tail_link"}]
     env = dict(__package__="fixture", ida_idaapi=Obj(BADADDR=-1),
-               h=Obj(cot_asg=1,cot_var=2,cot_cast=3,get_mreg_name=lambda *args: "rcx"),
-               _branch_uses=lambda *args: ([],0,[(None,8)]))
+               h=Obj(cot_asg=1,cot_var=2,cot_cast=3,cot_call=4,cot_ref=5,cot_add=6,get_mreg_name=lambda *args: "rcx"),
+               _branch_uses=lambda *args: ([Obj(cexpr=Obj(ea=16))],0,[(None,8)]))
     monkeypatch.setitem(sys.modules, "fixture.utils", Obj(local_id=lambda *args: "v1"))
     monkeypatch.setitem(sys.modules, "fixture.recovery_evidence", Obj(block_copy_offsets=lambda *args: None))
     monkeypatch.setitem(sys.modules, "ida_lines", Obj(tag_remove=lambda s:s))
@@ -199,3 +199,31 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
     cf = Obj(entry_ea=8,get_lvars=lambda:[var],
              treeitems=[expr(8, "factory(1)" if expected else "_errno()"),expr(16, second)])
     assert bool(list(env["repeated_pointers"](cf))) == expected
+
+
+def test_pointer_roles_preserve_cast_type_and_require_saved_result():
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+            and node.name in {"_uncast", "_indexed_role", "_tail_link"}]
+    h = Obj(cot_var=1, cot_cast=2, cot_idx=3, cot_call=4, cot_memptr=5, cot_memref=6,
+            cot_ref=7, cot_add=8, cot_num=9, cot_asg=10)
+    env = dict(h=h, ida_idaapi=Obj(BADADDR=2**64 - 1))
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
+    def var(i):
+        return Obj(op=h.cot_var, v=Obj(idx=i))
+    tail = Obj(op=h.cot_memptr, x=var(1), m=8)
+    def indexed(name):
+        class Pointer(Obj):
+            def __str__(self):
+                return self.name
+        ptr = Pointer(name=name, is_ptr=lambda: True, get_pointed_object=lambda: Obj(get_size=lambda: 8))
+        return env["_indexed_role"](Obj(op=h.cot_add, x=Obj(op=h.cot_cast, x=tail, type=ptr),
+                                        y=var(2), type="void *"))
+    assert indexed("A *") != indexed("B *")
+    first = Obj(ea=1, y=Obj(op=h.cot_call))
+    last = Obj(ea=2, y=tail)
+    link = Obj(op=h.cot_asg, x=Obj(op=h.cot_idx, x=var(3), y=Obj(op=h.cot_num, numval=lambda: 1)), y=var(4))
+    update = Obj(op=h.cot_asg, x=tail, y=var(4))
+    block = [Obj(cexpr=e) for e in [last, link, update]]
+    assert not env["_tail_link"](Obj(treeitems=[]), [first, last], (block, 0, [8]), 3)

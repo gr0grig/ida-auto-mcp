@@ -90,6 +90,36 @@ def _variation(previous, current):
         return "Inferred local types changed with unchanged bytes, names and explicit local types. Recheck fresh ctrees."
 
 
+def _array_bytes(text):
+    """Recognize integer buffers only. Never parse review text as a declaration."""
+    if len(text) > 512:
+        return None
+    match = re.fullmatch(r"\s*([\w: ]+?)\s*((?:\[\s*\d{1,10}\s*\]\s*)+)", text)
+    if not match:
+        return None
+    token = " ".join(x for x in match[1].split() if x not in ("const", "volatile"))
+    width = {"_BYTE": 1, "_WORD": 2, "_DWORD": 4, "_QWORD": 8, "_OWORD": 16,
+             "_YMMWORD": 32, "_ZMMWORD": 64, "char": 1, "short": 2, "short int": 2,
+             "long long": 8, "long long int": 8}.get(re.sub(r"^(un)?signed ", "", token))
+    fixed = re.fullmatch(r"(?:(?:un)?signed )?(?:__)?u?int(8|16|32|64|128)(?:_t)?", token)
+    if fixed:
+        width = int(fixed[1]) // 8
+    if width is None:
+        typ = ida_typeinf.tinfo_t()
+        if typ.get_named_type(None, token) and typ.is_integral():
+            width = typ.get_size()
+        elif re.fullmatch(r"(?:(?:un)?signed )?(?:int|long(?: int)?)|(?:un)?signed", token):
+            import ida_ida
+            width = ida_ida.inf_get_cc_size_l() if "long" in token else ida_ida.inf_get_cc_size_i()
+    if not width or width > 64:
+        return None
+    for count in re.findall(r"\d+", match[2]):
+        width *= int(count)
+        if not 0 < width < 2**32:
+            return None
+    return width
+
+
 def _previous_array_view(cf, packed, state, records):
     """Prove an old review differs only by an equal-size inferred array view.
 
@@ -100,7 +130,6 @@ def _previous_array_view(cf, packed, state, records):
     from .utils import local_id
     locals_ = json.loads(zlib.decompress(packed))
     evidence = {}
-    widths = dict(BYTE=1, WORD=2, DWORD=4, QWORD=8, OWORD=16, YMMWORD=32)
     for record in records:
         row = record["finding"]
         index = re.fullmatch(r"lvar (\d+)", row.get("subject", ""))
@@ -108,12 +137,11 @@ def _previous_array_view(cf, packed, state, records):
             continue
         var = cf.get_lvars()[int(index[1])]
         key = local_id(cf.entry_ea, var)
-        old = row["evidence"].removeprefix(var.name + ": ")
-        old_view = re.fullmatch(r"_(\w+)\[(\d+)\]", old)
-        new_view = re.fullmatch(r"_(\w+)\[(\d+)\]", str(var.type()))
-        if (var.has_user_type or not old_view or not new_view or old == str(var.type())
-                or len(locals_.get(key, [])) != 1
-                or any(widths.get(m[1], 0) * int(m[2]) != var.width for m in (old_view, new_view))):
+        prefix = (var.name or "(unnamed)") + ": "
+        old = row["evidence"].removeprefix(prefix)
+        if (var.has_user_type or old == str(var.type()) or not row["evidence"].startswith(prefix)
+                or len(locals_.get(key, [])) != 1 or locals_[key][0]["user_type"]
+                or not _array_bytes(old) == var.width == _array_bytes(str(var.type()))):
             continue
         locals_[key][0]["type"] = old
         evidence[_key(row)] = row["evidence"]
@@ -207,7 +235,7 @@ class ReviewFilter:
         self._by_scope = None
         for record in self.records.values():
             old = record["finding"]
-            if (old.get("rule") == "local_name" and old.get("function")
+            if (old.get("rule") in {"local_name", "argument_name"} and old.get("function")
                     and record.get("components") and "[" in old.get("evidence", "")):
                 self.cache.setdefault(("prior_arrays", int(old["function"], 16)), []).append(record)
 
@@ -257,7 +285,7 @@ class ReviewFilter:
                         alternate["evidence"] = hashlib.sha256(json.dumps([evidence[key], row["status"]]).encode()).hexdigest()
                     accepted = alternate == previous
                     if accepted:
-                        row["decompiler_variation"] = "Only the inferred array element width changed. Previous entity verified."
+                        row["decompiler_variation"] = "Only the inferred array view changed. Previous entity verified."
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))

@@ -441,11 +441,84 @@ def _branch_uses(cf, idx, site):
         return block, i, uses
 
 
+def _uncast(e):
+    while e.op == h.cot_cast:
+        e = e.x
+    return e
+
+
+def _indexed_role(expr):
+    """Match an indexed collection, keeping base, field, stride and bias."""
+    node = _uncast(expr)
+    if node.op == h.cot_ref and node.x.op == h.cot_idx:
+        node = node.x
+    elif node.op != h.cot_add:
+        return None
+    base, index = _uncast(node.x), _uncast(node.y)
+    field = None
+    if base.op in (h.cot_memptr, h.cot_memref):
+        field = (base.op, base.m)
+        base = _uncast(base.x)
+    if base.op != h.cot_var or not node.x.type.is_ptr():
+        return None
+    stride = node.x.type.get_pointed_object().get_size()
+    if not 0 < stride < ida_idaapi.BADADDR:
+        return None
+    bias = 0
+    mode = "index"
+    if index.op == h.cot_num:
+        mode = "start"
+        bias = index.numval()
+    elif index.op == h.cot_add and index.y.op == h.cot_num:
+        mode = "step"
+        bias = index.y.numval()
+        index = _uncast(index.x)
+        if index.op not in (h.cot_preinc, h.cot_postinc) or index.x.op != h.cot_var:
+            return None
+    elif index.op != h.cot_var or field is None:
+        return None
+    return mode, (base.v.idx, field, str(node.x.type), stride, bias, str(expr.type))
+
+
+def _tail_link(cf, assignments, found, idx):
+    """Prove oldTail[link] = savedNew, owner.tail = savedNew."""
+    if len(assignments) != 2:
+        return False
+    first, last = sorted(assignments, key=lambda a: a.ea)
+    block, i, uses = found
+    if (block[i].cexpr.ea != last.ea or len(uses) != 1 or i + 2 >= len(block)
+            or _uncast(first.y).op != h.cot_call):
+        return False
+    tail = _uncast(last.y)
+    if tail.op != h.cot_memptr or tail.x.op != h.cot_var:
+        return False
+    link, update = block[i + 1].cexpr, block[i + 2].cexpr
+    if (link.op != h.cot_asg or link.x.op != h.cot_idx or link.x.x.op != h.cot_var
+            or link.x.x.v.idx != idx or link.x.y.op != h.cot_num or link.x.y.numval() != 1
+            or update.op != h.cot_asg or update.x.op != tail.op or update.x.m != tail.m
+            or update.x.x.op != h.cot_var or update.x.x.v.idx != tail.x.v.idx):
+        return False
+    lhs, rhs = _uncast(link.y), _uncast(update.y)
+    if not (lhs.op == rhs.op == h.cot_var and lhs.v.idx == rhs.v.idx != idx):
+        return False
+    # The saved node must be a unique direct copy of the allocation result
+    # in the very next statement. An unrelated value is a different role.
+    writes = [item.cexpr for item in cf.treeitems if item.op == h.cot_asg
+              and item.cexpr.x.op == h.cot_var and item.cexpr.x.v.idx == lhs.v.idx]
+    if len(writes) != 1 or writes[0].y.op != h.cot_var or writes[0].y.v.idx != idx:
+        return False
+    _, blocks = _tree_items(cf)
+    return any(st.op == h.cit_expr and st.cexpr.index == first.index and j + 1 < len(body)
+               and body[j + 1].op == h.cit_expr and body[j + 1].cexpr.index == writes[0].index
+               for body in blocks for j, st in enumerate(body))
+
+
 def repeated_pointers(cf):
     from .utils import local_id
 
     by_var = {}
     sources = {}
+    assignments = {}
     discriminators = set()
     for item in cf.treeitems:
         if item.op != h.cot_asg:
@@ -467,22 +540,34 @@ def repeated_pointers(cf):
                 discriminators.add((a.x.v.idx, a.ea))
                 continue
             sources.setdefault(a.x.v.idx, []).append(source)
+            assignments.setdefault(a.x.v.idx, []).append(a)
     for idx, sites in by_var.items():
         var = cf.get_lvars()[idx]
         if len(sites) < 2 or not var.is_reg1() or var.is_arg_var:
             continue
+        values = sources.get(idx, ())
+        same = len(values) >= 2 and len(set(values)) == 1
+        indexed = False
+        if not same and len(values) == len(sites):
+            roles = {_indexed_role(a.y) for a in assignments[idx]}
+            if None not in roles and len({key for _, key in roles}) == 1:
+                indexed = {mode for mode, _ in roles} in ({"index"}, {"start", "step"})
         for site in sorted(set(sites))[1:]:
             found = _branch_uses(cf, idx, site)
             if found:
                 from .recovery_evidence import block_copy_offsets
                 reg = h.get_mreg_name(var.get_reg1(), var.width)
                 copy_offsets = block_copy_offsets(site, reg)
-                values = sources.get(idx, ())
-                if (not copy_offsets and (idx, site) not in discriminators and len(values) >= 2
-                        and len(set(values)) == 1):
+                if not copy_offsets and (idx, site) not in discriminators and same:
                     continue
+                role = None
+                if not copy_offsets and len(values) == len(sites):
+                    if indexed:
+                        role = "Indexed accesses to the same collection"
+                    elif _tail_link(cf, assignments[idx], found, idx):
+                        role = "Tail link and owner update use the same node"
                 yield dict(
-                    local=local_id(cf.entry_ea, var),
+                    role=role, local=local_id(cf.entry_ea, var),
                     site=hex(site),
                     register=reg, block_copy=bool(copy_offsets),
                     offsets=copy_offsets or sorted({n for _, n in found[2]}),

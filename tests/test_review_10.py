@@ -293,3 +293,51 @@ def test_pending_types_never_report_success_when_analysis_cannot_finish(enabled)
     assert auto.auto_wait.called == enabled
     watch.unhook.assert_called_once()
     created.unhook.assert_called_once()
+
+
+@pytest.mark.parametrize("old, width, explicit, accept", [
+    ("_OWORD[64]", 1024, False, True),
+    ("unsigned __int64[128]", 1024, False, True),
+    ("const uint32_t [16][16]", 1024, False, True),
+    ("unsigned char[1024]", 1024, False, True),
+    ("unsigned char[1023]", 1024, False, False),
+    ("unsigned char[1024]", 1024, True, False),
+    ("Widget[128]", 1024, False, False),
+    ("void *[128]", 1024, False, False),
+    ("_OWORD[64]", 512, False, False),
+])
+def test_review_reconstructs_entire_entity(monkeypatch, old, width, explicit, accept):
+    import hashlib
+    import json
+    import re
+    import sys
+    import zlib
+    from types import SimpleNamespace as Obj
+
+    def pack(rows):
+        return zlib.compress(json.dumps(rows, sort_keys=True).encode())
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, pkg + ".utils", Obj(local_id=lambda *args: "slot"))
+    monkeypatch.setitem(sys.modules, pkg + ".api_analysis", Obj(_pack_snapshot=pack))
+    ti = Mock()
+    ti.tinfo_t.return_value.get_named_type.return_value = False
+    env = dict(__package__=pkg, re=re, json=json, zlib=zlib, hashlib=hashlib, ida_typeinf=ti,
+               _key=lambda row: "finding")
+    array_bytes = _worker_function("api_reviews.py", "_array_bytes", env)
+    env["_array_bytes"] = array_bytes
+    reconstruct = _worker_function("api_reviews.py", "_previous_array_view", env)
+    var = Obj(name="v6", has_user_type=explicit, type=lambda: "_QWORD[128]", width=width)
+    cf = Obj(entry_ea=123, get_lvars=lambda: [var])
+    locals_ = {"slot": [dict(type=var.type(), name="v6", user_type=explicit, definition="0x1")]}
+    records = [dict(finding=dict(subject="lvar 0", evidence="v6: " + old))]
+    def state():
+        return ["bytes", dict(locals=hashlib.sha256(pack(locals_)).hexdigest(), calls="binding")]
+    result = reconstruct(cf, pack(locals_), state(), records)
+    assert bool(result) == accept
+    if accept:
+        locals_["slot"][0]["type"] = old
+        original = state()
+        assert result[0] == hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+        original[-1]["calls"] = "different binding"
+        assert result[0] != hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()

@@ -61,6 +61,17 @@ def _observe_cache_changes():
         return dirty()
 
     callbacks = dict.fromkeys(events.split(), dirty)
+    def changed(*args):
+        from .api_decomp_scan import _warm_state
+        _warm_state.pop("selection", None)
+        return dirty()
+
+    def typed(ea, *args):
+        return changed() if ida_nalt.is_userti(ea) else dirty()
+
+    for event in ("byte_patched", "func_added", "func_deleted", "ending_undo", "ending_redo"):
+        callbacks[event] = changed
+    callbacks["ti_changed"] = typed
     callbacks["closebase"] = close
     watch = type("MetadataWatch", (base,), callbacks)()
     watch.owner = reset_caches

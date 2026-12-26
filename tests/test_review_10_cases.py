@@ -111,14 +111,18 @@ def test_store_after_cursor_advance(copy_case):
 
 def test_stability_on_saved_copy(copy_case):
     with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
-        args = dict(stabilize=True, addrs=["0x18005a450", "0x18006fe20", "0x180070180", "0x18007fbd0", "0x1800a18f4"],
-                    verify_stability=True, max_output_chars=0, limit=500, timeout_sec=900)
-        pages = [c.scan(**args) for _ in range(2)]
+        args = dict(addrs=["0x18005a450", "0x18006fe20", "0x180070180", "0x18007fbd0", "0x1800a18f4"],
+                    max_output_chars=0, limit=500)
+        pages = [c.scan(**args), c.scan(**args),
+                 c.scan(**args, stabilize=True, verify_stability=True, timeout_sec=900), c.scan(**args)]
+        assert 5 <= pages[0]["primed_functions"] < 3904
+        assert pages[2]["primed_functions"] == 3904
         for page in pages:
             assert set(page["ctree_digests"]) == set(args["addrs"]), page["errors"]
-            assert not page["unstable_functions"] and page["primed_functions"] == 3904
-        assert pages[0]["ctree_digests"] == pages[1]["ctree_digests"]
-        assert pages[0]["findings"] == pages[1]["findings"]
+            assert not page["partial"] and not page["unstable_functions"] and not page["errors"]
+            assert page["findings_total"] == len(page["findings"]) == 157
+            assert pages[0]["ctree_digests"] == page["ctree_digests"]
+            assert pages[0]["findings"] == page["findings"]
 
 
 def test_idat_digest(copy_case):
@@ -585,7 +589,7 @@ def test_dynamic_local_scan_after_review_and_save(copy_case):
     with live_session(copy_case("dynml_before_lvar_transfer"), load_exports=False) as c:
         assert c.python("print(ida_funcs.get_func_qty())") == "6754"
         addrs = ["0x1803a47c0", "0x1803a5200"]
-        args = dict(addrs=addrs, include_reviewed=True, verify_stability=True, limit=500, max_output_chars=0)
+        args = dict(addrs=addrs, include_reviewed=True, limit=500, max_output_chars=0)
         first = c.scan(**args)
         row = next(r for r in first["findings"] if r["rule"] == "callback_prototype")
         assert c.call("review_batch", items=[dict(row, note="disposable stability review")],
@@ -598,3 +602,39 @@ def test_dynamic_local_scan_after_review_and_save(copy_case):
             assert not page["next_finding_offset"]
             return [(r["function"], r.get("ea"), r["rule"], r.get("subject"), r["evidence"]) for r in page["findings"]]
         assert evidence(first) == evidence(second)
+
+
+@pytest.mark.parametrize("module,sites", [
+    ("cache", [0x18005B666]), ("report", [0x18004F514, 0x180029E5B]),
+    ("sandbox", [0x1800186EC, 0x180083252]), ("edr", [0x180059EC4, 0x18000D29B]),
+    ("actions", [0x18004D554]), ("remediation", [0x18001DD23]),
+])
+def test_reviewed_pointer_roles(module, sites, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import shutil
+
+    root = os.getenv("IDA_MCP_BACKUPS")
+    if not root:
+        pytest.skip("Set IDA_MCP_BACKUPS for the six archived module databases")
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    src = Path(root) / ("backup_libctc_" + module + ".dll.i64")
+    before = src.stat()
+    dest = tmp_path / "testcase.i64"
+    shutil.copyfile(src, dest)
+    assert src.stat().st_mtime_ns == before.st_mtime_ns and dest.stat().st_size == before.st_size
+    with live_session(dest, load_exports=False) as c:
+        for site in sites:
+            addr = c.python(f"print(hex(ida_funcs.get_func({site}).start_ea))")
+            for remnants in (False, True):
+                page = c.scan(addrs=[addr], kinds="type_conflict" if remnants else "layout", include_reviewed=True,
+                              include_remnants=remnants, limit=500, max_output_chars=0, timeout_sec=300)
+                assert not page["errors"] and not page["partial"] and addr in page["ctree_digests"]
+                matches = [r for r in page["findings"] if r["ea"] == hex(site) and r["rule"] == "type_conflict"]
+                if not remnants or site == 0x180029E5B:
+                    assert not matches, matches
+                else:
+                    row, = matches
+                    assert row["status"] == "remnant", row
+                    label = {0x180083252: "Tail link", 0x18000D29B: "Unrolled"}.get(site, "Indexed accesses")
+                    assert row["evidence"].startswith(label), row

@@ -1607,7 +1607,7 @@
               "type": "null"
             }
           ],
-          "description": "Prime inferred types once before a whole-IDB all-rules scan. Defaults on for IDB pages with an extended timeout (>120s). Explicit true primes the whole IDB even for selected addresses. Resume at offset zero after partial priming."
+          "description": "All-rules scans prime inferred types once in IDB order, or a bounded neighborhood for selected addresses. True requests the whole IDB even for selected addresses. False skips priming. Resume at the same offset after partial priming."
         },
         "verify_stability": {
           "type": "boolean",
