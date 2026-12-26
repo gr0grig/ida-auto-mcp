@@ -210,7 +210,7 @@ def _bind_ctree(cache, start, cf):
     # A previous row may have visited this entry as a related address.
     if cache.get(("cf", start)) is not cf:
         for key in ((start, True, False), (start, True, True), ("variant", start),
-                    ("diagnostic", start), ("bindings", start)):
+                    ("diagnostic", start), ("legacy_objects", start), ("bindings", start)):
             cache.pop(key, None)
         cache["cf", start] = cf
 
@@ -355,17 +355,31 @@ class ReviewFilter:
                     if key in evidence and row["status"] == record["finding"]["status"]:
                         alternate["evidence"] = hashlib.sha256(json.dumps([evidence[key], row["status"]]).encode()).hexdigest()
                     if alternate == previous:
-                        # Old component hashes omitted explicit global types.
-                        # A scalar or pointer may simply reflect a new global
-                        # declaration. Require confirmation in that case.
-                        tree = self.cache.get(("cf", entry))
-                        scalar = any("[" not in text for text in evidence.values())
-                        if scalar and (tree is None or any(
-                                item.is_expr() and item.cexpr.op == hx.cot_obj for item in tree.treeitems)):
-                            row["decompiler_variation"] = "Legacy local view matches but global dependencies were not recorded. Reconfirm this review."
-                        else:
-                            accepted = True
-                            row["decompiler_variation"] = "Only the inferred local view changed. Previous entity verified."
+                        accepted = True
+                        row["decompiler_variation"] = "Only the inferred local view changed. Previous entity verified."
+            if accepted and not record.get("name_signature") and row.get("function") and row["rule"] in {"local_name", "argument_name"}:
+                # The old hash already covered direct callees, but omitted
+                # global types even when the inferred local view is unchanged.
+                entry = int(row["function"], 16)
+                tree = self.cache.get(("cf", entry))
+                dependencies = self.cache.get(("legacy_objects", entry))
+                if dependencies is None and tree is not None:
+                    objects, callees = set(), set()
+                    for item in tree.treeitems:
+                        if not item.is_expr():
+                            continue
+                        expr = item.cexpr
+                        if expr.op == hx.cot_obj:
+                            objects.add(expr.obj_ea)
+                        elif expr.op == hx.cot_call and expr.x.op == hx.cot_obj and ida_funcs.get_func(expr.x.obj_ea):
+                            callees.add(expr.x.obj_ea)
+                    dependencies = sorted(hex(ea) for ea in objects - callees)
+                    self.cache["legacy_objects", entry] = dependencies
+                if dependencies is None or dependencies:
+                    accepted = False
+                    row["requires_reconfirmation"] = True
+                    row["unverified_dependencies"] = (dependencies or [])[:16]
+                    row["decompiler_variation"] = "Legacy review lacks confirmed global dependencies. Reconfirm this review."
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))
@@ -374,7 +388,7 @@ class ReviewFilter:
                 if row.get("function"):
                     diagnostic = self.cache.get(("diagnostic", int(row["function"], 16)))
                     variation = _variation(record.get("diagnostic"), diagnostic)
-                    if variation:
+                    if variation and not row.get("requires_reconfirmation"):
                         row["decompiler_variation"] = variation
         if accepted and not self.include_reviewed:
             self.omitted += 1

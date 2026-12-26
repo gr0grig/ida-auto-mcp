@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.24](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.25](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -221,3 +221,9 @@ For the deleted snapshot in incident 44, the test opened a surviving copy five t
 Protected prototype edits check cancellation and the deadline around the undo checkpoint, cache refresh, commit and subsequent analysis. If the reply is pending, match its operation ID against `operation_status.recent_type_operations`. Check the rollback and integrity fields independently. A completed undo does not certify that propagation succeeded.
 
 A capped `decomp_scan` reply retains complete rows, totals, the page digest and a cache ID. Read the cached JSON from offset zero if no row fits. Otherwise exhaust the finding cursor on this same page. A capped `recovery_stats` reply points to the complete cached counts. The data guard reports lost declarations and stale structure types even on same-width replacements. See the [incident regressions](../tests/test_audit_123.py).
+
+### Callback and review checks in 1.25
+
+The secondary callback pass follows active object-like calling convention aliases. A macro that may redirect a record or member or a line-dependent condition produces `callback_names_warning`. Check the verified field count. A local rename batch accepts at most one edit for a storage binding. Duplicate selectors fail individually even when they use an alias or local ID. Confirmed argument edits are checked against the stored function prototype.
+
+Fresh function scans retain up to 150,000 recent comparisons in `<registry>.scans.sqlite3`. Keys include the normalized IDB path, stored input fingerprint, rules version and rule selection. Only hashes and function addresses are stored. No changes are made to the IDB by this history. Removing the file while workers are closed resets the baseline. A different path starts a separate history. `history_compared` counts previous observations, including after a worker restart. A history failure is reported separately from scan coverage. Page digests remain the portable check between copies. A legacy name review without a signature and with unverified global dependencies requests reconfirmation, even for an array. Direct callees already covered by the original signature do not trigger this warning.

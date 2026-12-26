@@ -720,20 +720,24 @@ def test_alignment_requires_the_saved_base():
 
 
 @pytest.mark.parametrize("dependency", [True,False])
-def test_legacy_scalar_review_requires_unambiguous_storage(dependency):
+@pytest.mark.parametrize("old_type", ["void *", "_QWORD[8]"])
+@pytest.mark.parametrize("current", ["old","now"])
+def test_legacy_scalar_review_requires_unambiguous_storage(dependency, old_type, current):
     from types import SimpleNamespace as Obj
     env = dict(_key=lambda r:"review", _extended=lambda *a:False,
-               _components=lambda *a:{"entity:0x10":"now"}, _variation=lambda *a:None, hx=Obj(cot_obj=7))
+               _components=lambda *a:{"entity:0x10":current}, _variation=lambda *a:None, hx=Obj(cot_obj=7))
     cls = _worker_function("api_reviews.py","ReviewFilter",env)
     review = cls.__new__(cls)
     row = dict(function="0x10",ea="0x10",subject="lvar 0",rule="local_name",status="candidate")
     review.records={"review":dict(components={"entity:0x10":"old"}, finding=row.copy(),related=[],note="")}
     review.include_reviewed = True
-    obj=Obj(is_expr=lambda:True,cexpr=Obj(op=7))
+    obj=Obj(is_expr=lambda:True,cexpr=Obj(op=7, obj_ea=0x5080))
     review.cache={("cf",16): Obj(treeitems=[obj] if dependency else []),
-                  ("variant",16):("old",{"other":"v1: void *"})}
+                  ("variant",16):("old",{"other":"v1: " + old_type})}
     assert review.visible(row)
     assert row["review_state"] == ("reopened" if dependency else "reviewed")
+    if dependency:
+        assert row["requires_reconfirmation"] and row["unverified_dependencies"] == ["0x5080"]
 
 
 def test_repaired_items_survive_compaction():

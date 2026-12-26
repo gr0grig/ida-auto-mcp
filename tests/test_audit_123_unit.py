@@ -72,3 +72,14 @@ def test_rule_counts_can_overflow_the_preview_without_any_rows():
     )
     assert page["counts_omitted"] and page["counts"] == {}
     assert len(_json_text(page)) <= 1024 and page["cache_id"] == "key"
+
+
+def test_history_is_bounded_and_scope_specific(tmp_path, monkeypatch):
+    from ida_auto_mcp import scan_history as h
+
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "private.json"))
+    monkeypatch.setattr(h, "_MAX_ROWS", 3)
+    for i in range(5):
+        h.exchange("a", (), {str(i): ("tree", str(i))})
+    assert h.exchange("a", ["1", "2", "4"]) == {"2": ("tree", "2"), "4": ("tree", "4")}
+    assert not h.exchange("b", ["2", "4"])

@@ -276,7 +276,7 @@ def _parse_declarations(decls, language, expected_layouts, replace_cppobj, prese
             if not errors and language == "c" and "*" in source:
                 from .callback_names import preserve_names
                 try:
-                    callbacks = preserve_names(source, _quote_qualified)
+                    callbacks = preserve_names(source, _quote_qualified, results[-1])
                     if callbacks:
                         results[-1]["callback_names"] = callbacks
                 except (CancelledError, IDASyncError):

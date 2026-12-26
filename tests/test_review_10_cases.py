@@ -1060,7 +1060,8 @@ def test_protected_thunk_batch(copy_case):
         assert c.call("operation_status")["main_thread"]["state"] in ("responding", "idle")
 
 
-def test_this_13_members(copy_case):
+@pytest.mark.parametrize("aliases", [False, True])
+def test_this_13_members(copy_case, aliases):
     path = copy_case("rua_calls_uncertain")
     target = path.with_name("callback_names.i64")
     with live_session(path, load_exports=False) as c:
@@ -1070,10 +1071,13 @@ def test_this_13_members(copy_case):
         members = ["Search"] + [f"Search{i}" for i in range(2, 14)]
         fields = [f"  __int64 (__fastcall *{m})(struct {iface} *this, __int64 key, void *entries);" for m in members]
         decl = f"struct {table}\n{{\n" + "\n".join(fields) + "\n};"
+        if aliases:
+            prefix = "#define CALLCONV __fastcall\n#if 0\n#undef CALLCONV\n#define CALLCONV BAD\n#endif\n#define OTHER_CC CALLCONV\n"
+            decl = prefix + decl.replace("__fastcall", "OTHER_CC")
         row, = c.call("declare_type", decls=decl, expected_layouts=dict(
             name=table, size=104, offsets={m: i * 8 for i, m in enumerate(members)}))
         assert row["ok"], row
-        assert row["quoted_this_lines"] == list(range(3, 16))
+        assert row["quoted_this_lines"] == list(range(9, 22) if aliases else range(3, 16))
         assert row["callback_names"] == [dict(record=table, verified=13)]
         verify = f"""import ida_idp
 t=ida_typeinf.get_idati().get_named_type('{table}')

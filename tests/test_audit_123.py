@@ -192,3 +192,105 @@ def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
                 == "injected interruption"
             )
         assert c.python(query) == before
+
+
+@pytest.mark.parametrize("by", ["name", "id", "alias"])
+def test_24_argument_batch_aliases(copy_case, by):
+    path = copy_case("libctc_db_repro_argname_proto")
+    addr = "0x18001b490"
+    with live_session(path, load_exports=False) as c:
+        c.python("""ea=0x18001b490
+ida_hexrays.save_user_lvar_settings(ea,ida_hexrays.lvar_uservec_t())
+ida_hexrays.mark_cfunc_dirty(ea)
+assert '__int64 a1' in idc.get_type(ea)""")
+        arg = next(
+            v
+            for v in c.call("list_locals", addr=addr)["locals"]
+            if v["name"] == "a1" and v["argument"]
+        )
+        (row,) = c.call(
+            "set_type",
+            edits=dict(
+                addr=addr,
+                variable="a1",
+                ty="Gambit::Collections::Array *",
+                kind="local",
+            ),
+        )
+        assert row["ok"] and row["prototype_synced"]
+        assert "Array *a1" in c.python(f"print(idc.get_type({addr}))")
+        duplicate = dict(id=arg["local_id"], name="a1", alias="array")[by]
+        result = c.call(
+            "rename",
+            batch=dict(
+                local=[
+                    dict(func_addr=addr, old="a1", new="array"),
+                    dict(func_addr=addr, old=duplicate, new="second"),
+                ]
+            ),
+        )
+        ok, bad = result["local"]
+        assert result["local_verified"] == result["local_failed"] == 1, result
+        assert (
+            ok["prototype_synced"]
+            and ok["name_after"] == "array"
+            and not bad["ok"]
+            and "already selected" in bad["error"]
+        )
+        assert "Array *array" in c.python(f"print(idc.get_type({addr}))")
+        assert c.call("idb_save")["ok"]
+    with live_session(path, load_exports=False) as c:
+        assert "Array *array" in c.python(f"print(idc.get_type({addr}))")
+        assert any(
+            v["argument"] and v["name"] == "array" and "Array *" in v["type"]
+            for v in c.call("list_locals", addr=addr)["locals"]
+        )
+
+
+def test_6_11_compare_after_restart_without_client_digest(copy_case):
+    import shutil
+
+    path = copy_case("derived_names")
+    other = shutil.copyfile(path, path.with_name("unrelated.i64"))
+    addr = "0x180014980"
+    args = dict(
+        addrs=[addr, "0x180698380"],
+        kinds="argument_name,local_name",
+        max_output_chars=0,
+    )
+    with live_session(path, load_exports=False) as c:
+        first = c.call("decomp_scan", **args)
+        assert (
+            not first["errors"]
+            and not first["history_compared"]
+            and not first.get("history_warning")
+        ), first
+    with live_session(path, load_exports=False) as c:
+        unchanged = c.call("decomp_scan", **args)
+        assert (
+            unchanged["history_compared"] == 2
+            and not unchanged["changed_findings"]
+            and not unchanged["changed_ctrees"]
+        ), unchanged
+        assert first["findings"] == unchanged["findings"]
+        v = c.call("list_locals", addr=addr, max_output_chars=0)["locals"][0]
+        (row,) = c.call(
+            "rename",
+            batch=dict(
+                local=[dict(func_addr=addr, old=v["local_id"], new="observedInput")]
+            ),
+        )["local"]
+        assert row["ok"] and c.call("idb_save")["ok"]
+    with live_session(path, load_exports=False) as c:
+        args["addrs"].reverse()
+        changed = c.call("decomp_scan", **args)
+        assert (
+            changed["history_compared"] == 2
+            and changed["changed_findings"] == [addr]
+            and changed["changed_ctrees"] == [addr]
+        ), changed
+        assert not changed["unstable_functions"]
+        assert not c.call("decomp_scan", **args)["changed_findings"]
+    with live_session(other, load_exports=False) as c:
+        unrelated = c.call("decomp_scan", **args)
+        assert not unrelated["history_compared"] and not unrelated["changed_findings"]

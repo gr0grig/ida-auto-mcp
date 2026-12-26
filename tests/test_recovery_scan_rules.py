@@ -283,6 +283,7 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
         changed = [] if last else ["0x40"]
         return dict(counts={"local_name": 1}, functions_scanned=1, functions_total=2,
                     next_offset=None if last else 1, errors=[], findings=[], next_finding_offset=None,
+                    history_compared=int(last),history_warning=None if last else 'read failure',
                     changed_ctrees=changed, unstable_functions=changed)
     monkeypatch.setitem(sys.modules, "fixture.identity", Obj(read_input_digest=lambda alg: "hash"))
     env = dict(__package__="fixture.ida_mcp", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
@@ -296,6 +297,7 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
     assert last["resume"] is None and not last["complete"]
     assert last["unstable_functions"] == last["changed_ctrees"] == ["0x40"]
     assert last["coverage"][0]["functions_scanned"] == 2
+    assert last["history_compared"] == 1 and last["history_warning"] == "read failure"
 
 
 def test_identical_ctree_with_different_findings_rechecks_and_rejects_stale_cursor(scanner):
@@ -328,3 +330,17 @@ def test_rejected_page_does_not_consume_a_change_without_ctree(scanner):
     with pytest.raises(ValueError,match="changed"):
         scan(addrs=["0x40"], expected_page_digest=page["page_digest"])
     assert scan(addrs=["0x40"])["changed_findings"] == ["0x40"]
+
+def test_duplicate_entry_never_publishes_mixed_history(scanner):
+    evidence = iter(("before", "before", "after", "unstable", "before", "before"))
+    def inspect(self, use_cache):
+        self.cf = next(evidence)
+        self.add("placeholder_name", self.ea, self.cf)
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    scan = scanner["decomp_scan"]
+    first = scan(addrs=["0x40","0x40"],verify_stability=True)
+    assert first["unstable_functions"] == ["0x40"]
+    assert not scanner["_warm_state"].get("digests")
+    check = scan(addrs=["0x40"],verify_stability=True)
+    assert not check["changed_ctrees"] and not check["changed_findings"]

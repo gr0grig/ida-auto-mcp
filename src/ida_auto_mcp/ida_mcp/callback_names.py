@@ -35,20 +35,19 @@ def _active_source(source):
     # Keep directives in place, including blank lines. Never replay includes,
     # side-effecting pragmas, or unknown directives for this secondary pass.
     clean = _IGNORED.sub(lambda m: " " + "\n" * m[0].count("\n"), source)
-    macros = set(re.findall(r"(?m)^\s*#\s*(?:define|undef)\s+([A-Za-z_]\w*)", clean))
-    if macros and any(macros.intersection(re.findall(r"[A-Za-z_]\w*", line))
-                      for line in clean.splitlines() if not line.lstrip().startswith("#")):
-        # The source identifier may name an unrelated existing type or
-        # member. Never bind names through unexpanded macro text.
-        return ""
+    directive = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_]\w*)(.*)")
     for i, line in enumerate(clean.splitlines()):
         if line.lstrip().startswith("#"):
             if re.match(r"\s*#\s*pragma\s+pack\b", line):
                 probe.append("")
             elif re.match(r"\s*#\s*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", line):
-                if "__COUNTER__" in line or "__has_include" in line:
+                if any(word in line for word in ("__COUNTER__", "__LINE__", "__FILE__", "__has_include")):
                     return ""
                 probe.append(line)
+                if directive.match(line):
+                    # Only definitions in active branches may change the map.
+                    fields[marker + str(i)] = line
+                    probe.append(f"typedef int {marker}{i};")
             else:
                 return ""
         elif line.strip():
@@ -62,7 +61,31 @@ def _active_source(source):
     try:
         if ti.parse_decls(library, "\n".join(probe) + "\n", None, ti.HTI_DCL):
             return ""
-        return "\n".join(line for name, line in fields.items() if ti.tinfo_t().get_named_type(library, name))
+        aliases, active = {}, []
+        for name, line in fields.items():
+            if not ti.tinfo_t().get_named_type(library, name):
+                continue
+            if match := directive.match(line):
+                op, key, value = match.groups()
+                if op == "undef":
+                    aliases.pop(key, None)
+                else:
+                    aliases[key] = value.strip()
+                continue
+            # Expand only convention aliases. A macro can otherwise redirect
+            # the record or member to an unrelated existing declaration.
+            for word in set(re.findall(r"[A-Za-z_]\w*", line)) & aliases.keys():
+                value, visited = word, set()
+                while value in aliases and value not in visited:
+                    visited.add(value)
+                    value = aliases[value]
+                if value in visited or value not in {
+                        "__cdecl", "__fastcall", "__stdcall", "__thiscall",
+                        "__vectorcall", "__usercall", "__userpurge"}:
+                    return ""
+                line = re.sub(r"\b" + re.escape(word) + r"\b", value, line)
+            active.append(line)
+        return "\n".join(active)
     finally:
         ti.free_til(library)
 
@@ -105,11 +128,14 @@ def _records(source, parent=None):
         yield record, body
 
 
-def preserve_names(source, quote):
+def preserve_names(source, quote, warnings=None):
     if "*" not in source:
         return []
     reports = []
-    for record, body in _records(_active_source(source)):
+    active = _active_source(source)
+    if not active and warnings is not None:
+        warnings["callback_names_warning"] = "Could not safely resolve preprocessor output. Verify callback names."
+    for record, body in _records(active):
         declarations = {}
         for field in body.split(";"):
             match = _POINTER.fullmatch(field.strip())
@@ -155,6 +181,8 @@ def preserve_names(source, quote):
                 raise ValueError(f"Callback type changed for {record}.{member.name}")
             member.type = pointer
             changed = True
+        if warnings is not None and declarations.keys() - expected.keys():
+            warnings["callback_names_warning"] = "Some callback names could not be verified. Check callback_names."
         if not expected:
             continue
         updated = ti.tinfo_t()

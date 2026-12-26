@@ -289,9 +289,10 @@ for m in t.iter_udt():
 assert names==dict(call=['this','number'], exec=['this','arg'], go=['this','right']),names"""
     with live_session(source, load_exports=False) as c:
         c.declare("struct OriginalCb { int (*Fn)(int original); };")
-        c.declare(
-            "#define OriginalCb DifferentCb\nstruct OriginalCb { int (*Fn)(int changed); };"
+        (alias,) = c.call(
+            "declare_type", decls="#define OriginalCb DifferentCb\nstruct OriginalCb { int (*Fn)(int changed); };"
         )
+        assert alias["ok"] and alias["callback_names_warning"] and not alias.get("callback_names")
         c.declare(
             "#if 0\nstruct OriginalCb { int (*Fn)(int disabled); };\n#endif\nstruct ActiveCb { int (*Fn)(int active); };"
         )
