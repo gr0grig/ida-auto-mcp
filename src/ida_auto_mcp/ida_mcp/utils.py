@@ -140,11 +140,18 @@ class GlobalRename(TypedDict):
     new: Annotated[str, "New variable name"]
 
 
+class LocalPosition(TypedDict):
+    """Select an unnamed or derived local from a fresh list_locals page."""
+
+    position: Annotated[int, "Zero-based position in the function's full lvar vector"]
+    expected_type: Annotated[str, "Exact type from list_locals. Stored names and arguments are protected."]
+
+
 class LocalRename(TypedDict):
     """Local variable rename operation"""
 
     func_addr: Annotated[str, "Function address containing the local variable"]
-    old: Annotated[str, "Current variable name or local_id from list_locals"]
+    old: Annotated[str | LocalPosition, "Current name, local_id, or position and expected_type for an unsaved local"]
     new: Annotated[str, "New variable name"]
 
 

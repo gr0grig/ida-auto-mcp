@@ -540,18 +540,23 @@ def list_locals(
     """List locals and arguments from a fresh Hex-Rays decompilation.
 
     Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.
+    name_source is user (saved override or explicit prototype), default (automatic placeholder)
+    or derived (e.g. frame or callee hint). name_storage identifies a saved lvar or prototype.
+    Use argument to distinguish parameters from locals even when their names look like aN.
     """
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
+    from .local_names import name_info
+    origins = name_info(cf)
     vars_ = cf.get_lvars()
     end = min(len(vars_), offset + count)
     rows = []
     visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == ida_hexrays.cot_var}
     for i in range(offset, end):
         var = vars_[i]
-        rows.append(dict(_local_row(cf.entry_ea, var), position=i, visible=bool(var.is_arg_var or i in visible)))
+        rows.append(dict(_local_row(cf.entry_ea, var), **origins[i], position=i, visible=bool(var.is_arg_var or i in visible)))
     return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
             "next_offset": end if end < len(vars_) else None}
 
@@ -905,10 +910,12 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
             if padding and not any(m.offset == start * 8 and m.size == length * 8 and m.is_gap()
                                    for m in frame.iter_udt()):
                 raise ValueError(f"Frame gap at {start:#x} was lost")
-        sync = _sync_arguments(fresh, current)
-        return {"edit": edit, **({"frame_gap": padding} if padding else {}), "ok": True, "error": None, "type": str(current[0].type()),
-                "local_id": local_id(ea, current[0]), "name_before": name_before,
-                "name_after": current[0].name, **sync}
+        key, name, actual_type = local_id(ea, current[0]), current[0].name, str(current[0].type())
+        observed = {}
+        sync = _sync_arguments(fresh, current, observed=observed)
+        return {"edit": edit, **({"frame_gap": padding} if padding else {}), "ok": True, "error": None, "type": actual_type,
+                "local_id": key, "name_before": name_before,
+                "name_after": observed.get(key, name), **sync}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)
@@ -1395,22 +1402,38 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
     positions = [local_id(ea, v) for v in bound]
     # Reapplying even one parameter name can discard other explicit lvar
     # types. Snapshot before invalidating the cfunc, never promote guesses.
+    from .local_names import name_info
+    overrides = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(overrides, ea)
+    origins = name_info(cf, overrides)
     expected = {}
-    for arg, key, var in zip(args, positions, bound):
+    # A mixed batch must also retain the renamed non-arguments after
+    # applying the prototype and regenerating the entire function.
+    renamed = dict(requested or {})
+    for idx, arg, key, var in zip(cf.argidx, args, positions, bound):
+        # IDA drops argument lvar overrides when applying a prototype,
+        # including unrelated parameters. Do not copy inferred frame hints.
+        origin = origins[idx]
+        if origin.get("name_storage") == "lvar":
+            if origin.get("stored_names") or positions.count(key) != 1 or arg.flags & ida_typeinf.FAI_HIDDEN:
+                return fallback
+            if (arg.name and arg.name != var.name and not re.fullmatch(r"a[0-9]+", arg.name)
+                    and not (key in targets and names_only)):
+                return fallback
+            renamed[key] = arg.name = var.name
         if var.has_user_type or (key in targets and not names_only):
             if positions.count(key) != 1 or arg.flags & ida_typeinf.FAI_HIDDEN:
                 return fallback
             expected[key] = ida_typeinf.tinfo_t(var.type())
             arg.type = expected[key]
-    renamed = {key: (requested or {}).get(key, v.name) for key, v in targets.items()} if names_only else {}
     for key, var in targets.items():
         if positions.count(key) != 1:
             return fallback
         arg = args[positions.index(key)]
         if arg.flags & ida_typeinf.FAI_HIDDEN:
             return fallback
-        if names_only or (var.has_user_name and (not arg.name or re.fullmatch(r"a[0-9]+", arg.name))):
-            arg.name = renamed.get(key, var.name)
+        if names_only:
+            renamed[key] = arg.name = (requested or {}).get(key, var.name)
     names = [a.name for a in args if a.name]
     wanted = ida_typeinf.tinfo_t()
     if len(set(names)) != len(names) or not wanted.create_func(args):
@@ -1428,10 +1451,20 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
     try:
         if not ida_typeinf.apply_tinfo(ea, wanted, prior if names_only else ida_typeinf.TINFO_DEFINITE):
             return fallback
+        # A guessed prototype may be regenerated on the next decompilation.
+        # Keep the user's explicit bindings independent of its lifetime.
+        if names_only and prior == ida_typeinf.TINFO_GUESSED:
+            ida_hexrays.save_user_lvar_settings(ea, overrides)
         ida_hexrays.mark_cfunc_dirty(ea)
         fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
-        found = {local_id(ea, v): v for v in fresh.get_lvars() if v.is_arg_var}
+        found = {}
+        for v in fresh.get_lvars():
+            key = local_id(ea, v)
+            if v.is_arg_var or key in renamed:
+                if key in found or (key in positions) != bool(v.is_arg_var):
+                    return fallback
+                found[key] = v
         if (not ida_nalt.get_tinfo(actual, ea) or not same_signature(actual, wanted)
                 or any(k not in found or (name and found[k].name != name) for k, name in renamed.items())
                 or any(k not in found or not found[k].type().equals_to(t) for k, t in expected.items())):
@@ -1449,6 +1482,7 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
                         and ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)
                         and ida_nalt.is_userti(ea) == definite):
                     raise IDAError("Argument readback and prototype restoration failed")
+            ida_hexrays.save_user_lvar_settings(ea, overrides)
             ida_hexrays.mark_cfunc_dirty(ea)
 
 
@@ -1458,8 +1492,8 @@ def _carry_argument_names(ea, wanted, lost):
     cf.get_pseudocode()
     if not (cf.type.get_func_details(old) and wanted.get_func_details(new) and len(old) == len(cf.argidx)):
         raise ValueError("Cannot verify current argument bindings")
-    stored, args = ida_typeinf.tinfo_t(), ida_typeinf.func_type_data_t()
-    has_stored = ida_nalt.get_tinfo(stored, ea) and stored.get_func_details(args) and len(args) == len(old)
+    from .local_names import name_info
+    origins = name_info(cf)
     used = {a.name for a in new if a.name}
     carried = []
     def meaningful(name):
@@ -1469,9 +1503,12 @@ def _carry_argument_names(ea, wanted, lost):
                   and compat.SDK.calling_convention(old) == compat.SDK.calling_convention(new))
     for i, idx in enumerate(cf.argidx):
         var = cf.get_lvars()[idx]
+        origin = origins[idx]
+        if origin.get("stored_names"):
+            raise ValueError(f"Ambiguous stored name for argument {i}. Inspect list_locals before editing.")
+        if origin["name_source"] != "user":
+            continue
         name = var.name
-        if not var.has_user_name and has_stored and meaningful(args[i].name):
-            name = args[i].name
         if not meaningful(name):
             continue
         proposed = new[i].name if i < len(new) else ""
@@ -1493,16 +1530,18 @@ def _carry_argument_names(ea, wanted, lost):
 
 
 def _capture_local_names(entries, protected=None):
+    from .local_names import name_info
     snapshots = {}
     for entry in entries:
         try:
             cf = decompile_checked(entry, fresh=True)
             cf.get_pseudocode()
             rows = {}
-            for var in cf.get_lvars():
+            origins = name_info(cf) if protected is not None else None
+            for i, var in enumerate(cf.get_lvars()):
                 key = local_id(entry, var)
                 rows.setdefault(key, []).append([var.name, str(var.type())])
-                if protected is not None and not var.is_arg_var and var.has_user_name and var.name:
+                if protected is not None and not var.is_arg_var and origins[i]["name_source"] == "user":
                     protected.setdefault(entry, {}).setdefault(key, []).append((var.name, var.width, str(var.type())))
             snapshots[entry] = rows
         except (CancelledError, IDASyncError):
@@ -1514,6 +1553,7 @@ def _capture_local_names(entries, protected=None):
 
 def _restore_protected(protected, target):
     from .api_modify import _rename_local
+    from .local_names import name_info
     results = []
     for entry, saved in protected.items():
         for key, names in saved.items():
@@ -1522,7 +1562,8 @@ def _restore_protected(protected, target):
             try:
                 cf = decompile_checked(entry, fresh=True)
                 cf.get_pseudocode()
-                matches = [v for v in cf.get_lvars() if local_id(entry, v) == key]
+                indices = [i for i, v in enumerate(cf.get_lvars()) if local_id(entry, v) == key]
+                matches = [cf.get_lvars()[i] for i in indices]
                 promoted = [v for v in cf.get_lvars() if entry == target and v.is_arg_var and v.is_reg1()
                             and (v.name, v.width, str(v.type())) == names[0]
                             and local_id(entry, v).rsplit(":", 1)[1] == key.rsplit(":", 1)[1]]
@@ -1532,7 +1573,7 @@ def _restore_protected(protected, target):
                     row["status"] = "missing_or_changed"
                 elif matches[0].name == names[0][0]:
                     row["status"] = "retained"
-                elif matches[0].has_user_name:
+                elif name_info(cf)[indices[0]].get("name_storage"):
                     row.update(status="conflict", observed=matches[0].name)
                 else:
                     _rename_local(entry, key, names[0][0], clear_stale=True)

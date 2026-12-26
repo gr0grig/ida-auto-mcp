@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.12](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.13](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -124,3 +124,11 @@ IDA Professional 9.5 checks ran on separate database copies. GUI tests used an i
 The original 4,232-function verification case used the surviving reproduction. The test injected absent module and digest on the first idat run while preserving five segments and both expected names. The retry recovered the identity. Six consecutive idat checks of a surviving copy followed by an IDA Library open succeeded. The native status 4 tests cover deliberately truncated files, persistent workers, a second rejection and a successful independent probe. They cannot establish why the deleted snapshot failed.
 
 Two fresh full passes produced the same 29,862 findings and matching per-function digests. Across the focused runs, 50 incident and live tests passed headless and 26 passed in GUI, counting each test once per mode. The offline suite passed 837 tests with 987 environment-dependent skips. These counts do not represent a full multi-version live regression.
+
+## 1.13 - displayed names and argument bindings
+
+[Local name inspection](../src/ida_auto_mcp/ida_mcp/local_names.py) reports name_source in list_locals and rename candidates. A saved override or explicit prototype gives user, a generated placeholder gives default and a frame or callee hint gives derived. Inspect name_storage and stored_names when storage and rendering disagree. Use argument to distinguish a parameter from a local called a3.
+
+Prefer local_id for [rename](../src/ida_auto_mcp/ida_mcp/api_modify.py). If an earlier v24 no longer resolves, inspect the candidate and surrounding pseudocode. For an unsaved non-argument you can pass e.g. `"old": {"position": 24, "expected_type": "void **"}` using the exact current type. Position is zero-based across the full list and can change between decompilations. Two locals may have the same type.
+
+[Protected edits](../src/ida_auto_mcp/ida_mcp/api_types.py) preserve stored local names without freezing inferred hints. Synchronizing an argument verifies sibling names and types as well as other renames in that batch. [Transfer](../src/ida_auto_mcp/ida_mcp/transfer_metadata.py) skips derived source names. [Regression cases](../tests/test_review_10_cases.py) cover four reported functions, both rename and type edits to the third argument, and a mixed rename followed by reopening a saved copy.

@@ -199,11 +199,14 @@ def _locals(ea, sites, side):
             children = list(_children(parent))
             position = next((i for i, child in enumerate(children) if child.index == item.index), -1)
             uses[expr.v.idx].append((sites[site], parent.op, position))
+    from .local_names import name_info
+    origins = name_info(cf)
     rows = []
-    for v in cf.get_lvars():
+    for i, v in enumerate(cf.get_lvars()):
         ident = local_id(ea, v)
         values = {}
-        protected_name = v.has_user_name or (side == "target" and v.has_nice_name)
+        protected_name = (origins[i]["name_source"] == "user"
+                          or (side == "target" and (v.has_user_name or v.has_nice_name)))
         if (protected_name and v.name not in ("", "this", "result") and not _PLACEHOLDER.fullmatch(v.name)
                 and (side == "target" or not has_subscript_in_name(v.name))):
             values["name"] = v.name

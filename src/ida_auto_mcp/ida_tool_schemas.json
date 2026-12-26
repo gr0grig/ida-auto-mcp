@@ -3979,7 +3979,7 @@
   },
   {
     "name": "list_locals",
-    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.",
+    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.\n    name_source is user (saved override or explicit prototype), default (automatic placeholder)\n    or derived (e.g. frame or callee hint). name_storage identifies a saved lvar or prototype.\n    Use argument to distinguish parameters from locals even when their names look like aN.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5144,7 +5144,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
+    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5257,8 +5257,30 @@
                         "description": "Function address containing the local variable"
                       },
                       "old": {
-                        "type": "string",
-                        "description": "Current variable name or local_id from list_locals"
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "description": "Zero-based position in the function's full lvar vector"
+                              },
+                              "expected_type": {
+                                "type": "string",
+                                "description": "Exact type from list_locals. Stored names and arguments are protected."
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "expected_type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ],
+                        "description": "Current name, local_id, or position and expected_type for an unsaved local"
                       },
                       "new": {
                         "type": "string",
@@ -5281,8 +5303,30 @@
                       "description": "Function address containing the local variable"
                     },
                     "old": {
-                      "type": "string",
-                      "description": "Current variable name or local_id from list_locals"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "position": {
+                              "type": "integer",
+                              "description": "Zero-based position in the function's full lvar vector"
+                            },
+                            "expected_type": {
+                              "type": "string",
+                              "description": "Exact type from list_locals. Stored names and arguments are protected."
+                            }
+                          },
+                          "required": [
+                            "position",
+                            "expected_type"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "Current name, local_id, or position and expected_type for an unsaved local"
                     },
                     "new": {
                       "type": "string",

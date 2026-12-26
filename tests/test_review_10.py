@@ -23,6 +23,15 @@ def test_catalogue_and_startup_do_not_contact_ida(tmp_registry, monkeypatch):
             assert tools["review_batch"]["timeout_sec"]["type"] == "integer"
             assert {"verbose", "partial"} <= tools["review_batch"].keys()
             assert "900" in tools["decomp_scan"]["timeout_sec"]["description"]
+            shapes = tools["rename"]["batch"]["properties"]["local"]["anyOf"]
+            assert {"array", "object"} <= {s["type"] for s in shapes}
+            for shape in shapes:
+                if shape["type"] == "null":
+                    continue
+                selector = shape.get("items", shape)["properties"]["old"]["anyOf"]
+                assert {s["type"] for s in selector} == {"string", "object"}
+                assert set(next(s["required"] for s in selector if s["type"] == "object")) == {
+                    "position", "expected_type"}
     s.server.stdio.assert_called_once()
     s._discover_ida_tools.assert_not_called()
 
@@ -364,3 +373,18 @@ def test_decompilation_comparison(mode, left, right, expected):
     assert report["ok"] == (expected != "mismatch")
     if not report["ok"]:
         assert report["examples"] == ["0x1000"]
+
+
+def test_scattered_names_use_exact_sdk_locator_without_saved_width():
+    from types import SimpleNamespace as NS
+    nalt = Mock()
+    nalt.is_userti.return_value = False
+    info = _worker_function("local_names.py", "name_info", dict(ida_nalt=nalt, ti=Mock()))
+    # lvar_locator_t has a location and definition, but no live lvar width.
+    ll = NS(defea=42, location="pair", compare=lambda v: int(v.location != "pair"))
+    settings = NS(lvvec=[NS(name="pairValue", ll=ll)])
+    def var(loc, ea=42):
+        return NS(defea=ea, location=loc, name="pairValue", is_arg_var=False, has_user_name=True)
+    cf = NS(entry_ea=40, get_lvars=lambda: [var("other"), var("pair"), var("pair", 43)])
+    assert info(cf, settings) == [dict(name_source="derived"), dict(name_source="user", name_storage="lvar"),
+                                  dict(name_source="derived")]

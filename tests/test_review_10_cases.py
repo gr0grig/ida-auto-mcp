@@ -813,3 +813,131 @@ def test_dynamic_callbacks_before_and_after_review(tmp_path, monkeypatch):
         for addr in addrs:
             assert any(r["rule"] == "uninitialized_local" and "elementDtor" in r["evidence"]
                        and r["function"] == addr for r in updated["findings"])
+
+
+def test_derived_local_names(copy_case):
+    with live_session(copy_case("derived_names"), load_exports=False) as c:
+        addr = "0x180014980"
+
+        def locals_page():
+            return {v["position"]: v for v in c.call("list_locals", addr=addr, max_output_chars=0)["locals"]}
+
+        def rename(*pairs):
+            return c.call("rename", batch=dict(local=[dict(func_addr=addr, old=old, new=new)
+                          for old, new in pairs]), max_output_chars=0)["local"]
+
+        before = locals_page()
+        saved = c.call("saved_local_names", addr=addr, max_output_chars=0)["names"]
+        assert set(saved.values()) == {"dtorFlags", "success", "genericHash", "buffer4", "line"}
+        assert {v["local_id"] for v in before.values() if v.get("name_storage") == "lvar"} == set(saved)
+        assert all(v["name_source"] == "user" for v in before.values() if v["local_id"] in saved)
+        assert before[0]["argument"] and before[0]["name_source"] == "default"
+        assert before[1]["name_storage"] == "prototype"
+        assert before[4]["name_source"] == "default"
+        for pos, name in [(12, "BufferSize"), (13, "a3"), (16, "buffer2"), (19, "a4"),
+                          (24, "a2"), (25, "logValue22")]:
+            var = before[pos]
+            assert var["name"] == name and var["name_source"] == "derived" and not var["argument"], var
+        assert c.python("""f=ida_hexrays.decompile(0x180014980)
+f.get_pseudocode()
+print(all(f.get_lvars()[i].has_user_name for i in [12,13,16,19,24,25]))""") == "True"
+        scan = c.call("decomp_scan", addrs=addr, kinds="argument_name,local_name",
+                      include_reviewed=True, max_output_chars=0)
+        rules = {f["subject"]: f["rule"] for f in scan["findings"]}
+        assert rules["lvar 0"] == "argument_name" and scan["counts"]["argument_name"] == 1
+        assert all(rules[f"lvar {i}"] == "local_name" for i in [13, 19, 24])
+        stale, = rename(("v24", "shouldNotApply"))
+        assert not stale["ok"]
+        candidate = stale["candidates"][0]
+        assert candidate["position"] == 24 and candidate["name_source"] == "derived"
+        assert candidate["type"] == before[24]["type"] and candidate["local_id"] == before[24]["local_id"]
+        assert not candidate["argument"]
+        def pick(i):
+            return dict(position=i, expected_type=before[i]["type"])
+        rejected = rename((pick(20), "overwrite"), (pick(1), "replaceArgument"),
+                          (dict(position=13, expected_type="char"), "wrongType"),
+                          (dict(position=-1, expected_type="int"), "negative"),
+                          (dict(position=True, expected_type="void *"), "boolean"),
+                          (dict(position=13), "incomplete"))
+        assert all(not r["ok"] and r.get("error") for r in rejected), rejected
+        assert c.call("saved_local_names", addr=addr)["names"] == saved
+        changed = rename((pick(13), "firstSlot"), (pick(24), "secondSlot"), (pick(16), "inputBuffer"))
+        assert all(row["ok"] for row in changed), changed
+        after = locals_page()
+        for pos, item in zip((13, 24, 16), changed):
+            assert item["local_id"] == before[pos]["local_id"] == after[pos]["local_id"]
+            assert after[pos]["name_source"] == "user" and after[pos]["name"] == item["new"]
+        assert saved.items() <= c.call("saved_local_names", addr=addr)["names"].items()
+        # The copy also contains later fixes to the three other reported bindings.
+        for fn, pos, hint in [("0x180698380", 16, "headerGen"), ("0x18072d8c0", 15, "dest"),
+                              ("0x180717b70", 5, "v5")]:
+            v, = c.call("list_locals", addr=fn, offset=pos, count=1)["locals"]
+            assert v["name_source"] == "user" and v["position"] == pos
+            denied, = c.call("rename", batch=dict(local=dict(func_addr=fn, new="overwrite",
+                                  old=dict(position=pos, expected_type=v["type"]))))["local"]
+            assert not denied["ok"]
+            cleared, = c.call("rename", batch=dict(local=dict(func_addr=fn, old=v["local_id"], new="")))["local"]
+            assert cleared["ok"] and cleared["name_after"] == hint
+            current, = c.call("list_locals", addr=fn, offset=pos, count=1)["locals"]
+            assert current["name_source"] == ("default" if hint == "v5" else "derived")
+            restored, = c.call("rename", batch=dict(local=dict(func_addr=fn, new=v["name"],
+                                    old=dict(position=pos, expected_type=v["type"]))))["local"]
+            assert restored["ok"] and restored["local_id"] == v["local_id"]
+
+
+@pytest.mark.parametrize("operation", ["rename", "set_type"])
+def test_sibling_argument_overrides(copy_case, operation):
+    from ida_auto_mcp.tools import database
+
+    path = copy_case("libctc_db_repro_argname_proto")
+    with live_session(path, load_exports=False) as c:
+        addr = "0x1802f2780"
+        def args():
+            return [r for r in c.call("list_locals", addr=addr)["locals"] if r["argument"]]
+        before = args()
+        assert [r["name"] for r in before] == ["guard", "unusedArg2", "source"]
+        assert all(r["name_storage"] == "lvar" for r in before)
+        if operation == "rename":
+            row, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="source", new="dataSource")]))["local"]
+            before[2]["name"] = "dataSource"
+        else:
+            row, = c.call("set_type", edits=dict(addr=addr, kind="local", variable="source", ty="void *"))
+            before[2]["type"] = "void *"
+        assert row["ok"] and row["prototype_synced"], row
+        def bindings(rows):
+            return [(v["local_id"], v["name"], v["type"]) for v in rows]
+        assert bindings(args()) == bindings(before)
+        signature = c.python(f"print(idc.get_type({addr}))")
+        assert all(v["name"] in signature for v in before), signature
+        target = path.with_name("backup.i64")
+        assert c.call("idb_save", path=str(target))["ok"]
+        expected = [dict(addr=addr, prototype=signature, locals=[dict(local_id=key, name=name, type=ty)
+                                          for key, name, ty in bindings(before)])]
+        result = database.dispatch(c.server.router, "idb_verify", dict(
+            path=str(target), instance_id=c.instance, expected=expected, timeout=240))
+        assert result["ok"] and result["checked"] == 1, result
+
+
+def test_preserve_stored_names_and_mixed_rename(copy_case):
+    from ida_auto_mcp.tools import database
+
+    path = copy_case("derived_names")
+    with live_session(path, load_exports=False) as c:
+        addr = "0x180014980"
+        saved = c.call("saved_local_names", addr=addr, max_output_chars=0)["names"]
+        edit = dict(addr=addr, kind="function", preserve_locals=True, caller_limit=0,
+                    signature="__int64 __fastcall f(__int64 a1, void *thisCopy)")
+        row, = c.call("set_type", edits=edit, max_output_chars=0)
+        assert row["ok"], row
+        assert {r["local_id"]: r["expected"] for r in row["preserved_locals"]} == saved
+        assert c.call("saved_local_names", addr=addr)["names"] == saved
+        mixed = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="a1", new="entryHandle"),
+                                                   dict(func_addr=addr, old="a3", new="objectPair")]))["local"]
+        assert len(mixed) == 2 and all(r["ok"] and r["name_after"] == r["new"] for r in mixed), mixed
+        assert mixed[0]["prototype_synced"]
+        target = path.with_name("mixed.i64")
+        assert c.call("idb_save", path=str(target))["ok"]
+        expected = [dict(addr=addr, locals=[dict(local_id=r["local_id"], name=r["new"]) for r in mixed])]
+        result = database.dispatch(c.server.router, "idb_verify", dict(
+            path=str(target), instance_id=c.instance, expected=expected, timeout=240))
+        assert result["ok"] and result["checked"] == 1, result

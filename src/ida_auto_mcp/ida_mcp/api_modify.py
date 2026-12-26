@@ -575,15 +575,27 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         variables[key] = var if key not in variables else None
         if var.name:
             names[var.name] = key if var.name not in names else None
+    from .local_names import name_info, positional_key
+    previous = h.lvar_uservec_t()
+    h.restore_user_lvar_settings(previous, ea)
+    live_vars = cf.get_lvars()
+    origins = name_info(cf, previous) if any(isinstance(r["old"], dict) for r in rows) else None
     original = names.copy()
     wanted = {}
     for row in rows:
         old, new = row["old"], row["new"]
-        key = original.get(old, names.get(old, old))
-        var = variables.get(key)
-        if not old or var is None:
-            row.update(error=f"Expected one current local for {old!r}. Refresh list_locals with a fresh ctree.",
-                       candidates=[dict(name=n, local_id=k) for n, k in list(names.items())[:12] if k])
+        try:
+            if isinstance(old, dict):
+                key = positional_key(old, live_vars, origins, ea)
+                if key in wanted:
+                    raise ValueError("Position already selected in this batch")
+            else:
+                key = original.get(old, names.get(old, old))
+            var = variables.get(key)
+            if not old or var is None:
+                raise ValueError(f"Expected one current local for {old!r}. Refresh list_locals with a fresh ctree.")
+        except ValueError as exc:
+            row.update(error=str(exc), candidates=[])
             continue
         if key in hidden and new:
             row.update(error="Unnamed local is not visible in pseudocode. Use saved_local_names for storage only.")
@@ -610,8 +622,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         row["local_id"] = key
     if not wanted:
         return
-    previous, changed = h.lvar_uservec_t(), h.lvar_uservec_t()
-    h.restore_user_lvar_settings(previous, ea)
+    changed = h.lvar_uservec_t()
     h.restore_user_lvar_settings(changed, ea)
     # Index by definition and location, then compare the actual SDK locators.
     def locator_key(loc):
@@ -706,7 +717,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 @guard_records
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -800,8 +811,8 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                 func = idaapi.get_func(parse_address(item["func_addr"]))
                 if not func:
                     raise ValueError("No function found")
-                if not isinstance(row["old"], str) or not isinstance(row["new"], str):
-                    raise ValueError("Expected old and new strings")
+                if not isinstance(row["old"], (str, dict)) or not isinstance(row["new"], str):
+                    raise ValueError("Expected a current name, local_id or position selector and a new string")
                 groups.setdefault(func.start_ea, []).append(row)
             except (CancelledError, IDASyncError):
                 raise
@@ -813,14 +824,14 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                 if any("candidates" in r or "observed_name" in r for r in group):
                     current = decompile_checked(ea, fresh=True)
                     current.get_pseudocode()
-                    candidates = [dict(name=v.name, local_id=local_id(ea, v))
-                                  for v in current.get_lvars() if v.name][:12]
+                    from .local_names import candidates, name_info
+                    origins = name_info(current)
                     final = {local_id(ea, v): v.name for v in current.get_lvars()}
                     for row in group:
                         if "observed_name" in row:
                             row["name_after"] = final.get(row["local_id"])
                         if "candidates" in row:
-                            row["candidates"] = candidates
+                            row["candidates"] = candidates(row["old"], current.get_lvars(), origins, ea)
             except (CancelledError, IDASyncError):
                 raise
             except Exception as exc:

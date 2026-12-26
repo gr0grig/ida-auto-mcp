@@ -58,6 +58,7 @@ def test_transfer_local_and_relocated_global(build, tmp_path):
             result = client.call("rename", batch={"local": {"func_addr": addr, "old": key, "new": name}})
             assert result["local"][0]["ok"]
         rename(src, a, lvar, "inventoryIndex")
+        assert argument(src, a)["name_source"] == "user"
         for client, ea in [(src, 0x8000), (dst, 0x9000)]:
             client.python(f"import ida_segment,ida_bytes\nassert ida_segment.add_segm(0,{ea},{ea+128},'vars','DATA')\n"
                           f"assert ida_bytes.create_dword({ea},4)")
