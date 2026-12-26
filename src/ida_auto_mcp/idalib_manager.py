@@ -19,7 +19,8 @@ from uuid import uuid4
 from typing import TYPE_CHECKING
 
 from .health import is_process_alive, ping_instance, query_binary_identity
-from .identity import EMPTY_SNAPSHOT_EXIT, normalize_fingerprint, snapshot_stamp
+from .identity import (EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, PACKED_OPEN_EXIT, PACKED_CONFLICT_EXIT,
+                       database_open_diagnostic, normalize_fingerprint, snapshot_stamp)
 
 if TYPE_CHECKING:
     from .registry import InstanceRegistry
@@ -161,7 +162,16 @@ class IdalibManager:
             return {"error": str(exc)}
         deadline = time.monotonic() + timeout
         result = self._spawn_worker(resolved_path, host, timeout, unsafe, persistent)
-        if result.pop("_empty_snapshot", False) and stamp is not None:
+        packed = result.pop("_packed_open", False)
+        if (result.pop("_empty_snapshot", False) or packed) and stamp is not None:
+            if packed:
+                if time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline:
+                    return result
+                time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+                hint = database_open_diagnostic(resolved_path)
+                if not hint.startswith("undetermined:"):
+                    result["error"] += " " + hint
+                    return result
             # One fresh address space, only for this exact file and within
             # the original startup deadline. Never retry a partial identity.
             try:
@@ -170,10 +180,39 @@ class IdalibManager:
                 unchanged = False
             remaining = deadline - time.monotonic()
             if unchanged and remaining > 0:
+                from .tools.database import _check_cancel
+                _check_cancel()
                 result = self._spawn_worker(resolved_path, host, remaining, unsafe, persistent)
                 result.pop("_empty_snapshot", None)
                 result["worker_restarted"] = True
+                repeated = result.pop("_packed_open", False)
+                if repeated and time.monotonic() < deadline:
+                    self._diagnose_packed(result, resolved_path, stamp, deadline)
         return result
+
+    @staticmethod
+    def _diagnose_packed(result, path, stamp, deadline):
+        """Compare two native failures with a private idat reopen, never serve the copy."""
+        from pathlib import Path
+        from .tools.database import _executable, _verify
+
+        try:
+            if snapshot_stamp(path) != stamp:
+                raise ValueError("Packed database changed during startup")
+            exe = _executable("", False)
+            probe = _verify(None, Path(path), exe, max(0, deadline - time.monotonic()), None)
+            if snapshot_stamp(path) != stamp:
+                raise ValueError("Packed database changed during diagnosis")
+            reason = ("packed_copy_opens" if probe.get("ok") else
+                      "packed_copy_rejected" if probe.get("reason") == "initialization_failed"
+                      else "probe_inconclusive")
+            result.update(reason=reason, probe=probe)
+            result["error"] += " " + reason + ": " + (
+                "idat opened an isolated copy. Check ownership, original path and worker version."
+                if probe.get("ok") else probe.get("error", "Inspect idat diagnostics."))
+        except (ValueError, OSError) as exc:
+            result.update(reason="probe_unavailable")
+            result["error"] += " " + str(exc)
 
     def _spawn_worker(self, resolved_path, host, timeout, unsafe, persistent):
         port = _find_free_port(host)
@@ -266,8 +305,11 @@ class IdalibManager:
             if not isinstance(exc, Exception):
                 raise
             stderr_text = b"".join(list(stderr_chunks)).decode(errors="replace")[-500:]
+            if proc.poll() in (PACKED_CONFLICT_EXIT, PACKED_OPEN_EXIT) and not stderr_text:
+                stderr_text = "idapro.open_database returned 4. " + database_open_diagnostic(resolved_path)
             return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}",
-                    "_empty_snapshot": proc.poll() == EMPTY_SNAPSHOT_EXIT}
+                    "_empty_snapshot": proc.poll() == EMPTY_SNAPSHOT_EXIT,
+                    "_packed_open": proc.poll() == PACKED_OPEN_EXIT}
 
         if not persistent:
             self._processes[instance_id] = proc

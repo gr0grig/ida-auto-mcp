@@ -931,6 +931,7 @@ def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
     create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
     timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..900)"] = 240,
+    verify_decompilation: Annotated[str, "Snapshot comparison: sample (up to 8 entries), all (require every function), or metadata (no Hex-Rays)."] = "sample",
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
@@ -938,7 +939,8 @@ def idb_save(
     different path to write an independent snapshot with size and SHA-256.
     Snapshots replace the destination only after a matching idat reopen check.
     Reports physical size mismatches for typed data items in the IDB."""
-    result = _save_database(path, create_dirs=create_dirs, timeout_sec=timeout_sec)
+    result = _save_database(path, create_dirs=create_dirs, timeout_sec=timeout_sec,
+                            verify_decompilation=verify_decompilation)
     if result["ok"]:
         try:
             result["data_integrity"] = _data_integrity()
@@ -970,7 +972,7 @@ def _data_integrity():
     return dict(complete=True, checked=checked, mismatches=total, examples=rows)
 
 
-def _verified_copy(save_path, parent, deadline):
+def _verified_copy(save_path, parent, deadline, verify_decompilation="metadata"):
     import hashlib
     import tempfile
     from pathlib import Path
@@ -990,6 +992,10 @@ def _verified_copy(save_path, parent, deadline):
         return snapshot_stamp(target) if target.exists() else None
 
     stamp = check_destination()
+    snapshot = None
+    if verify_decompilation != "metadata":
+        from ..snapshot_sample import decompilation_snapshot
+        snapshot = decompilation_snapshot(verify_decompilation, deadline)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".ida-save-") as directory:
         packed = Path(directory) / ("snapshot" + target.suffix)
         if not ida_loader.save_database(str(packed), getattr(ida_loader, "DBFL_COMP", 0)):
@@ -1002,7 +1008,7 @@ def _verified_copy(save_path, parent, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return dict(result, error="Snapshot verification deadline expired")
-        check = _verify(None, packed, exe, remaining, None, reference=reference)
+        check = _verify(None, packed, exe, remaining, None, reference=reference, decompilation=snapshot)
         check.pop("path", None)
         result["verification"] = check
         if not check.get("ok") or check.get("module") != module:
@@ -1019,7 +1025,7 @@ def _verified_copy(save_path, parent, deadline):
         return dict(result, ok=True, size_bytes=before[2], sha256=digest.hexdigest())
 
 
-def _save_database(path: str, *, create_dirs=False, timeout_sec=240) -> dict:
+def _save_database(path: str, *, create_dirs=False, timeout_sec=240, verify_decompilation="sample") -> dict:
     deadline = time.monotonic() + timeout_sec * .9
     try:
         requested = path.strip() if path else ""
@@ -1052,7 +1058,7 @@ def _save_database(path: str, *, create_dirs=False, timeout_sec=240) -> dict:
                 return dict(ok=False, path=save_path, error=f"Snapshot parent directory does not exist: {parent}. Pass create_dirs=true.")
             if not os.access(parent, os.W_OK):
                 return dict(ok=False, path=save_path, error=f"Snapshot parent directory is not writable: {parent}")
-            return _verified_copy(save_path, parent, deadline)
+            return _verified_copy(save_path, parent, deadline, verify_decompilation)
         else:
             # Both GUI and idalib own open working files. DBFL_KILL unlinks
             # sparse .id2 storage that later snapshots still need to pack.

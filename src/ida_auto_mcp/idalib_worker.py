@@ -22,9 +22,17 @@ import sys
 import time
 from pathlib import Path
 
-from .identity import EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, snapshot_stamp as _snapshot_stamp
+from .identity import EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, PACKED_OPEN_EXIT, PACKED_CONFLICT_EXIT, snapshot_stamp as _snapshot_stamp
 
 logger = logging.getLogger("idalib-worker")
+
+
+class PackedConflict(RuntimeError):
+    """Native status 4 with a known conflict or unsafe retry."""
+
+
+class PackedOpenFailure(RuntimeError):
+    """Native status 4 with an unchanged packed file and no visible conflict."""
 
 
 class EmptySnapshot(RuntimeError):
@@ -46,9 +54,15 @@ def _open_verified(idapro, path: Path) -> None:
         if status:
             from .identity import database_open_diagnostic
             hint = ". Database initialization failed. " + database_open_diagnostic(path) if status == 4 else ""
-            raise RuntimeError(f"idapro.open_database returned {status} for {path}{hint}")
+            error = f"idapro.open_database returned {status} for {path}{hint}"
+            if stamp and status == 4 and "undetermined:" in hint and _snapshot_stamp(path) == stamp:
+                raise PackedOpenFailure(error)
+            if stamp and status == 4:
+                raise PackedConflict(error)
+            raise RuntimeError(error)
         try:
-            ida_auto.auto_wait()
+            if not ida_auto.auto_wait():
+                raise RuntimeError("Initial autoanalysis interrupted")
             module = ida_nalt.get_root_filename()
             fingerprint = read_input_fingerprint()
             if isinstance(module, str) and module.strip() and fingerprint:
@@ -115,6 +129,12 @@ def main() -> None:
     logger.info("Opening database: %s", resolved)
     try:
         _open_verified(idapro, resolved)
+    except PackedConflict as exc:
+        logger.error("%s", exc)
+        sys.exit(PACKED_CONFLICT_EXIT)
+    except PackedOpenFailure as exc:
+        logger.error("%s", exc)
+        sys.exit(PACKED_OPEN_EXIT)
     except EmptySnapshot as exc:
         logger.error("%s", exc)
         sys.exit(EMPTY_SNAPSHOT_EXIT)

@@ -406,3 +406,35 @@ def test_restart_only_on_unchanged_empty_snapshot(tmp_registry, tmp_path, case):
         assert len(tmp_registry.list_instances()) == 1
     else:
         assert result["error"] and not tmp_registry.list_instances()
+
+
+@pytest.mark.parametrize("case", ["recovery", "sidecar", "changed", "opens", "rejected", "timeout"])
+def test_status4_only_retries_same_clean_snapshot(tmp_path, tmp_registry, monkeypatch, case):
+    from ida_auto_mcp import idalib_manager
+    from ida_auto_mcp.tools import database
+
+    path = tmp_path / "test.i64"
+    path.write_bytes(b"IDA2" + bytes(28))
+    manager = IdalibManager(tmp_registry)
+    monkeypatch.setattr(idalib_manager, "EMPTY_SNAPSHOT_BACKOFF", 0)
+    def worker(*args):
+        if case == "sidecar":
+            path.with_suffix(".id1").touch()
+        if case == "changed":
+            path.write_bytes(b"IDA2" + bytes(64))
+        if case == "recovery" and launch.call_count > 1:
+            return dict(instance_id="abcd")
+        return dict(error="native status 4", _packed_open=True)
+    launch = MagicMock(side_effect=worker)
+    monkeypatch.setattr(manager, "_spawn_worker", launch)
+    monkeypatch.setattr(database, "_executable", MagicMock())
+    check = MagicMock(return_value=dict(ok=case == "opens", reason="initialization_failed"))
+    monkeypatch.setattr(database, "_verify", check)
+    result = manager.spawn_session(str(path), timeout=0 if case == "timeout" else 60)
+    assert launch.call_count == (1 if case in {"changed", "sidecar", "timeout"} else 2)
+    assert "_packed_open" not in result
+    assert check.called == (case in {"opens", "rejected"})
+    if case == "recovery":
+        assert result["instance_id"] == "abcd" and result["worker_restarted"]
+    if check.called:
+        assert result["reason"] == ("packed_copy_opens" if case == "opens" else "packed_copy_rejected")

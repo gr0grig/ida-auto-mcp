@@ -58,3 +58,88 @@ def compare(sample):
                 for key in item.keys() - {"local_id"}:
                     check("locals." + idx + "." + key, item[key], matches[0][key])
     return dict(checked=len(sample), mismatches=differences)
+
+
+def ctree_digest(cf, hx):
+    import hashlib
+    digest = hashlib.sha256()
+    # GUI and idat render typed null and Boolean literals symbolically.
+    # Preserve literals, comments, identifiers and all actual local types.
+    import re
+    text = str(cf)
+    substitutions = {"nullptr": "0", "false": "0", "true": "1", "0LL": "0", "0i64": "0"}
+    # Compare token boundaries and the underlying tree. Hex-Rays can add
+    # braces around one long statement or wrap after an opening parenthesis.
+    # A C++ vftable apostrophe must not start a multiline character literal.
+    tokens = re.findall(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*[\s\S]*?\*/|\w+|[^\s{}]""", text)
+    digest.update(repr([substitutions.get(t, t) for t in tokens]).encode("utf-8"))
+    for item in getattr(cf, "treeitems", ()):
+        # A printed 0/1 can use int in IDALib but the contextual pointer
+        # or bool type in idat. Preserve the value and the enclosing types.
+        detail = None
+        if item.is_expr():
+            expr = item.cexpr
+            detail = expr.numval() if item.op == hx.cot_num else str(expr.type)
+        digest.update(repr((item.op, item.ea, detail)).encode("utf-8"))
+    for v in cf.get_lvars():
+        digest.update(repr((v.defea, hx.print_vdloc(v.location, v.width), v.name, str(v.type()))).encode("utf-8"))
+    for w in cf.get_warnings():
+        digest.update(repr((w.ea, w.id, w.text)).encode("utf-8"))
+    return digest.hexdigest()[:24]
+
+
+def decompilation_snapshot(mode, deadline=None):
+    """Fingerprint fresh decompilations in IDB order, without storing source text."""
+    import time
+    import ida_funcs
+    import ida_hexrays as h
+
+    if mode not in ("sample", "all"):
+        raise ValueError("Expected sample or all for decompilation comparison")
+    total = ida_funcs.get_func_qty()
+    if not h.init_hexrays_plugin():
+        if mode == "all":
+            raise ValueError("Full comparison requires an available Hex-Rays decompiler")
+        return dict(mode="unavailable", total=total, entries={})
+    indices = range(total) if mode == "all" or total <= 8 else [i * (total - 1) // 7 for i in range(8)]
+    # First visits can teach Hex-Rays about a shared callee or global.
+    # Materialize the same scope in the same order on both sides.
+    flags = h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD
+    for i in indices:
+        if deadline and time.monotonic() >= deadline:
+            raise TimeoutError("Snapshot preparation deadline expired")
+        try:
+            cf = h.decompile(ida_funcs.getn_func(i).start_ea, None, flags)
+            if cf:
+                cf.get_pseudocode()
+        except h.DecompilationFailure:
+            pass
+    entries = {}
+    for i in indices:
+        if deadline and time.monotonic() >= deadline:
+            raise TimeoutError("Snapshot decompilation deadline expired")
+        ea = ida_funcs.getn_func(i).start_ea
+        try:
+            cf = h.decompile(ea, None, flags)
+            if cf:
+                cf.get_pseudocode()
+                entries[hex(ea)] = ctree_digest(cf, h)
+            else:
+                entries[hex(ea)] = None
+        except h.DecompilationFailure:
+            entries[hex(ea)] = None
+    return dict(mode=mode, total=total, entries=entries)
+
+
+def compare_decompilations(expected, observed):
+    left, right = expected["entries"], observed["entries"]
+    changed = [addr for addr in sorted(left.keys() | right.keys())
+               if addr not in left or addr not in right or left[addr] != right[addr]]
+    missing = [addr for addr in left if left[addr] is None or right.get(addr) is None]
+    mode = expected["mode"]
+    ok = (expected["total"] == observed["total"] and mode == observed["mode"]
+          and not changed and (mode != "all" or (not missing and len(left) == expected["total"])))
+    compared = len(left) - len(missing)
+    status = "mismatch" if not ok else "skipped" if not compared else "partial" if missing else "matched"
+    return dict(ok=ok, mode=mode, status=status, total=expected["total"], compared=compared,
+                unavailable=len(missing), mismatches=len(changed), examples=(changed or missing)[:20])

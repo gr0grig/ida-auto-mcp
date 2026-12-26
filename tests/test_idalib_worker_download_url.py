@@ -130,3 +130,31 @@ def test_incomplete_worker_never_saves_or_serves(stubbed_worker_env, tmp_path, m
     assert loader.open_database.call_count == count
     assert loader.close_database.call_args_list == [call(save=False)] * count
     stubbed_worker_env[0].MCP_SERVER.serve.assert_not_called()
+
+
+def test_cancelled_autoanalysis_is_not_a_usable_session(stubbed_worker_env, tmp_path):
+    from ida_auto_mcp.idalib_worker import _open_verified
+    path = tmp_path / "copy.i64"
+    path.write_bytes(b"fixture")
+    loader = sys.modules["idapro"]
+    sys.modules["ida_auto"].auto_wait.return_value = False
+    with pytest.raises(RuntimeError, match="interrupted"):
+        _open_verified(loader, path)
+    loader.close_database.assert_called_once_with(save=False)
+
+
+@pytest.mark.parametrize("sidecar", [False, True])
+def test_packed_status4_exit_is_retryable_only_when_clean(stubbed_worker_env, tmp_path, monkeypatch, sidecar):
+    from ida_auto_mcp import idalib_worker, identity
+    path = tmp_path / "copy.i64"
+    path.write_bytes(b"IDA2" + bytes(28))
+    if sidecar:
+        path.with_suffix(".id1").touch()
+    monkeypatch.setattr(sys, "argv", ["worker", "--port", "54321", str(path)])
+    loader = sys.modules["idapro"]
+    loader.open_database.return_value = 4
+    with pytest.raises(SystemExit) as exc:
+        idalib_worker.main()
+    assert exc.value.code == (identity.PACKED_CONFLICT_EXIT if sidecar else identity.PACKED_OPEN_EXIT)
+    loader.close_database.assert_not_called()
+    stubbed_worker_env[0].MCP_SERVER.serve.assert_not_called()

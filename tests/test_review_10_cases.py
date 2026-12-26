@@ -125,7 +125,7 @@ def test_stability_on_saved_copy(copy_case):
             assert pages[0]["findings"] == page["findings"]
 
 
-def test_idat_digest(copy_case):
+def test_idat_digest(copy_case, monkeypatch):
     from ida_auto_mcp.tools import database
 
     path = copy_case("ad_verify_nodigest")
@@ -135,10 +135,30 @@ def test_idat_digest(copy_case):
         assert c.call("idb_save")["ok"]
         saved = c.call("idb_save", path=str(target), timeout_sec=240)
         assert saved["ok"] and saved["verification"]["ok"] and saved["verification"]["stable_metadata"], saved
-        for _ in range(3):
+        assert saved["verification"]["decompilation"]["compared"] == 8
+        # Both root reads are empty in the first process only. Keep real
+        # idat function enumeration, segments and both annotation checks.
+        original = database._VERIFY_SCRIPT
+        marker = path.with_name("empty-root-once")
+        script = original.replace("out = metadata()", f"""
+from pathlib import Path
+marker = Path({str(marker)!r})
+if not marker.exists():
+    marker.touch()
+    read_input_fingerprint = lambda: None
+    ida_nalt.get_root_filename = lambda: None
+out = metadata()""")
+        monkeypatch.setattr(database, "_VERIFY_SCRIPT", script)
+        for i in range(3):
             result = database.dispatch(c.server.router, "idb_verify", dict(
                 path=str(target), instance_id=c.instance, expected=sample, timeout=240))
             assert result.get("ok") and result["functions"] == 4232 and result["segments"] == 5, result
+            if i == 0:
+                first = result["first_attempt"]
+                assert result["attempts"] == 2 and first["reason"] == "missing_digest"
+                assert first["checked"] == 2 and first["mismatches"] == []
+                assert first["functions"] == 4232 and first["segments"] == 5
+                assert first["module"] is first["input_fingerprint"] is None
             assert result["compared"] and result["checked"] == 2 and result["mismatches"] == []
             assert result["stable_metadata"] and result["input_fingerprint"] == saved["verification"]["input_fingerprint"]
 
@@ -387,7 +407,9 @@ def test_two_complete_fresh_scans(copy_case):
 
 
 def test_rename_preserves_unsynced_user_type(copy_case):
-    with live_session(copy_case("libctc_db_repro_argname_proto"), load_exports=False) as c:
+    from ida_auto_mcp.tools import database
+    path = copy_case("libctc_db_repro_argname_proto")
+    with live_session(path, load_exports=False) as c:
         addr = "0x18001b490"
         check = """f=ida_hexrays.decompile(0x18001b490,None,ida_hexrays.DECOMP_NO_CACHE)
 f.get_pseudocode()
@@ -402,6 +424,13 @@ print(v.name, bool(v.has_user_type))"""
         assert "Array *targetArray" in c.python(f"print(idc.get_type({addr}))")
         local = next(v for v in c.call("list_locals", addr=addr)["locals"] if v["name"] == "targetArray")
         assert local["type"] == "Gambit::Collections::Array *"
+        target = path.with_name("backup.i64")
+        assert c.call("idb_save", path=str(target))["ok"]
+        expected = [dict(addr=addr, prototype="void __fastcall(Gambit::Collections::Array *targetArray)",
+                         locals=[dict(local_id=renamed["local_id"], type=local["type"], name="targetArray")])]
+        verified = database.dispatch(c.server.router, "idb_verify", dict(
+            path=str(target), instance_id=c.instance, expected=expected, timeout=240))
+        assert verified["ok"] and verified["checked"] == 1, verified
         cleared, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="targetArray", new="")]))["local"]
         assert cleared["ok"] and cleared["prototype_synced"] and cleared["name_after"] != "targetArray", cleared
         assert "targetArray" not in c.python(check)
@@ -535,7 +564,8 @@ assert idc.set_cmt(ea+12,'preserve this annotation',0)""")
         assert c.python("print(idc.get_cmt(0x180851d94,0))") == "preserve this annotation"
 
 
-def test_truncated_snapshot_diagnostic(copy_case):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_truncated_snapshot_diagnostic(copy_case, persistent):
     import pytest
     from test_decomp_scan_gui import HEADLESS, IdalibManager, InstanceRegistry
     if not HEADLESS:
@@ -544,7 +574,7 @@ def test_truncated_snapshot_diagnostic(copy_case):
     with path.open("r+b") as f:
         f.truncate(128)
     manager = IdalibManager(InstanceRegistry())
-    result = manager.spawn_session(str(path), unsafe=True, timeout=30)
+    result = manager.spawn_session(str(path), unsafe=True, timeout=30, persistent=persistent)
     if "instance_id" in result:
         manager.close_session(result["instance_id"])
     assert "returned 4" in result.get("error", "") and "truncated_section" in result["error"], result
@@ -638,3 +668,59 @@ def test_reviewed_pointer_roles(module, sites, tmp_path, monkeypatch):
                     assert row["status"] == "remnant", row
                     label = {0x180083252: "Tail link", 0x18000D29B: "Unrolled"}.get(site, "Indexed accesses")
                     assert row["evidence"].startswith(label), row
+
+
+def test_six_idat_opens_then_idalib(copy_case, tmp_path):
+    import subprocess
+    from test_decomp_scan_gui import HEADLESS
+    from ida_auto_mcp.tools import database
+
+    if not HEADLESS:
+        pytest.skip("Checks headless startup")
+    path = copy_case("stdio_init_connection_closed")
+    script = tmp_path / "inspect.py"
+    script.write_text("import ida_auto, ida_funcs, ida_pro\n"
+                      "ida_pro.qexit(0 if ida_auto.auto_wait() and ida_funcs.get_func_qty() else 1)\n", encoding="utf-8")
+    exe = database._executable("", False)
+    profile = tmp_path / "isolated"
+    profile.mkdir()
+    for _ in range(6):
+        result = subprocess.run([str(exe), "-A", "-S" + str(script), str(path)], cwd=tmp_path,
+                                env=database._child_environment(exe, IDAUSR=str(profile)),
+                                capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert not result.returncode, result.stderr[-500:]
+    with live_session(path, load_exports=False) as c:
+        assert c.call("analysis_status")["function_count"] > 0
+
+
+def test_all_snapshot_decompilations(copy_case):
+    from ida_auto_mcp.tools import database
+    path = copy_case("scan_nondet_pass3_vs_pass4")
+    target = path.with_name("chk.i64")
+    with live_session(path, load_exports=False) as c:
+        saved = c.call_result("idb_save", path=str(target), verify_decompilation="all", timeout_sec=900)
+        assert saved["ok"], str(saved)[:1600]
+        audit = saved["verification"]["decompilation"]
+        assert audit["compared"] == audit["total"] == 3904 and not audit["mismatches"]
+        second = database.dispatch(c.server.router, "idb_verify", dict(
+            path=str(target), instance_id=c.instance, timeout=240))
+        assert second["ok"] and second["functions"] == 3904
+
+
+def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch):
+    from test_decomp_scan_gui import HEADLESS, IdalibManager, InstanceRegistry
+    from ida_auto_mcp import idalib_manager
+    from ida_auto_mcp.identity import snapshot_stamp
+    from unittest.mock import Mock
+    if not HEADLESS:
+        pytest.skip("Checks headless startup")
+    path = copy_case("stdio_init_connection_closed")
+    manager = IdalibManager(InstanceRegistry())
+    before = snapshot_stamp(path)
+    monkeypatch.setattr(idalib_manager, "EMPTY_SNAPSHOT_BACKOFF", 0)
+    native = Mock(side_effect=lambda *a: dict(error="native status 4", _packed_open=True))
+    monkeypatch.setattr(manager, "_spawn_worker", native)
+    result = manager.spawn_session(str(path), timeout=120)
+    assert native.call_count == 2 and result["reason"] == "packed_copy_opens", result
+    assert result["probe"]["ok"] and "instance_id" not in result
+    assert snapshot_stamp(path) == before

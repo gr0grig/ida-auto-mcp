@@ -176,7 +176,7 @@ def test_snapshot_diagnostics(tmp_path):
             assert "sharing_conflict" in diagnose(path)
 
 
-@pytest.mark.parametrize("reason", ["missing_digest", "source_changed", "deadline", "sidecar"])
+@pytest.mark.parametrize("reason", ["missing_digest", "decompilation_mismatch", "source_changed", "deadline", "sidecar"])
 def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
     import ast
     import time
@@ -202,7 +202,7 @@ def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
             env["ida_funcs"].get_func_qty.return_value = 11
         if reason == "sidecar":
             target.with_suffix(".id1").touch()
-        return dict(ok=reason != "missing_digest", module="sample", error=reason)
+        return dict(ok=reason not in {"missing_digest", "decompilation_mismatch"}, module="sample", error=reason)
     monkeypatch.setattr(database, "_verify", reopen)
     deadline = time.monotonic() + (30 if reason != "deadline" else -1)
     if reason in ("source_changed", "sidecar"):
@@ -267,14 +267,19 @@ def test_priming_resumes_without_repeating_or_inheriting_exclusions(monkeypatch)
     assert [c.args[0] for c in hx.decompile.call_args_list] == [1, 3, 1, 2, 3]
 
 
-def test_ctree_digest_normalizes_gui_null_spelling_only():
-    digest = _worker_function("api_decomp_scan.py", "_ctree_digest", {})
+def test_ctree_digest_normalizes_gui_literal_spelling_only():
+    from ida_auto_mcp.snapshot_sample import ctree_digest
+    def digest(cf):
+        return ctree_digest(cf, None)
     class Tree(str):
         def get_lvars(self):
             return []
         def get_warnings(self):
             return []
     assert digest(Tree("  v66 = nullptr;")) == digest(Tree("  v66 = 0;"))
+    assert digest(Tree("return true;")) == digest(Tree("return 1;"))
+    assert digest(Tree("if (false)")) == digest(Tree("if (0)"))
+    assert digest(Tree('return "true";')) != digest(Tree('return "1";'))
     for text in ['"nullptr"', "'nullptr'", "my_nullptr", "// nullptr", "/* nullptr */"]:
         assert digest(Tree(text)) != digest(Tree(text.replace("nullptr", "0")))
 
@@ -341,3 +346,21 @@ def test_review_reconstructs_entire_entity(monkeypatch, old, width, explicit, ac
         assert result[0] == hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
         original[-1]["calls"] = "different binding"
         assert result[0] != hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("mode, left, right, expected", [
+    ("sample", None, None, "skipped"),
+    ("sample", "a", None, "mismatch"),
+    ("sample", "a", "b", "mismatch"),
+    ("all", "a", "a", "matched"),
+    ("all", None, None, "mismatch"),
+])
+def test_decompilation_comparison(mode, left, right, expected):
+    from ida_auto_mcp.snapshot_sample import compare_decompilations
+    def snapshot(value):
+        return dict(mode=mode, total=1, entries={"0x1000": value})
+    report = compare_decompilations(snapshot(left), snapshot(right))
+    assert report["status"] == expected
+    assert report["ok"] == (expected != "mismatch")
+    if not report["ok"]:
+        assert report["examples"] == ["0x1000"]

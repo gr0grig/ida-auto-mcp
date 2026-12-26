@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.10
+Version: v1.11
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -15,7 +15,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Fresh all-rules scans prime the IDB once, or a bounded neighborhood for requested addresses. Use stabilize=false to skip this step. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant.
 - [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Renaming or clearing an argument preserves its explicit type and verifies the stored signature and fresh bindings. Pending type propagation runs under the same record protection even when earlier analysis is queued. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
 
-- [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
+- [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. Snapshot decompilation uses a bounded sample by default. The all mode requires matching fresh decompilations for every entry. Metadata mode omits this step. Inspect decompilation.status for skipped or partial sample coverage. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
 
 ## Worker SDK selection
 

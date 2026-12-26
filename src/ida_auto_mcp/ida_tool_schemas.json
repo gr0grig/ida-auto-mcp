@@ -3287,6 +3287,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "Total save and verification budget in seconds (1..900)"
+        },
+        "verify_decompilation": {
+          "type": "string",
+          "description": "Snapshot comparison: sample (up to 8 entries), all (require every function), or metadata (no Hex-Rays)."
         }
       },
       "required": []

@@ -236,7 +236,14 @@ def _reopen(router, path, iid, timeout):
 _VERIFY_SCRIPT = """
 import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
 from ida_auto_mcp.identity import read_input_fingerprint
-ida_auto.auto_wait()
+def finish(out):
+    try:
+        with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
+            json.dump(out, f)
+    finally:
+        ida_pro.qexit(0)
+if not ida_auto.auto_wait():
+    finish(dict(reason="analysis_interrupted", error="Initial autoanalysis interrupted"))
 def metadata():
     return dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
                 functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
@@ -244,21 +251,26 @@ def metadata():
 out = metadata()
 try:
     with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
-        sample=json.load(f)
+        request=json.load(f)
+    sample=request["sample"]
     if sample:
         from ida_auto_mcp.snapshot_sample import compare
         out.update(compare(sample))
+    if request["decompilation"]:
+        from ida_auto_mcp.snapshot_sample import decompilation_snapshot, compare_decompilations
+        expected=request["decompilation"]
+        observed=decompilation_snapshot("sample" if expected["mode"]=="unavailable" else expected["mode"])
+        out["decompilation"]=compare_decompilations(expected, observed)
 except Exception as exc:
     out["sample_error"]=str(exc)
-ida_auto.auto_wait()
+if not ida_auto.auto_wait():
+    finish(dict(reason="analysis_interrupted", error="Final autoanalysis interrupted"))
 out["stable_metadata"] = metadata() == {k: out[k] for k in ("input_fingerprint", "module", "functions", "segments", "version")}
-with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
-    json.dump(out, f)
-ida_pro.qexit(0)
+finish(out)
 """
 
 
-def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=None):
+def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=None, decompilation=None):
     if sample is not None and (not isinstance(sample,list) or len(sample)>100):
         raise ValueError("Expected up to 100 sample rows")
     expected = reference
@@ -274,21 +286,26 @@ def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=N
         expected = (normalize_fingerprint(info["input_fingerprint"]), count)
     deadline = time.monotonic() + timeout
     stamp = snapshot_stamp(path)
+    previous = None
     for attempt in (1, 2):
         _check_cancel()
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed before verification. Retry after saving.")
-        data = _verify_once(path, exe, deadline, expected, sample)
+        data = _verify_once(path, exe, deadline, expected, sample, decompilation)
+        if previous is not None:
+            data["first_attempt"] = previous
         data["attempts"] = attempt
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed during verification. Retry after saving.")
         if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments", "unstable_metadata", "initialization_failed"}
                 or time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline):
             return data
+        previous = {k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
+                                         "segments", "checked", "mismatches", "stable_metadata") if k in data}
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
 
 
-def _verify_once(path, exe, deadline, expected, sample):
+def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
     with tempfile.TemporaryDirectory(prefix="ida-verify-") as directory:
         tmp = Path(directory)
         copied = tmp / ("verify" + path.suffix)
@@ -299,7 +316,7 @@ def _verify_once(path, exe, deadline, expected, sample):
             raise ValueError("IDB changed while copying. Retry after saving.")
         script, result = tmp / "check.py", tmp / "report.json"
         sample_path=tmp/"expected.json"
-        sample_path.write_text(json.dumps(sample or []),encoding="utf-8")
+        sample_path.write_text(json.dumps(dict(sample=sample or [], decompilation=decompilation)),encoding="utf-8")
         log, console = tmp / "idat.log", tmp / "console.log"
         user = tmp / "user"
         user.mkdir()
@@ -335,11 +352,13 @@ def _verify_once(path, exe, deadline, expected, sample):
             if not timed_out and "initialization failed with error 4" in " ".join(logs.values()).lower():
                 from ..identity import database_open_diagnostic
                 return dict(ok=False, reason="initialization_failed", exit_code=proc.returncode,
-                            error="idat initialization error 4. " + database_open_diagnostic(path), **logs)
+                            error="idat initialization error 4. " + database_open_diagnostic(copied), **logs)
             return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
                         reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
                         exit_code=proc.returncode, **logs)
         data = json.loads(result.read_text(encoding="utf-8"))
+        if data.get("reason") == "analysis_interrupted":
+            return dict(data, ok=False)
         if data.get("stable_metadata") is not True:
             return dict(data, ok=False, reason="unstable_metadata", error="IDB root or counts changed during verification")
         if not data.get("segments"):
@@ -350,6 +369,9 @@ def _verify_once(path, exe, deadline, expected, sample):
             return dict(data, ok=False, reason="missing_module", error="Empty root module name in the reopened IDB")
         if expected and (data["input_fingerprint"], data["functions"]) != expected:
             return dict(data, ok=False, error="Input identity or function count differs from reference")
+        if decompilation and not data.get("decompilation", {}).get("ok"):
+            return dict(data, ok=False, reason="decompilation_mismatch",
+                        error=data.get("sample_error") or "Snapshot decompilation differs or is incomplete")
         if sample and (data.get("sample_error") or data.get("mismatches") or data.get("checked")!=len(sample)):
             return dict(data,ok=False,compared=True,error="Snapshot sample differs or could not be checked")
         return dict(data, ok=True, compared=bool(expected or sample), path=str(path))
