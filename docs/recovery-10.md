@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.19](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.20](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -177,3 +177,15 @@ A separate backup now uses full verification by default. Saving in place does no
 The [CLI supervisor](../src/ida_auto_mcp/stdio_startup.py) launches a private server process for the lifetime of the client. Before a successful initialize reply, a broken pipe, worker exit or handshake timeout can trigger up to two retries. The supervisor forwards later requests only once. It checks the ID of the reply and preserves buffered input. An initialization error is returned to the caller. Check stderr for the PID, exit code and startup attempt.
 
 [Transport tests](../tests/test_stdio_startup.py) exercise abrupt exits before and after the first response, short writes and queued requests. [SDK tests](../tests/test_review_10_cases.py) inject an exit into a private worker before py_eval and idalib_open using an ordinary ClientSession. The historical server logs were unavailable, so these checks reproduce the observed connection loss without claiming a particular original cause.
+
+## 1.20 — consistent reviews across GUI and IDA Library
+
+On the same IDA 9.5 input, the GUI supplied a contextual pointer type for null arguments while IDA Library reported an integer zero. Across 15 functions the GUI reported 494 extra findings even though all ctree digests matched. Of these, 491 were reopened reviews caused by the extra layout, two used a different spelling of a null argument and one treated a null assignment as a callback. [Review snapshots](../src/ida_auto_mcp/ida_mcp/api_analysis.py) now omit a pointee layout contributed solely by a null literal. Casts, real layout accesses, nonzero pointers and explicit types remain significant. A direct access through a zero base still contributes its layout. The separate analysis_snapshot tool retains the full view. [Expression evidence](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) uses 0 for nullptr outside quotes, comments and qualified names. Clearing a function pointer with zero does not establish a callable prototype.
+
+A review saved by an older GUI with that additional layout can reopen once. Check its evidence before reconfirming. Existing reviews are never rewritten automatically. The [live case](../tests/test_review_10_cases.py) checks all 15 addresses, including four with no outstanding rows. [Unit tests](../tests/test_review_10.py) cover direct field, index and pointer accesses.
+
+### IDA 9.5 verification on 2026-12-26
+
+Two full fresh passes in each backend were internally consistent but initially differed between backends. The next comparison matched 95 of 98 pages. After the final evidence and callback fixes, rerunning the three differing pages brought all 98 pages into byte-for-byte agreement for the serialized findings and ctree digests across 3,904 functions and 29,862 findings. The separate 15-function comparison also matched all 785 rows with reviewed findings included. Additional x86 and x64 tests exercised callbacks and return casts.
+
+The [original-case tests](../tests/test_report_sources.py) use disposable inputs. For incident 33 the supplied copy already contained the workaround, so the test removes that forward declaration on the copy before submitting both original declarations. For incident 37 the snapshot already contained the requested names, so the test changes one iterator name to reproduce the protected rename. The deleted failing snapshots from incidents 12 and 44 could not be replayed. Verification used surviving inputs, an altered decompilation outside the sample, truncated files and injected startup faults.

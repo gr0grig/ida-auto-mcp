@@ -1202,3 +1202,21 @@ if not marker.exists():
         else:
             assert first["reason"] == "metadata_read_failed" and first["field"] == "module"
             assert first["stage"] == stage and first["segments"] == 5
+
+
+def test_null_pointer_context_does_not_reopen_layout_reviews(copy_case):
+    """These 15 entries reopened 494 extra reviews in GUI despite identical ctrees."""
+    from collections import Counter
+    expected = {
+        "0x180058160": 8, "0x180059560": 23, "0x180059b60": 11,
+        "0x18005ac20": 21, "0x18005d630": 22, "0x18005f530": 18,
+        "0x180060a80": 7, "0x180061bb0": 117, "0x1800678b0": 36,
+        "0x180068420": 5, "0x1800880a0": 3, "0x180092250": 0,
+        "0x1800a1bf8": 0, "0x1800a21c0": 0, "0x1800a2244": 0,
+    }
+    with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
+        page = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300)
+        assert not page["partial"] and set(page["ctree_digests"]) == set(expected)
+        counts = Counter(r["function"] for r in page["findings"])
+        assert counts == Counter(expected), counts
+        assert all(r["changed_components"] == ["legacy review needs verification"] for r in page["findings"])

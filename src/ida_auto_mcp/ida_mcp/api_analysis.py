@@ -1688,6 +1688,19 @@ def _snapshot_function(cf, layout_cache, *, explicit_callees=False):
         if not item.is_expr():
             continue
         expr = item.cexpr
+        # The GUI gives a literal zero the contextual pointer type. IDA
+        # Library can leave it as int. A null literal alone does not use a
+        # pointee layout. Keep real casts, variables and all other accesses.
+        if explicit_callees:
+            if expr.op == ida_hexrays.cot_num and expr.type.is_ptr() and expr.numval() == 0:
+                continue
+            if expr.op in (ida_hexrays.cot_memptr, ida_hexrays.cot_ptr, ida_hexrays.cot_idx):
+                # Even a direct zero base can be used to address a field.
+                base = expr.x
+                if base.op == ida_hexrays.cot_num and base.type.is_ptr() and base.numval() == 0:
+                    pointed = _referenced_layout(base.type, layout_cache)
+                    if pointed:
+                        layouts[pointed[0]] = pointed[1]
         layout = _referenced_layout(expr.type, layout_cache)
         if layout:
             layouts[layout[0]] = layout[1]

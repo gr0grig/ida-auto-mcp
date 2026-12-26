@@ -593,3 +593,45 @@ def test_current_scan_supersedes_related_entity():
              ("variant", 20): "old", ("prior_arrays", 20): "reviews", (21, True, False): "other"}
     bind(cache, 20, "new")
     assert cache == {("cf", 20): "new", ("prior_arrays", 20): "reviews", (21, True, False): "other"}
+
+
+def test_null_layout_only_ignored_for_pointer_literal_in_review(monkeypatch):
+    import sys
+    from types import SimpleNamespace as Obj
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, pkg + ".utils", Obj(local_id=lambda a, v: "id"))
+    hx = Obj(cot_num=1, cot_cast=2, cot_call=3, cot_memptr=4, cot_ptr=5, cot_idx=6)
+    env = dict(__package__=pkg, ida_hexrays=hx, _pack_snapshot=lambda value: value,
+               _function_warnings=lambda cf: [], _referenced_layout=lambda typ, _: ("T", [typ.size]) if typ else None)
+    snapshot = _worker_function("api_analysis.py", "_snapshot_function", env)
+    def capture(op=1, value=0, size=4, local=False, review=True, access=None):
+        pointer = Obj(is_ptr=lambda: True, size=size)
+        item = Obj(is_expr=lambda: True, cexpr=Obj(op=op, type=pointer, numval=lambda: value))
+        var = Obj(type=lambda: pointer, name="p", defea=10, has_user_type=True)
+        items = [item]
+        if access:
+            items.append(Obj(is_expr=lambda: True, cexpr=Obj(op=access, x=item.cexpr, type=None)))
+        cf = Obj(type="void ()", entry_ea=8, treeitems=items, get_lvars=lambda: [var] if local else [])
+        return snapshot(cf, {}, explicit_callees=review)["layouts"]
+    assert capture() == {}
+    assert capture(review=False) == capture(op=hx.cot_cast) == capture(value=1) == {"T": [4]}
+    assert capture(local=True) == {"T": [4]}
+    assert capture(local=True, size=16) == {"T": [16]}
+    for op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx):
+        assert capture(access=op, size=24) == {"T": [24]}
+
+
+def test_null_literal_evidence_preserves_names_strings_and_comments():
+    from types import SimpleNamespace
+    import re
+    text = _worker_function("api_decomp_scan.py", "_text", dict(
+        re=re, compat=SimpleNamespace(pseudocode_text=lambda s: s)))
+    def show(s):
+        return text(SimpleNamespace(print1=lambda cf: s), None)
+    expr = r'func("nullptr", nullptr, obj->nullptr, this_nullptr, A::nullptr, "x\"nullptr") /* nullptr */'
+    assert show(expr) == expr.replace(", nullptr,", ", 0,")
+    assert show("f(nullptr, " + "x" * 250) == show("f(0, " + "x" * 250)
+    assert show("x // nullptr") == "x // nullptr"
+    assert show("x?ptr:nullptr") == "x?ptr:0"
+    assert show("obj-> nullptr + a:: nullptr") == "obj-> nullptr + a:: nullptr"
+    assert show("f(&A::\x60vftable', nullptr, 'x')") == "f(&A::\x60vftable', 0, 'x')"

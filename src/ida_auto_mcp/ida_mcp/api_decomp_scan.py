@@ -951,7 +951,13 @@ def _allocator(call):
 
 
 def _text(expr, cf):
-    return compat.pseudocode_text(expr.print1(cf))[:200]
+    text = compat.pseudocode_text(expr.print1(cf))
+    if "nullptr" in text:
+        # Keep evidence and review IDs stable before truncating a long call.
+        # Never rewrite strings, comments, member names or larger identifiers.
+        pattern = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*[\s\S]*?\*/|\x60[^'\n]*'|(?:->|\.|::)\s*nullptr\b|(?<![\w$])nullptr(?![\w$])"""
+        text = re.sub(pattern, lambda m: "0" if m[0] == "nullptr" else m[0], text)
+    return text[:200]
 
 
 def _children(e):
@@ -1994,9 +2000,11 @@ class Inspection:
             left, right = _bare(e.x), _bare(e.y)
             if "packed_bits" in self.visible_remnants and left.op == hx.cot_ptr and right.op == hx.cot_num:
                 self.packed_field_store(e, left, right)
-            if "callback_prototype" in self.selected and (
-                e.y.type.is_funcptr() or right.type.is_funcptr() or right.type.is_func()
-            ):
+            # A null assignment clears a slot. The GUI may give zero a
+            # contextual function-pointer type even when IDA Library does not.
+            if ("callback_prototype" in self.selected
+                    and not (right.op == hx.cot_num and right.numval() == 0)
+                    and (e.y.type.is_funcptr() or right.type.is_funcptr() or right.type.is_func())):
                 source, expected = self.callback_storage(right)
                 if expected is not None and (
                     not (expected.is_func() or expected.is_funcptr())
