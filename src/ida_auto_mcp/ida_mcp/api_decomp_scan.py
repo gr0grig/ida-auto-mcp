@@ -300,7 +300,14 @@ def _rules_version():
 def _ctree_digest(cf):
     import hashlib
     digest = hashlib.sha256()
-    digest.update(str(cf).encode("utf-8"))
+    # GUI can display a null pointer as nullptr where idalib prints 0.
+    # Preserve literals, comments, identifiers and all actual local types.
+    import re
+    text = str(cf)
+    if "nullptr" in text:
+        text = re.sub(r"""(?s:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*.*?\*/)|\bnullptr\b""",
+                      lambda m: "0" if m[0] == "nullptr" else m[0], text)
+    digest.update(text.encode("utf-8"))
     for v in cf.get_lvars():
         digest.update(repr((v.defea, hx.print_vdloc(v.location, v.width), v.name, str(v.type()))).encode("utf-8"))
     for w in cf.get_warnings():

@@ -10,7 +10,7 @@ Use [plugin_update](updates.md#from-mcp) to check GitHub, install a published re
 
 ## IDA 9.0 through 9.5
 
-Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.7](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_auto_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
+Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` before diagnosing a version-specific result. See [Tool Federation v1.8](.ssot/contracts/tool_contract.md#worker-sdk-selection). [SDK adapters](../src/ida_auto_mcp/ida_sdk.py) isolate declaration parsing, signature handling, member lookup, stack frame types and GUI bindings. Each loaded worker selects its own adapter. Existing workers need to reload the plugin code to pick up a new adapter.
 
 The plugin detects SDK capabilities at runtime. It removes Hex-Rays 9.5 inline argument hints from MCP pseudocode while preserving literal text and user comments. IDA's display preferences stay local to the GUI. When transferring an exported function prototype, the parser preserves parameter names by checking the rendered declaration.
 
@@ -117,7 +117,7 @@ Find a previous large response by tool name, age and size. Use its `cache_id` wi
 ### get_cached_output(cache_id, offset, size)
 For large write batches, `set_type`, `rename`, `apply_annotations` and `review_batch` return [compact outcomes](.ssot/contracts/tool_contract.md#output-rules) with a cache ID. Read the cached JSON from offset zero. For `set_type`, look on the first result row.
 
-For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.7](.ssot/contracts/tool_contract.md#output-rules)
+For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). The structured preview shares one budget across nested fields and retains object keys and scalar types. An empty preview can exceed a very small budget if its keys and scalar values alone exceed the limit. To reconstruct JSON from a structured preview, start at cache offset zero. Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.8](.ssot/contracts/tool_contract.md#output-rules)
 
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`. Pass addresses or function names. Per-function exports keep the full name in the header and shorten long filenames while retaining an address or selector digest.
@@ -128,9 +128,9 @@ Open a binary or IDB in a new headless process. The [manager](../src/ida_auto_mc
 
 The [worker](../src/ida_auto_mcp/idalib_worker.py) disables tools marked unsafe by default. Request `unsafe=true` at open time only when needed, for example to enable `py_eval`. Check `py_eval_enabled` in the response. On Windows, `persistent=true` keeps the worker available after its manager exits. Use the same registry and explicitly close the session when finished. See [headless setup](installation.md#headless-setup).
 
-### idb_save(instance_id, path="")
+### idb_save(instance_id, path="", create_dirs=false, timeout_sec=240)
 
-Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open.
+Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open. The [worker](../src/ida_auto_mcp/ida_mcp/api_core.py) stages each copy and checks it with the matching idat before replacing an older backup. Review verification and data_integrity. Reserve enough time for a second process to open the file. See [recovery changes](recovery-10.md) for automatic protection of physical structures during type propagation.
 
 ### ida_close(instance_id, expected_path)
 
@@ -262,7 +262,7 @@ For trusted local scripts, set `IDA_AUTO_MCP_SCRIPT_DIR` to an absolute director
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
 
-For a long script, supply a context and `checkpoint` and omit `data`. Repeat the same script until `complete=true`. Simple `for` and `while` loops pause at iteration boundaries by time or batch size. A single native call can still exceed the budget. Avoid holding ctree objects across edits. Check side effects before starting over after a script exception. See [Tool Federation v1.7](.ssot/contracts/tool_contract.md#python-execution-contexts).
+For a long script, supply a context and `checkpoint` and omit `data`. Repeat the same script until `complete=true`. Simple `for` and `while` loops pause at iteration boundaries by time or batch size. A single native call can still exceed the budget. Avoid holding ctree objects across edits. Check side effects before starting over after a script exception. See [Tool Federation v1.8](.ssot/contracts/tool_contract.md#python-execution-contexts).
 
 For resumable evaluation over items, pass a list as `data`, a persistent context and a `checkpoint` identifier. Use `mcp_item` and zero-based `mcp_index` in the code. Each successful item advances `next_index`. Repeat the same code and data with the same checkpoint until `complete` is true. Choose a `batch_size` from 1 to 1,000. Do not combine with `save_as`. A context can hold 32 checkpoints. Inspect the cursor after interruption and verify partial side effects before retrying an item. Reset discards all checkpoints.
 
@@ -274,7 +274,7 @@ Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a
 
 `create` returns a new opaque ID, optionally labelled with `name`. `list` returns metadata; `inspect` returns variable names and types without calling their representations. `reset` clears one namespace and its counters; `delete` releases it. The ID is required for inspect/reset/delete. Up to 32 contexts may exist per open database.
 
-Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.7](.ssot/contracts/tool_contract.md#python-execution-contexts).
+Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.8](.ssot/contracts/tool_contract.md#python-execution-contexts).
 
 Implementation: `src/ida_auto_mcp/ida_mcp/api_python.py`; tests: `tests/test_python_contexts.py` and `tests/test_py_eval_semantics.py`. English tool descriptions are also served through MCP `tools/list` from `src/ida_auto_mcp/ida_tool_schemas.json`.
 

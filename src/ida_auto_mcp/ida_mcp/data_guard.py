@@ -1,4 +1,5 @@
 """Guard existing physical structures against unintended scalar fragmentation."""
+import ida_auto
 import ida_bytes as b
 from ida_idaapi import BADADDR
 import ida_idp
@@ -19,6 +20,43 @@ def _comments(ea, size):
     return result
 
 
+class _Created(ida_idp.IDB_Hooks):
+    """IDA can re-expand a newly created structure into scalars after return."""
+    def __init__(self):
+        super().__init__()
+        self.records = set()
+        self.idle = ida_auto.auto_is_ok()
+        self.auto = set()
+        self.draining = False
+
+    def make_data(self, ea, flags, tid, length):
+        if b.is_struct(flags):
+            self.records.add(ea)
+        elif (self.draining or ida_auto.get_auto_state() != ida_auto.AU_NONE) and b.is_struct(b.get_flags(ea)):
+            # Some native analyzers replace structures without ev_undefine.
+            # make_data runs before the first scalar overwrites the head.
+            self.watch.ev_undefine(ea)
+            self.auto.add(ea)
+        return 0
+
+    def protect(self, restored):
+        if not self.idle:
+            return 0  # Never discard analysis pending before the request.
+        count = 0
+        for ea in self.records | restored:
+            if not b.is_struct(b.get_flags(ea)):
+                continue
+            size = b.get_item_size(ea)
+            if ida_auto.peek_auto_queue(ea, ida_auto.AU_USED) >= ea + size:
+                continue
+            t = ti.tinfo_t()
+            if ida_nalt.get_tinfo(t, ea) and t.is_udt() and t.get_size() == size:
+                # The old scalar heads can also be queued inside the new UDT.
+                ida_auto.auto_unmark(ea, ea + size, ida_auto.AU_USED)
+                count += 1
+        return count
+
+
 class _Records(ida_idp.IDP_Hooks):
     def __init__(self):
         super().__init__()
@@ -34,7 +72,7 @@ class _Records(ida_idp.IDP_Hooks):
         return 0
 
 
-def _restore(ea, size, tid, t, user, comments):
+def _restore(ea, size, tid, t, user, comments, propagated):
     # Restore the original physical layout (which can use RVA fields)
     # separately from the semantic type. Never consume a new named item,
     # member annotation, typed object, reference target or adjacent object.
@@ -43,7 +81,7 @@ def _restore(ea, size, tid, t, user, comments):
         return False
     flags = b.get_flags(ea)
     width = b.get_item_size(ea)
-    if b.is_defarg0(flags):
+    if b.is_defarg0(flags) and not propagated:
         # IDA annotates a split pointer as an offset automatically.
         first = next(iter(layout.iter_udt()), None)
         if not (b.is_off0(flags) and first and first.offset == 0 and
@@ -56,54 +94,73 @@ def _restore(ea, size, tid, t, user, comments):
         return False
     for pos in range(ea + 1, ea + size):
         f = b.get_flags(pos)
-        if ((not b.is_tail(f) if pos < ea + width else not b.is_unknown(f))
-                or b.has_any_name(f) or b.has_extra_cmts(f) or b.has_xref(f)
+        if (b.has_user_name(f) or b.has_extra_cmts(f) or b.has_xref(f)
                 or ida_nalt.get_tinfo(ti.tinfo_t(), pos)):
+            return False
+        if propagated:
+            # Only analyzer-generated scalar fields and embedded strings.
+            if not (b.is_tail(f) or b.is_unknown(f) or b.is_dword(f) or b.is_qword(f) or b.is_strlit(f)):
+                return False
+            if b.get_item_end(pos) > ea + size:
+                return False
+        elif b.has_any_name(f) or (not b.is_tail(f) if pos < ea + width else not b.is_unknown(f)):
             return False
     if not b.create_struct(ea, size, tid, True):
         return False
-    verified = False
-    try:
-        ida_nalt.set_tinfo(ea, t)
-        (ida_nalt.set_userti if user else ida_nalt.clr_userti)(ea)
-        actual = ti.tinfo_t()
-        verified = (b.get_item_size(ea) == size and ida_nalt.get_strid(ea) == tid
-                    and ida_nalt.get_tinfo(actual, ea) and actual.equals_to(t) and _comments(ea, size) == comments)
-        return verified
-    finally:
-        if not verified:
-            b.del_items(ea, b.DELIT_SIMPLE, size)
-            b.create_data(ea, b.FF_DWORD if width == 4 else b.FF_QWORD, width, BADADDR)
-            ida_nalt.set_tinfo(ea, t)
+    # Never destroy the rebuilt record a second time on a metadata error.
+    # Check the semantic type independently of the physical UDT and flag a
+    # partial result if either type or the original annotations cannot be read.
+    ida_nalt.set_tinfo(ea, t)
+    (ida_nalt.set_userti if user else ida_nalt.clr_userti)(ea)
+    actual = ti.tinfo_t()
+    return (b.get_item_size(ea) == size and ida_nalt.get_strid(ea) == tid
+            and ida_nalt.get_tinfo(actual, ea) and actual.equals_to(t)
+            and ida_nalt.is_userti(ea) == user and _comments(ea, size) == comments)
 
 
 def protect_records(call):
     watch = _Records()
     if not watch.hook():
         raise RuntimeError("Cannot monitor data item changes")
+    created = _Created()
+    created.watch = watch
+    if not created.hook():
+        watch.unhook()
+        raise RuntimeError("Cannot monitor structure creation")
     changed = []
     try:
         result = call()
+        if (created.idle and ida_auto.is_auto_enabled()
+                and ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR):
+            created.draining = True
+            if not ida_auto.auto_wait():
+                raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
     finally:
         watch.unhook()
+        created.unhook()
         for ea, (size, tid, name, user, comments) in watch.before.items():
             current = ti.tinfo_t()
             actual = b.get_item_size(ea)
-            if (actual >= size or b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)
-                    or str(current) != name or current.get_size() != size):
+            if actual >= size:
                 continue
             row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
+            if (b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)
+                    or str(current) != name or current.get_size() != size):
+                if ea in created.auto:
+                    changed.append(dict(row, error="Autoanalysis changed or removed the original declaration"))
+                continue
             try:
-                row["restored"] = _restore(ea, size, tid, current, user, comments)
+                row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)
             except Exception as exc:
                 row["error"] = str(exc)
             changed.append(row)
-    if changed:
+        protected = created.protect({int(row["addr"], 16) for row in changed if row["restored"]})
+    if changed or protected:
         failed = [r for r in changed if not r["restored"]]
         for output in result if isinstance(result, list) else [result]:
             if isinstance(output, dict):
                 if failed or output is (result[0] if isinstance(result, list) else result):
-                    output["data_integrity"] = dict(affected=len(changed), mismatches=len(failed),
+                    output["data_integrity"] = dict(affected=len(changed), mismatches=len(failed), protected=protected,
                                                     examples=(failed or changed)[:20])
                 if failed:
                     output.update(ok=False, status="integrity_failed", partial=True)

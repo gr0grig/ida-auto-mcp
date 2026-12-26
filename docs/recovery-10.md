@@ -46,11 +46,29 @@ These are development builds. Restart the central server and reopen IDA workers 
 - [idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) stages independent snapshots beside the target and checks a disposable copy with the corresponding idat before replacement. The source module, digest and function count must agree. Old backups survive a failed check. Unpacked destination sidecars prevent replacement. Use timeout_sec to budget the entire operation. An in-place save still uses the active IDA session.
 - [Verification](../src/ida_auto_mcp/tools/database.py) reads metadata before and after the sample, retrying incomplete or inconsistent roots once within the same deadline. [Initialization error 4](../src/ida_auto_mcp/identity.py) reports observable header, section, sidecar or Windows sharing issues. An undetermined cause requires separate investigation. Successful verification does not guarantee identical decompiler guesses.
 
+## 1.7 - shared stdio clients
+
+[Local shared mode](cli.md#shared-local-host) serves independent stdio clients from one process. It keeps cancellation IDs private to a connection, drains accepted calls on normal input EOF and retries initial connection only. The standalone server retries transient startup failures before serving.
+
+## 1.8 - type propagation and cross-mode scans
+
+The [scan digest](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) treats the GUI spelling of a null pointer and the numeric zero displayed by IDA Library as equivalent. Quoted text, comments and local types remain significant.
+
+[Data item protection](../src/ida_auto_mcp/ida_mcp/data_guard.py) also observes automatic item creation. Start edits after analysis_wait confirms an empty queue. When the request queues type propagation, the worker waits for analysis while monitoring the affected structures. It can restore verified records over analyzer-generated scalar fields and embedded strings. It removes newly queued AU_USED requests only within a confirmed new or restored UDT. It does not discard pre-existing analysis. A changed declaration or user annotation can prevent restoration. Check data_integrity for affected, protected and mismatches. When deliberately replacing a structure with untyped scalars, remove the old declaration as part of the edit. DELIT_SIMPLE can leave that declaration attached to a four-byte item.
+
 ## Verification
 
 Run [offline tests](../tests/test_review_10.py), [scan rule tests](../tests/test_recovery_scan_rules.py) and [disposable live tests](../tests/test_review_10_live.py). The [incident tests](../tests/test_review_10_cases.py) additionally require IDA_MCP_CASES pointing to the private fixture root with one matching file per pattern under */repro/. Tests copy each input before opening it. No proprietary database is distributed.
 
-### Windows verification scope, 2026-12-26
+### Follow-up checks on 1.5 through 1.8, 2026-12-26
+
+- The final Python 3.12 offline run passed 802 tests. It skipped 971 environment-dependent tests. [Transport tests](../tests/test_shared.py) include 60 fresh SDK initializations under registry contention, 20 simultaneous bridge processes, independent cancellation for identical request IDs and graceful draining after input EOF.
+- IDA Professional 9.5 headless passed 28 private incident tests and six synthetic tests across the runs, including targeted reruns after fixes. Two full passes on one unchanged 3,904-function snapshot initially yielded 29,843 and 29,862 findings. With inference primed they both returned 29,862. The finding evidence and all function digests matched. For the five affected addresses, independent GUI and IDA Library processes agreed on all 157 findings and all five digests. A later snapshot of the 6,754-function input covered the two reported addresses across review and save. Their original unnamed locals had already changed.
+- The large-function scan ran for 446.98 seconds with timeout_sec=900 under an opt-in Windows Job CPU quota on the isolated worker. The test uses actual decompilation without injected sleep. Set IDA_TEST_CPU_RATE for the long timing check. The appropriate rate depends on the machine.
+- IDA Professional 9.5 GUI passed 24 distinct targeted tests across isolated Windows desktops, including reruns of the fragmentation and stack cases after corrections. No unexpected modal dialogs were observed.
+- On both GUI and IDA Library, changing the reported exception helper prototype and letting type propagation finish exercised 42 automatic structure replacements. The regression checks every restored size and declaration, the physical throw-info layout, an explicit scalar split and refusal to absorb a new interior annotation. The 4,232-function save test also reopens the backup three times and compares the two reported function names to the reference session.
+
+### Earlier Windows verification scope, 2026-12-26
 
 | Environment | Coverage |
 | --- | --- |
@@ -61,4 +79,4 @@ Run [offline tests](../tests/test_review_10.py), [scan rule tests](../tests/test
 | IDA Professional 9.1, 9.3 and 9.4 headless | Qualified declarations, template members, anonymous signatures and constructors on a synthetic fixture. |
 | IDA Professional 9.0 | The extra headless check stopped before opening the fixture. The loader used the shared profile for license selection despite an isolated test profile. The shared license was left unchanged. |
 
-These checks do not establish the root cause of historical item fragmentation or of every client disconnect. The integrity audit identifies surviving size mismatches. The stdio regression exercises the protocol directly and does not check the schema cache of any specific client.
+The original damaged snapshots from incidents 12 and 44 had been deleted. Reproductions use a surviving report database and a deliberately truncated disposable copy. The initial flaky stdio disconnect and the exact missing-root event are not reproducible on demand. Tests inject startup and incomplete-read failures in addition to exercising the real transports. Third-party client schema caches are outside these tests.

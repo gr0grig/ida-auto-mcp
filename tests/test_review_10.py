@@ -212,3 +212,67 @@ def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
         assert not env["_verified_copy"](str(target), tmp_path, deadline)["ok"]
     assert target.read_bytes() == b"known good"
     assert not list(tmp_path.glob(".ida-save-*"))
+
+
+def _worker_function(file, name, env):
+    import ast
+    from pathlib import Path
+    src = Path(server.__file__).parent / "ida_mcp" / file
+    tree = ast.parse(src.read_text("utf-8"))
+    tree.body = [f for f in tree.body if getattr(f, "name", "") == name]
+    exec(compile(tree, str(src), "exec"), env)
+    return env[name]
+
+
+def test_autoanalysis_lost_declaration_flags_entire_batch():
+    watch = Mock(before={16: (24, 123, "S", True, {})})
+    created = Mock(idle=False, auto={16})
+    created.protect.return_value = 0
+    data = Mock()
+    data.get_item_size.return_value = 4
+    data.get_item_head.return_value = 16
+    nalt = Mock()
+    nalt.get_tinfo.return_value = False
+    protect = _worker_function("data_guard.py", "protect_records", dict(
+        _Records=lambda: watch, _Created=lambda: created, b=data, ti=Mock(), ida_nalt=nalt))
+    out = protect(lambda: [dict(ok=True), dict(ok=False, error="first cause")])
+    assert all(not r["ok"] and r["partial"] and r["data_integrity"]["mismatches"] == 1 for r in out)
+    assert "first cause" in out[1]["error"]
+    data.create_struct.assert_not_called()
+    watch.unhook.assert_called_once()
+    created.unhook.assert_called_once()
+
+
+def test_priming_resumes_without_repeating_or_inheriting_exclusions(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    pkg = "ida_auto_mcp.ida_mcp"
+    loader = Mock()
+    loader.get_path.return_value = "sample.i64"
+    monkeypatch.setitem(sys.modules, "ida_loader", loader)
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Mock())
+    funcs = Mock()
+    funcs.getn_func.side_effect = lambda i: SimpleNamespace(start_ea=i+1)
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 10, 0, 0, 0, 0]
+    hx = Mock(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4)
+    state = {}
+    prime = _worker_function("api_decomp_scan.py", "_prime_analysis", dict(
+        __package__=pkg, _warm_state=state, time=clock, ida_funcs=funcs, hx=hx, operation_progress=Mock()))
+    assert prime(3, 5, {2}) == 2
+    assert prime(3, 5, {2}) == 3
+    assert prime(3, 5, {2}) == 3
+    assert prime(3, 5, set()) == 3
+    assert [c.args[0] for c in hx.decompile.call_args_list] == [1, 3, 1, 2, 3]
+
+
+def test_ctree_digest_normalizes_gui_null_spelling_only():
+    digest = _worker_function("api_decomp_scan.py", "_ctree_digest", {})
+    class Tree(str):
+        def get_lvars(self):
+            return []
+        def get_warnings(self):
+            return []
+    assert digest(Tree("  v66 = nullptr;")) == digest(Tree("  v66 = 0;"))
+    for text in ['"nullptr"', "'nullptr'", "my_nullptr", "// nullptr", "/* nullptr */"]:
+        assert digest(Tree(text)) != digest(Tree(text.replace("nullptr", "0")))

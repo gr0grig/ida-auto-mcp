@@ -28,10 +28,14 @@ class _Channel:
 
     def readline(self, limit):
         try:
-            while self.stop and not self.conn.poll(.2):
+            while self.stop is not None:
                 if self.stop.is_set():
                     raise EOFError
+                if self.conn.poll(.2):
+                    break
             raw = self.conn.recv_bytes(limit)
+            if self.stop is not None and self.stop.is_set():
+                raise EOFError
         except (EOFError, OSError):
             from .vendor.zeromcp.jsonrpc import cancel_request
             with self.lock:

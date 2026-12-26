@@ -29,11 +29,15 @@ def test_user_named_global(copy_case):
         # The supplied snapshot is after the destructive conversion. Recreate
         # its named scalar and adjacent items before repeating the edit.
         c.python("""a=0x180173240
+# This is an intentional reset to untyped DWORDs. DELIT_SIMPLE alone
+# leaves the old EXCEPTION_RECORD declaration on the first scalar.
+ida_nalt.del_tinfo(a)
 assert ida_bytes.del_items(a, ida_bytes.DELIT_SIMPLE, 152)
 for n in range(0, 152, 4):
     assert ida_bytes.create_dword(a+n,4)
 assert idc.set_name(a, 'GS_ExceptionRecord')
-assert idc.get_item_size(a)==4""")
+assert idc.get_item_size(a)==4
+assert not ida_nalt.get_tinfo(ida_typeinf.tinfo_t(),a)""")
         row, = c.call("set_type", edits=dict(addr="0x180173240", kind="global", ty="EXCEPTION_RECORD", expected_size=152))
         assert row["ok"] and row["name"] == "GS_ExceptionRecord", row
 
@@ -192,7 +196,10 @@ def test_integrity_on_split_metadata(copy_case, tmp_path):
 
 def _merge_checked(c, addr, offset, name, ty, size):
     args = dict(addr=addr, offset=offset, name=name, ty=ty, clear_saved=True)
+    implicit = c.call("merge_stack_locals", addr=addr, offset=offset, name=name, ty=ty)
+    assert implicit["requires_clear_saved"] and implicit["verified"] and implicit["rolled_back"], implicit
     plan = c.call("merge_stack_locals", **args)
+    assert plan["before"] == implicit["before"] and plan["saved_overrides"] == implicit["saved_overrides"]
     assert plan["size"] == size and plan["saved_overrides"] and not plan["applied"]
     assert plan["verified"] and plan["rolled_back"] and plan["local"]["width"] == size, plan
     done = c.call("merge_stack_locals", **args, preview=False)
@@ -448,6 +455,7 @@ print(json.dumps(rows))"""))
     assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,sz)
     assert ida_bytes.create_struct(ea,sz,tid), (ea,name,tid)
     ida_nalt.set_tinfo(ea,t)""")
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
         check = f"""for ea,sz,name,actual in {rows}:
     t=ida_typeinf.tinfo_t()
     assert ida_bytes.get_item_size(ea)==sz, (hex(ea),sz,ida_bytes.get_item_size(ea))
@@ -457,9 +465,15 @@ print(json.dumps(rows))"""))
         c.python(check)
         row, = c.call("set_type", edits=dict(kind="global", addr="0x180851df4", ty="unsigned int[2]"))
         assert row["ok"], row
+        c.python(check)
         c.declare("union TestStackSlot { unsigned int size; void *ptr; };")
-        c.python("""for cc in ['__fastcall','__cdecl']:
+        c.python(check)
+        propagated = c.call_result("py_eval", code="""for cc in ['__fastcall','__cdecl']:
     assert idc.SetType(0x1802a52a4,'void '+cc+' f(void *pExceptionObject, _ThrowInfo *pThrowInfo);')""")
+        assert not propagated["stderr"] and not propagated.get("error"), str(propagated)[:1000]
+        audit = propagated["data_integrity"]
+        assert audit["affected"] == 42 and audit["mismatches"] == 0, audit
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
         c.python(check)
         # Reproduce the exact size/type conflict even when IDA does not
         # spontaneously propagate the function edit into referenced records.
@@ -472,6 +486,7 @@ print(json.dumps(rows))"""))
     assert ida_bytes.get_item_size(ea)==actual""")
         assert not split["stderr"] and split.get("data_integrity", {}).get("affected") == 42, str(split)[:1200]
         assert split["data_integrity"]["mismatches"] == 0, str(split)[:1200]
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
         c.python(check)
         blocked = c.call_result("py_eval", code="""ea=0x180851D88
 t=ida_typeinf.tinfo_t()
@@ -497,3 +512,57 @@ def test_truncated_snapshot_diagnostic(copy_case):
     if "instance_id" in result:
         manager.close_session(result["instance_id"])
     assert "returned 4" in result.get("error", "") and "truncated_section" in result["error"], result
+
+
+def test_sdk_initialize_and_call_on_report_database(copy_case, tmp_path):
+    import asyncio
+    import os
+    import subprocess
+    import sys
+    import pytest
+    mcp = pytest.importorskip("mcp")
+    from mcp.client.stdio import stdio_client
+    with live_session(copy_case("stdio_init_connection_closed"), load_exports=False) as c:
+        config = str(c.server.registry.registry_path)
+        descriptor = str(tmp_path / "host.json")
+        cmd = [sys.executable, "-B", "-m", "ida_auto_mcp"]
+        async def execute(args):
+            opts = mcp.StdioServerParameters(command=sys.executable, args=cmd[1:] + args,
+                 env={k: os.environ[k] for k in ("PYTHONPATH", "IDA_AUTO_MCP_DISABLE_DISCOVERY") if k in os.environ})
+            async with stdio_client(opts) as (read, write):
+                async with mcp.ClientSession(read, write) as session:
+                    assert (await session.initialize()).serverInfo.name == "ida-auto-mcp"
+                    out = await session.call_tool("py_eval", dict(
+                        instance_id=c.instance, code="print(mcp_data[0], mcp_data[1])",
+                        data=[1, "?ReinitializeObjectFrom@"], timeout_sec=300, max_output_chars=0))
+                    assert not out.isError and out.structuredContent["stdout"].strip() == "1 ?ReinitializeObjectFrom@", out
+        with subprocess.Popen(cmd + ["--registry", config, "--shared", descriptor], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                for args in (["--connect", descriptor], ["--registry", config], ["--connect", descriptor]):
+                    asyncio.run(asyncio.wait_for(execute(args), timeout=30))
+            finally:
+                _, err = proc.communicate(b"stop\n", timeout=10)
+                assert proc.returncode == 0, err
+
+
+def test_dynamic_local_scan_after_review_and_save(copy_case):
+    # A later snapshot of the same 6754-function input. The original
+    # unnamed bindings have already changed. Compare all diagnostics and
+    # both ctrees around a review/save without changing either function.
+    with live_session(copy_case("dynml_before_lvar_transfer"), load_exports=False) as c:
+        assert c.python("print(ida_funcs.get_func_qty())") == "6754"
+        addrs = ["0x1803a47c0", "0x1803a5200"]
+        args = dict(addrs=addrs, include_reviewed=True, verify_stability=True, limit=500, max_output_chars=0)
+        first = c.scan(**args)
+        row = next(r for r in first["findings"] if r["rule"] == "callback_prototype")
+        assert c.call("review_batch", items=[dict(row, note="disposable stability review")],
+                      verbose=True, timeout_sec=300)["saved"] == 1
+        assert c.call("idb_save")["ok"]
+        second = c.scan(**args)
+        assert not first["unstable_functions"] and not second["unstable_functions"]
+        assert set(first["ctree_digests"]) == set(addrs) and first["ctree_digests"] == second["ctree_digests"]
+        def evidence(page):
+            assert not page["next_finding_offset"]
+            return [(r["function"], r.get("ea"), r["rule"], r.get("subject"), r["evidence"]) for r in page["findings"]]
+        assert evidence(first) == evidence(second)

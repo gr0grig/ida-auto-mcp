@@ -128,3 +128,13 @@ def test_cancel_one_inflight_client_and_drain_other():
             b.close()
         for worker in workers:
             worker.result(timeout=5)
+
+
+def test_stop_refuses_queued_frames():
+    import threading
+    stop = threading.Event()
+    conn = Mock()
+    conn.poll.return_value = True
+    stop.set()
+    assert shared._Channel(conn, stop).readline(4096) == b""
+    conn.recv_bytes.assert_not_called()
