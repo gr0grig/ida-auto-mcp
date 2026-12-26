@@ -1196,7 +1196,7 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
 
 @tool
 def operation_status() -> dict:
-    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang."""
+    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. last_integrity_failure records the last interrupted integrity check with unresolved changes in this worker. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang."""
     from .sync import operations_snapshot
     from .rpc import MCP_SERVER
     status=operations_snapshot()

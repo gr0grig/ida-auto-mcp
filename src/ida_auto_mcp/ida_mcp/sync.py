@@ -79,6 +79,7 @@ _operations = {}
 _operations_lock = threading.Lock()
 _native_inflight = threading.Event()
 _active_operation = None
+_last_integrity_failure = None
 _execution = threading.local()
 
 
@@ -87,11 +88,11 @@ def begin_protected_types():
         _execution.protected_types = True
 
 
-def check_type_budget():
+def check_type_budget(entry=None, role="function"):
     """GUI SDK calls can restore a different Python profiling hook."""
     check = getattr(_execution, "check_type_budget", None)
     if check is not None:
-        check()
+        check(entry, role)
 
 
 def operation_progress(address=None, **fields):
@@ -113,7 +114,10 @@ def operations_snapshot():
             result.append(dict(public, operation_id=key, elapsed_sec=round(now-row["started"], 3),
                                since_progress_sec=round(now-row["updated"], 3),
                                cancel_requested=row["event"].is_set()))
-        return {"operations": result, "native_cancel_pending": _native_inflight.is_set()}
+        status = {"operations": result, "native_cancel_pending": _native_inflight.is_set()}
+        if _last_integrity_failure is not None:
+            status["last_integrity_failure"] = _last_integrity_failure
+        return status
 
 
 def request_cancel(operation_id):
@@ -200,7 +204,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     if timeout is None:
         timeout = _get_tool_timeout_seconds()
     def timed_ff():
-        global _active_operation
+        global _active_operation, _last_integrity_failure
         if _native_inflight.is_set():
             raise IDASyncError("Previous native cancellation still pending. Retry shortly.")
         if cancel_event.is_set():
@@ -255,11 +259,26 @@ def sync_wrapper(ff, timeout_override: float | None = None):
         if not (gui and ff.__name__ == "py_eval"):
             threading.Thread(target=watch_cancel, daemon=True, name="ida-tool-cancel").start()
 
-        def check_type_deadline():
+        def check_type_deadline(entry, role):
             if cancel_event.is_set():
                 raise CancelledError("Request was cancelled")
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is None:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+            if entry is not None:
+                # A native decompile can hold the GIL throughout. Reserve
+                # 1 s/KiB for large functions before entering the SDK, even
+                # if Python has not yet reached the watchdog deadline.
+                import ida_funcs
+                func = ida_funcs.get_func(entry)
+                size = ida_funcs.calc_func_size(func) if func else 0
+                if size >= 4096 and remaining < size / 1024:
+                    raise IDASyncError(
+                        f"Tool timed out before {role} {entry:#x} ({size} bytes). "
+                        f"Only {remaining:.2f}s left for a non-interruptible decompilation. "
+                        "Increase timeout_sec or review caller_limit.")
 
         def profilefunc(frame, event, arg):
             # Check deadline and cancellation between protected edits and
@@ -289,7 +308,22 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             sys.setprofile(profilefunc)
             if getattr(ff, "__guard_records__", False):
                 from .data_guard import protect_records
-                result = protect_records(ff)
+                def guarded():
+                    try:
+                        return ff()
+                    finally:
+                        # The postcondition check owns native hooks. Never
+                        # interrupt unhook or recovery from the profile hook.
+                        _execution.protected_types = True
+                try:
+                    result = protect_records(guarded)
+                except Exception as exc:
+                    report = getattr(exc, "data_integrity", None)
+                    if report and (report["mismatches"] or report.get("propagation_error")):
+                        with _operations_lock:
+                            _last_integrity_failure = dict(operation_id=operation_id, tool=ff.__name__,
+                                                           data_integrity=report)
+                    raise
             else:
                 result = ff()
             # Tool code can catch an exception raised by the profile hook

@@ -177,7 +177,8 @@ class JsonRpcRegistry:
                 print(f"[MCP] << {method} ({elapsed_ms:.1f}ms) CANCELLED")
             if is_notification:
                 return None
-            return self._error(request_id, -32800, str(e) or "Request cancelled")
+            return self._error(request_id, -32800, str(e) or "Request cancelled",
+                               self._integrity_error(e))
         except Exception as e:
             elapsed_ms = (time.perf_counter() - start_time) * 1000
             if log_method:
@@ -185,9 +186,17 @@ class JsonRpcRegistry:
             if is_notification:
                 return None
             error = self.map_exception(e)
-            return self._error(request_id, error["code"], error["message"], error.get("data"))
+            return self._error(request_id, error["code"], error["message"],
+                               self._integrity_error(e) or error.get("data"))
         finally:
             _current_request.id = None
+
+    @staticmethod
+    def _integrity_error(exc):
+        report = getattr(exc, "data_integrity", None)
+        if isinstance(report, dict):
+            return dict(ok=False, partial=True, data_integrity=report)
+        return None
 
     def map_exception(self, e: Exception) -> JsonRpcError:
         if self.redact_exceptions:

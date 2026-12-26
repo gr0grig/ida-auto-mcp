@@ -604,6 +604,11 @@ class McpServer:
             # Check for error response
             if tool_response and "error" in tool_response:
                 error = tool_response["error"]
+                details = error.get("data")
+                if isinstance(details, dict) and "data_integrity" in details:
+                    details = dict(details, error=error["message"])
+                    return dict(isError=True, structuredContent=details,
+                                content=[dict(type="text", text=json.dumps(details, ensure_ascii=False))])
                 return {
                     "content": [{"type": "text", "text": error.get("message", "Unknown error")}],
                     "isError": True,

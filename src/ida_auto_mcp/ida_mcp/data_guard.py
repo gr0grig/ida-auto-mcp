@@ -132,10 +132,13 @@ def protect_records(call):
         watch.unhook()
         raise RuntimeError("Cannot monitor structure creation")
     changed = []
+    result = failure = propagation = None
     try:
         try:
             result = call()
-        finally:
+        except Exception as exc:
+            failure = exc
+        try:
             # Even a timed-out/cancelled operation can already have committed
             # a type. Let IDA propagate it while both guards are still active.
             # A nonempty queue does not exempt subsequent AU_TYPE work. Run
@@ -149,9 +152,13 @@ def protect_records(call):
                 created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
                 if not created.idle:
                     raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
+        except Exception as exc:
+            propagation = exc
     finally:
-        watch.unhook()
-        created.unhook()
+        try:
+            watch.unhook()
+        finally:
+            created.unhook()
         for ea, (size, tid, name, user, comments) in watch.before.items():
             current = ti.tinfo_t()
             actual = b.get_item_size(ea)
@@ -174,13 +181,21 @@ def protect_records(call):
                 row["error"] = str(exc)
             changed.append(row)
         protected = created.protect({int(row["addr"], 16) for row in changed if row["restored"]})
+    failed = [r for r in changed if not r["restored"]]
+    report = dict(affected=len(changed), mismatches=len(failed), protected=protected,
+                  examples=(failed or changed)[:20])
+    if propagation is not None:
+        report["propagation_error"] = str(propagation)
+    if failure is not None or propagation is not None:
+        error = failure if failure is not None else propagation
+        if changed or protected or propagation is not None:
+            error.data_integrity = report
+        raise error
     if changed or protected:
-        failed = [r for r in changed if not r["restored"]]
         for output in result if isinstance(result, list) else [result]:
             if isinstance(output, dict):
                 if failed or output is (result[0] if isinstance(result, list) else result):
-                    output["data_integrity"] = dict(affected=len(changed), mismatches=len(failed), protected=protected,
-                                                    examples=(failed or changed)[:20])
+                    output["data_integrity"] = report
                 if failed:
                     output.update(ok=False, status="integrity_failed", partial=True)
                     output["error"] = ((output.get("error") or "") +

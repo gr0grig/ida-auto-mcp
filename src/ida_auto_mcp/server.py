@@ -207,6 +207,9 @@ def _write_summary(name, value, limit, cache_id):
                     changed=sum(x.get("changes_total", 0) for x in changes), errors=sum("error" in x for x in changes))
             summary.append(item)
         if summary:
+            cause = next((r["rolled_back_by"] for r in rows if r.get("rolled_back_by") is not None), None)
+            if cause is not None:
+                meta.update(rolled_back=True, rolled_back_by=cause)
             if rows[0].get("timed_out"):
                 meta.update(timed_out=True, timeout_at=rows[0].get("timeout_at"),
                             rolled_back=rows[0].get("rolled_back", False))
@@ -218,7 +221,7 @@ def _write_summary(name, value, limit, cache_id):
                 summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}),
                                 **({"error": str(v["error"])[:100]} if v.get("error") else {}),
                                 **({"prototype_synced": False} if v.get("prototype_synced") is False else {}),
-                                **({"rolled_back_by": v["rolled_back_by"]} if "rolled_back_by" in v else {}))
+                                **({"rolled_back_by": v["rolled_back_by"]} if i and "rolled_back_by" in v else {}))
                            for i, v in enumerate(summary)]
                 if len(_json_text(summary)) > limit:
                     summary = [dict(meta, total=len(rows), succeeded=sum(v["ok"] for v in summary),

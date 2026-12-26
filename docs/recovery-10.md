@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.14](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.15](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -151,3 +151,9 @@ The [incident suite](../tests/test_review_10_cases.py) ran on disposable copies 
 | 51 | The direct call and tail jump both resolved. The preview rejected removal after the explicit import type flag was cleared. |
 | 52 | Before the fix the eight-row request timed out at 300 seconds in IDA Library. The updated request completed with the same budget. Both an explicit one-second timeout and cancellation after the first edit restored all eight signatures. |
 | 53 | The qualified callback table parsed with all 13 occurrences of this. The readback retained the types and locations and omitted the nested parameter names. |
+
+## 1.15 - interrupted edits and budgets
+
+[Record protection](../src/ida_auto_mcp/ida_mcp/data_guard.py) reports mismatches on errors, including the actual and declared sizes. Inspect last_integrity_failure in operation_status if the connection closed. This is historical information for one worker. Check its operation_id. Protecting a new interior annotation may prevent restoration.
+
+[Protected edits](../src/ida_auto_mcp/ida_mcp/sync.py) check the remaining budget before a large native decompilation. The admission estimate is one second per KiB starting at 4 KiB. An insufficient budget causes a controlled refusal and undo. Native SDK calls cannot be forcibly terminated safely. Even the shortest [batch summary](../src/ida_auto_mcp/server.py) preserves rolled_back_by.

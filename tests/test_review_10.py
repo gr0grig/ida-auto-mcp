@@ -459,3 +459,28 @@ def test_direct_input_trace_stops_on_uses_or_uncertain_edges(mnemonic, expected)
     args.rettype = NS(is_void=lambda: False)
     args.retloc = NS(is_reg1=lambda: True, reg1=lambda: 2)
     assert not trace.check(NS(start_ea=1), args, dict(index=0))["removable"]
+
+
+@pytest.mark.parametrize("index", [0, 5])
+def test_rollback_cause_survives_minimal_summary(index):
+    rows = [dict(ok=False, rolled_back=True, applied=False, rolled_back_by=index,
+                 error=(f"Protected batch failed at item {index}: " if n != index else "")
+                 + "Explicit argument rename requires allow_rename=true") for n in range(10)]
+    summary, = server._write_summary("set_type", rows, 400, "cache")
+    assert summary["rolled_back_by"] == index and summary["rolled_back"]
+    assert summary["succeeded"] == 0 and summary["cache_id"] == "cache"
+
+
+def test_guard_keeps_original_exception_and_propagation_failure():
+    watch, created = Mock(before={}), Mock(idle=False)
+    created.protect.return_value = 0
+    auto = Mock()
+    auto.peek_auto_queue.return_value = 42
+    auto.auto_wait.return_value = False
+    protect = _worker_function("data_guard.py", "protect_records", dict(
+        _Records=lambda: watch, _Created=lambda: created, ida_auto=auto, BADADDR=-1))
+    with pytest.raises(TimeoutError, match="before cleanup") as failure:
+        protect(Mock(side_effect=TimeoutError("before cleanup")))
+    assert "interrupted" in failure.value.data_integrity["propagation_error"]
+    watch.unhook.assert_called_once()
+    created.unhook.assert_called_once()

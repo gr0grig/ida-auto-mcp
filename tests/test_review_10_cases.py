@@ -975,7 +975,7 @@ def test_protected_thunk_batch(copy_case):
         before = signature()
         started = time.monotonic()
         result = c.call("set_type", edits=edits, timeout_sec=1, max_output_chars=0)
-        assert time.monotonic() - started < 20, "Deadline exceeded even with allowance for undo"
+        assert time.monotonic() - started < 2.5, "Deadline exceeded even with allowance for undo"
         assert len(result) == 8 and all(r.get("timed_out") and r.get("rolled_back")
                                         and r.get("applied") is False for r in result), str(result)[:800]
         assert result[result[0]["timeout_at"]]["status"] == "timeout"
@@ -1080,4 +1080,51 @@ def test_cancel_protected_callers(copy_case):
         response = f.result(timeout=100)
         assert response.get("isError") and "cancel" in str(response).lower(), str(response)[:500]
         assert signatures() == before
+        assert not c.call("operation_status")["operations"]
+
+
+def test_28_timeout(copy_case):
+    with live_session(copy_case("rtti_items_split"),load_exports=False) as c:
+        c.python("""ea=0x180851D88
+t=ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(t,ea) and t.get_size()==24
+assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,24)
+assert ida_bytes.create_struct(ea,24,t.get_tid())
+ida_nalt.set_tinfo(ea,t)""")
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
+        assert c.python("print(idc.get_item_size(0x180851D88))") == "24"
+        code="""ea=0x180851D88
+t=ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(t,ea)
+assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,24)
+assert ida_bytes.create_data(ea,ida_bytes.FF_DWORD,4,idaapi.BADADDR)
+ida_nalt.set_tinfo(ea,t)
+assert idc.set_cmt(ea+12,'preserve this annotation',0)
+end=time.monotonic()+7
+while time.monotonic()<end: pass"""
+        reply=c.server.server.registry.methods["tools/call"](name="py_eval", arguments=dict(instance_id=c.instance, code=code, timeout_sec=1))
+        assert reply["isError"] and "timed out" in str(reply), reply
+        status = reply["structuredContent"]
+        assert status["partial"] and not status["ok"] and status["data_integrity"]["mismatches"] == 1
+        mismatch, = status["data_integrity"]["examples"]
+        assert (mismatch["addr"], mismatch["declared"], mismatch["physical"]) == ("0x180851d88", 24, 4)
+        assert "data_integrity" in reply["content"][0]["text"]
+        last = c.call("operation_status")["last_integrity_failure"]
+        assert last["tool"] == "py_eval" and last["operation_id"] and last["data_integrity"] == status["data_integrity"]
+        assert c.python("print(idc.get_cmt(0x180851D94,0))") == "preserve this annotation"
+
+
+def test_52_large_caller_budget(copy_case):
+    import time
+    with live_session(copy_case("libctc_db_repro_decl"), load_exports=False) as c:
+        edit = dict(addr="0x1801bdbb0", kind="function",
+                    signature="IAggregator *__fastcall IAggregator::IAggregator(IAggregator *this)",
+                    preserve_locals=True, verify_locals=True, caller_limit=10)
+        before = c.python("print(idc.get_type(0x1801bdbb0))")
+        start = time.monotonic()
+        row, = c.call("set_type", edits=[edit], timeout_sec=1)
+        assert time.monotonic() - start < 1.5
+        assert row["timed_out"] and row["applied"] is False and row["timeout_at"] == 0, row
+        assert "33126" in row["error"] and "caller" in row["error"]
+        assert before == c.python("print(idc.get_type(0x1801bdbb0))")
         assert not c.call("operation_status")["operations"]

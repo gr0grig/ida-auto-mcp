@@ -1496,6 +1496,7 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
 
 def _carry_argument_names(ea, wanted, lost):
     old, new = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
+    check_type_budget(ea)
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     if not (cf.type.get_func_details(old) and wanted.get_func_details(new) and len(old) == len(cf.argidx)):
@@ -1541,7 +1542,7 @@ def _capture_local_names(entries, protected=None, phase="capture"):
     from .local_names import name_info
     snapshots = {}
     for index, entry in enumerate(entries):
-        check_type_budget()
+        check_type_budget(entry, "caller" if index else "function")
         operation_progress(entry, phase=phase, function_index=index, functions_total=len(entries))
         try:
             cf = decompile_checked(entry, fresh=True)
@@ -1576,7 +1577,7 @@ def _restore_protected(protected, target):
                 # One fresh tree per function until a restoration actually
                 # changes the bindings. Large callers may have hundreds of names.
                 if cf is None:
-                    check_type_budget()
+                    check_type_budget(entry, "function" if entry == target else "caller")
                     fresh = decompile_checked(entry, fresh=True)
                     fresh.get_pseudocode()
                     variables = fresh.get_lvars()
@@ -1642,7 +1643,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept anonymous prototypes and qualified constructor and destructor declarations.
     With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.
-    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
+    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
     Stack local edits require undo support. Check rolled_back on failure and use the returned
     local_id after success because the first definition can move when combining partial stores.
@@ -1733,7 +1734,7 @@ def _bind_local_edits(edits):
     if len(edits) > 1:
         for ea, indices in groups.items():
             try:
-                check_type_budget()
+                check_type_budget(ea)
                 cf = decompile_checked(ea, fresh=True)
                 cf.get_pseudocode()
             except (CancelledError, IDASyncError):
