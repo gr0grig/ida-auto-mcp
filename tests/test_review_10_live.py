@@ -114,3 +114,79 @@ def test_hidden_local_and_global_identity(build):
         c.declare("struct NamedGlobal { int a, b; };")
         row, = c.call("set_type", edits=dict(kind="global", addr=glob, ty="NamedGlobal"))
         assert row["ok"] and row["name"] == "keptGlobal", row
+
+
+def test_scan_coverage_and_timeouts(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["three_values"]
+        page = c.call("decomp_scan", addrs=[addr]*40, kinds="function_prototype", limit=500, timeout_sec=900)
+        assert page["functions_scanned"] == 40 and not page["partial"]
+        assert page["rules_version"] == c.call("server_health")["plugin_version"]
+        page = c.call("decomp_scan", addrs=[addr]*101, kinds="function_prototype", limit=500)
+        assert page["next_offset"] == 100 and page["partial"] and page["coverage_warning"]
+        page = c.call("decomp_scan", addrs=[addr], verify_stability=True, limit=1)
+        assert page["next_finding_offset"] == 1 and page["partial"]
+        assert not page["unstable_functions"] and page["ctree_digests"][addr]
+        for budget in (0, 901):
+            reply = c.server.router.route_request("tools/call", dict(name="decomp_scan",
+                arguments=dict(instance_id=c.instance, addrs=[addr], timeout_sec=budget)))
+            assert reply["isError"] and "timeout_sec" in str(reply)
+
+
+def test_imul_sources_and_indirect_callee(build, tmp_path):
+    from test_original_cases import assemble
+    dll = assemble(tmp_path, """.code
+mul3 proc
+ imul rdx, rcx, 0e0h
+ mov rax, rdx
+ ret
+mul3 endp
+mulSelf proc
+ imul rdx, rdx, 0e0h
+ mov rax, rdx
+ ret
+mulSelf endp
+mulAddr proc
+ imul rdx, qword ptr [rdx+8], 0e0h
+ mov rax, rdx
+ ret
+mulAddr endp
+target proc frame
+ sub rsp,28h
+ .allocstack 28h
+ .endprolog
+ call rdx
+ mov edx,15
+ mov eax,edx
+ add rsp,28h
+ ret
+target endp
+typed proc frame
+ sub rsp,28h
+ .allocstack 28h
+ .endprolog
+ call r8
+ mov edx,15
+ mov eax,edx
+ add rsp,28h
+ ret
+typed endp
+""", "mul3 mulSelf typed mulAddr target")
+    with live_session(dll) as c:
+        sig = "__int64 __fastcall f(__int64 left, __int64 right)"
+        c.types(mul3=sig, mulSelf=sig, mulAddr=sig, target=sig, typed="int __fastcall f(__int64 a, __int64 b, void *p)")
+        args = [dict(addr=c.exports[k], indices=[1]) for k in ("mul3", "mulSelf", "typed")]
+        rows = c.call("remove_unused_arguments", items=args, trust_callee_types=True)["rows"]
+        assert rows[0]["liveness"][1]["removable"] and rows[1]["liveness"][1]["reads"], rows
+        assert rows[2]["liveness"][1]["uncertain"]
+        ea = int(c.exports["typed"], 0) + 4
+        c.python(f"""t=ida_typeinf.tinfo_t('int (__fastcall *)(int)',None,ida_typeinf.PT_SIL)
+assert ida_nalt.set_op_tinfo({ea}, 0, t)""")
+        item = c.call("remove_unused_arguments", items=args[-1:], trust_callee_types=True)["rows"][0]["liveness"][1]
+        assert item["removable"] and item["call_evidence"], item
+        target = int(c.exports["target"], 0) + 4
+        c.python(f"""t=ida_typeinf.tinfo_t('int (__fastcall *)(int)',None,ida_typeinf.PT_SIL)
+assert ida_nalt.set_op_tinfo({target}, 0, t)""")
+        cases = [dict(addr=c.exports[k], indices=[1]) for k in ("mulAddr", "target")]
+        rows = c.call("remove_unused_arguments", items=cases, trust_callee_types=True)["rows"]
+        assert all(r["liveness"][1]["reads"] and not r["liveness"][1]["removable"] for r in rows), rows

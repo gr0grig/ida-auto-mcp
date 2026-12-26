@@ -1,0 +1,33 @@
+# Recovery changes after 1.0
+
+Last updated: 2026-12-26
+
+[Tools v1.7](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+
+These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
+
+## 1.1 - sessions and persistence
+
+- The [server](../src/ida_auto_mcp/server.py) serves the bundled catalogue before contacting IDA. If a client omits review_batch parameters, inspect a fresh tools/list after restarting that client and server. Explicit refresh_tools probes peer extensions. list_instances removes dead PIDs. A disabled data_file argument is rejected. decompile_to_file requires output_dir and rejects path and other unknown keys before creating files.
+- [Python evaluation](../src/ida_auto_mcp/ida_mcp/api_python.py) supports loops inside direct ctree visitor subclasses, dir(), and prebound restricted re, json and time helpers. A registry read can proceed during a concurrent publish. Check py_context and operation_status before retrying interrupted writes.
+- [Health](../src/ida_auto_mcp/ida_mcp/api_core.py) reports metadata_caches with cache_dirty and cache_age_sec. IDB notifications invalidate cached names, functions and strings. They rebuild on demand.
+- idb_save copies return size_bytes and sha256. Inspect data_integrity.mismatches and examples for declared data whose physical item size differs. This check can take time on a large database. It cannot detect a lost declaration or identify the edit responsible. Some aggregates deliberately span items to preserve references. Review before repairing.
+- [idb_verify](../src/ida_auto_mcp/tools/database.py) opens a disposable copy with idat. It can retry one incomplete root on another copy within the same deadline. Inspect attempts and reason. A checksum alone cannot prove a snapshot reopens. For open_database status 4, check ownership, unpacked sidecars and snapshot integrity. Keep the packed original intact.
+
+## 1.2 - types and local names
+
+- [declare_type and set_type](../src/ida_auto_mcp/ida_mcp/api_types.py) handle quoted qualified types, template members, this parameters, existing forward declarations and qualified constructors and destructors. A function declarator never renames the IDB function.
+- With preserve_locals, placeholder aN and omitted names inherit meaningful argument names at compatible locations. Explicit replacements need allow_rename. Inspect lost_names, preserved_locals and the zero-based rolled_back_by. A named register local can become the corresponding argument. A global type edit checks the original user name.
+- [rename](../src/ida_auto_mcp/ida_mcp/api_modify.py) rejects hidden unnamed variables individually. If a regenerated name differs, compare observed_name with name_after in the final tree. For argument edits, inspect prototype_synced. Review the proposed prototype_edit before passing it as the edits argument to set_type.
+- For a reused aggregate, pass boundary="first_store" and new_type to [split_stack_local](../src/ida_auto_mcp/ida_mcp/api_workflow.py). Start with preview=true. Select a field assignment at offset zero and a new aggregate that fits the slot. Both lifetimes must survive readback.
+
+## 1.3 - scans and operation status
+
+- [decomp_scan](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) accepts timeout_sec from 1 to 900. With explicit addrs it defaults to at most 100 inputs, otherwise 10. Check partial and errors. Exhaust next_finding_offset before advancing next_offset and resetting finding_offset. Use next_global_start and next_code_start for the other scopes.
+- Compare ctree_digests for decompiled functions, including functions without findings. Use verify_stability=true for selected functions to compare two fresh passes. The second pass supplies the findings. Check unstable_functions. Native type inference can vary with session history. New [reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) include the worker rules_version. decompiler_variation can explain a change in inferred local types. Review reopened findings separately from legacy_reopened.
+- [Register evidence](../src/ida_auto_mcp/ida_mcp/recovery_evidence.py) distinguishes IMUL destinations from source and address operands. For remove_unused_arguments on x64, opt into trust_callee_types=true only after checking declarations. Review call_evidence. Unknown and variadic calls remain uncertain. A proven vector copy or fill cursor can be a remnant.
+- [Windows busy diagnostics](../src/ida_auto_mcp/identity.py) remain available during native calls that block Python. An operation_status result with partial=true is a local observation. Cancellation still requires a responsive control listener.
+
+## Verification
+
+Run [offline tests](../tests/test_review_10.py), [scan rule tests](../tests/test_recovery_scan_rules.py) and [disposable live tests](../tests/test_review_10_live.py). The [incident tests](../tests/test_review_10_cases.py) additionally require IDA_MCP_CASES pointing to the private fixture root with one matching file per pattern under */repro/. Tests copy each input before opening it. No proprietary database is distributed.

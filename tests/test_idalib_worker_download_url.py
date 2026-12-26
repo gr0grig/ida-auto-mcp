@@ -67,6 +67,7 @@ def test_database_open_error_stops_before_analysis_and_serving(
         _run_worker(monkeypatch, tmp_path, 54321)
     assert exc.value.code == 1
     assert "idapro.open_database returned 4" in caplog.text
+    assert "unpacked sidecars" in caplog.text and "fresh packed copy" in caplog.text
     sys.modules["ida_auto"].auto_wait.assert_not_called()
     ida_mcp.MCP_SERVER.serve.assert_not_called()
 

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
-Last updated: 2026-12-25
-Version: v1.6
+Last updated: 2026-12-26
+Version: v1.7
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -10,6 +10,10 @@ This contract defines the central MCP server's tool schema federation and large-
 - IDA tools expose `instance_id` as a required input.
 - For client compatibility, the output schema must be object-compatible.
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
+
+- Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention.
+- [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Inferred type changes may explain a reopened review. They never automatically reconfirm a finding.
+- [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Use a separate explicit prototype edit to synchronize a divergent function declaration.
 
 ## Worker SDK selection
 

@@ -99,3 +99,59 @@ def test_lazy_discovery_after_dead_instance(tmp_registry):
         s.server.registry.methods["tools/call"](name="list_instances")
         discover.assert_called_once()
     assert not tmp_registry.list_instances()
+
+
+def test_stdio_initialize_while_registry_is_locked(tmp_registry):
+    import json
+    import subprocess
+    import sys
+    from ida_auto_mcp import __version__
+
+    messages = [dict(jsonrpc="2.0", id=1, method="initialize",
+                     params=dict(protocolVersion="2024-11-05", capabilities={},
+                                 clientInfo=dict(name="regression", version="1"))),
+                dict(jsonrpc="2.0", id=2, method="tools/list", params={})]
+    with FileLock(tmp_registry.lock_path):
+        for _ in range(3):
+            run = subprocess.run([sys.executable, "-B", "-m", "ida_auto_mcp", "--registry",
+                                  tmp_registry.registry_path],
+                                 input="".join(json.dumps(m)+"\n" for m in messages), timeout=12,
+                                 capture_output=True, text=True, encoding="utf-8", check=True)
+            out = {r["id"]: r["result"] for r in map(json.loads, run.stdout.splitlines())}
+            assert out[1]["serverInfo"]["version"] == __version__, run.stderr
+            catalog = {t["name"]: t["inputSchema"]["properties"] for t in out[2]["tools"]}
+            assert {"timeout_sec", "verbose", "partial"} <= catalog["review_batch"].keys()
+
+
+def test_startup_error_goes_to_stderr(capsys):
+    with patch.object(server, "IdaAutoMcpServer", side_effect=RuntimeError("test initialization")):
+        with pytest.raises(RuntimeError):
+            server.serve()
+    assert "test initialization" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process marker")
+def test_native_busy_marker_cannot_authorize_dispatch(tmp_registry):
+    from types import SimpleNamespace
+    from ida_auto_mcp.identity import busy_operation, publish_operation
+
+    fp = dict(algorithm="sha256", digest="b8"*32)
+    info = dict(pid=os.getpid(), port=25879, input_fingerprint=fp)
+    iid = tmp_registry.register(**info, idb_path="private.i64", binary_name="fixture")
+    listener = SimpleNamespace(server_address=("127.0.0.1", info["port"]), operation_identity=info)
+    op = "8"*32
+    router = server.InstanceRouter(tmp_registry)
+    assert busy_operation(info) is None
+    with publish_operation(listener, op, "decomp_scan"):
+        assert busy_operation(info)["operation_id"] == op
+        assert not busy_operation(dict(info, port=25880))
+        assert not busy_operation(dict(info, input_fingerprint=dict(fp, digest="ba"*32)))
+        with patch.object(router, "_send_request") as forward, \
+                patch("ida_auto_mcp.router.query_binary_identity", return_value=None):
+            def request(tool):
+                return router.route_request("tools/call", dict(name=tool, arguments=dict(instance_id=iid)))
+            assert request("set_type")["reason"] == "instance_busy"
+            assert request("operation_status")["structuredContent"]["operations"][0]["tool"] == "decomp_scan"
+            assert request("cancel_operation")["reason"] == "identity_unavailable"
+            forward.assert_not_called()
+    assert busy_operation(info) is None

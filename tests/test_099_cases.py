@@ -226,7 +226,7 @@ def test_16_switch_and_stale_register(copy_case):
         assert page["legacy_reopened"] >= 1
         c.call("review_finding", action="forget", review_id=call["review_id"])
         stats = c.call("recovery_stats", **args)
-        assert stats["rules_version"] == "0.99" and stats["unreviewed_by_rule"]["call_signature"] > 0, stats
+        assert stats["rules_version"] == c.call("server_health")["plugin_version"] and stats["unreviewed_by_rule"]["call_signature"] > 0, stats
         whole = c.call("recovery_stats", **args, whole=True, count=1)
         assert whole["coverage"][0]["unreviewed_by_rule"] == stats["unreviewed_by_rule"]
         assert not any(

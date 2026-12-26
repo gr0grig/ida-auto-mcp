@@ -30,8 +30,15 @@ def _accesses(ins):
         and ins.ops[1].type == ida_ua.o_reg
         and ins.ops[0].reg == ins.ops[1].reg
     )
+    # IMUL r, r/m, imm writes operand zero. A matching source or
+    # address register in operand one still counts as a read.
+    mul3 = (ins.get_canon_mnem() == "imul" and ins.ops[0].type == ida_ua.o_reg
+            and ins.ops[2].type == ida_ua.o_imm)
     reads, writes = set(), {}
     for a in accesses:
+        if mul3 and a.opnum == 0:
+            writes[ins.ops[0].reg] = ida_ua.get_dtype_size(ins.ops[0].dtype) * 8
+            continue
         if a.access_type & ida_idp.READ_ACCESS and not (zero and a.opnum in (0, 1)):
             reads.add(a.regnum)
         if a.access_type & ida_idp.WRITE_ACCESS:
@@ -73,7 +80,35 @@ def located(typ):
     return details if typ.is_func() and typ.get_func_details(details) else None
 
 
-def machine(func, details=None, caller_limit=64):
+def _call_inputs(ins):
+    """Only trust fixed, explicit declarations with fully located arguments."""
+    op = ins.ops[0]
+    direct = op.type in (ida_ua.o_near, ida_ua.o_far)
+    typ = ida_typeinf.tinfo_t()
+    target = hex(op.addr) if direct else idc.print_operand(ins.ea, 0)
+    if not ida_nalt.get_op_tinfo(typ, ins.ea, 0):
+        if not (direct and ida_nalt.is_userti(op.addr) and ida_nalt.get_tinfo(typ, op.addr)):
+            return None, target, "missing explicit callee or operand prototype"
+    if typ.is_funcptr():
+        typ = typ.get_pointed_object()
+    args = located(typ)
+    if args is None or typ.is_vararg_cc():
+        return None, target, "unknown or variadic prototype"
+    inputs = set()
+    for arg in args:
+        if arg.argloc.is_reg1():
+            inputs.add(arg.argloc.reg1())
+        elif not arg.argloc.is_stkoff():
+            return None, target, "composite or unknown argument location"
+    if not direct:
+        access = _accesses(ins)
+        if access is None:
+            return None, target, "unknown indirect target registers"
+        inputs.update(access[0])
+    return inputs, target, ""
+
+
+def machine(func, details=None, caller_limit=64, *, trust_callee_types=False):
     if ida_ida.inf_get_procname() != "metapc":
         raise IDAError("Machine register evidence requires x86 or x86-64")
     entry = func.start_ea
@@ -105,7 +140,10 @@ def machine(func, details=None, caller_limit=64):
             mnemonic = ins.get_canon_mnem()
             if ida_idp.is_call_insn(ins):
                 calls.append(hex(ea))
-                flow.boundary(ea, "unknown")
+                if size == 8 and trust_callee_types:
+                    flow.call(ea, *_call_inputs(ins))
+                else:
+                    flow.boundary(ea, "unknown")
                 defined = True
                 continue
             if mnemonic in ("ret", "retn", "retf"):
@@ -454,9 +492,112 @@ def unwritten_extra_registers(ea, declared, args):
     return []
 
 
+def _constant_before(site, reg, depth=0, backedge=None):
+    """Bounded x86 constant propagation for MOV and simple base+disp LEA."""
+    if depth >= 3:
+        return None
+    ea = site
+    floor = max(0, site - 320)
+    traversed = set()
+    for _ in range(72):
+        prev = ida_bytes.prev_head(ea, floor)
+        if prev >= ea or any(ref not in traversed and ref != prev and (ref, ea) != backedge
+                             for ref in idautils.CodeRefsTo(ea, True)):
+            return None
+        ea = prev
+        traversed.add(ea)
+        ins = ida_ua.insn_t()
+        if not ida_ua.decode_insn(ins, ea) or ida_idp.is_call_insn(ins):
+            return None
+        mnemonic = ins.get_canon_mnem()
+        if mnemonic in ("jmp", "ret", "retn", "retf"):
+            return None
+        if mnemonic.startswith("j"):
+            continue
+        access = _accesses(ins)
+        if not access:
+            return None
+        if reg not in access[1]:
+            continue
+        dst, src = ins.ops[0], ins.ops[1]
+        if dst.type != ida_ua.o_reg or dst.reg != reg or ida_ua.get_dtype_size(dst.dtype) < 4:
+            return None
+        if mnemonic == "mov" and src.type == ida_ua.o_imm:
+            return src.value
+        if mnemonic == "lea" and src.type == ida_ua.o_displ:
+            match = re.fullmatch(r"\[(\w+)\+[0-9A-Fa-f]+h?\]", idc.print_operand(ea, 1))
+            if match:
+                value = _constant_before(ea, ida_idp.str2reg(match[1]), depth + 1)
+                if value is not None:
+                    return value + src.addr
+        return None
+
+
+def _vector_store_loop(site, reg):
+    """A full unrolled store group can straddle the cursor update."""
+    if idc.print_operand(site, 0) != reg:
+        return None
+    op = idc.print_insn_mnem(site)
+    step = None
+    if op == "lea":
+        if idc.print_operand(site, 1) != f"[{reg}+80h]":
+            return None
+    elif op == "add":
+        if idc.get_operand_type(site, 1) == ida_ua.o_imm:
+            if idc.get_operand_value(site, 1) != 128:
+                return None
+        elif idc.get_operand_type(site, 1) != ida_ua.o_reg or idc.print_operand(site, 1) == reg:
+            return None
+        else:
+            step = idc.get_operand_value(site, 1)
+    else:
+        return None
+    # Infer the stride from the backedge and all eight displacements. In
+    # particular, do not report the ctree index multiplied by a guessed stride.
+    for branch in idautils.Heads(site, site + 128):
+        mnem = idc.print_insn_mnem(branch)
+        if not mnem.startswith("j"):
+            continue
+        top = idc.get_operand_value(branch, 0)
+        if mnem == "jmp" or not site - 160 <= top <= site:
+            return None
+        if step is not None and _constant_before(site, step, backedge=(branch, top)) != 128:
+            return None
+        offsets = []
+        for ea in idautils.Heads(top, branch):
+            if step is not None:
+                ins = ida_ua.insn_t()
+                if not ida_ua.decode_insn(ins, ea):
+                    return None
+                access = _accesses(ins)
+                if not access or step in access[1]:
+                    return None
+            if ea == site:
+                continue
+            mnemonic = idc.print_insn_mnem(ea)
+            if mnemonic.startswith(("j", "call", "ret")) or idc.print_operand(ea, 0) == reg:
+                return None
+            if mnemonic not in {"movups", "movdqu", "movaps", "movdqa", "movupd", "movapd"}:
+                continue
+            operand = idc.print_operand(ea, 0)
+            match = re.search(r"\[" + re.escape(reg) + r"(?:([+-])([1-8]0)h)?\]$", operand)
+            if match:
+                offset = int(match[2] or "0", 16) * (-1 if match[1] == "-" else 1)
+                offsets.append((ea, offset))
+        if (len(offsets) == 8 and any(ea > site for ea, _ in offsets)
+                and [n + (128 if ea > site else 0) for ea, n in offsets] == list(range(0, 128, 16))):
+            return sorted(n for ea, n in offsets if ea > site)
+        return None
+
+
 def block_copy_offsets(site, reg):
-    """Prove a 128-byte cursor advance with contiguous paired vector transfers."""
-    if ida_ida.inf_get_procname() != "metapc" or idc.print_insn_mnem(site) != "lea":
+    """Prove a 128-byte cursor advance with vector transfers."""
+    if ida_ida.inf_get_procname() != "metapc":
+        return None
+    stores_after = _vector_store_loop(site, reg)
+    if stores_after:
+        return stores_after
+    if idc.print_insn_mnem(site) != "lea":
         return None
     if idc.print_operand(site, 0) != reg or idc.print_operand(site, 1) != f"[{reg}+80h]":
         return None

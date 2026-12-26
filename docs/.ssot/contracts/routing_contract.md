@@ -1,10 +1,14 @@
 # Routing Contract
 
-Last updated: 2026-12-25
-Version: v2.3
+Last updated: 2026-12-26
+Version: v2.4
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
+
+## Busy workers
+
+The [Windows operation marker](../../../src/ida_auto_mcp/identity.py) is scoped to the process, listener port and input digest. The [router](../../../src/ida_auto_mcp/router.py) may refuse a request with `instance_busy` before waiting on a busy SDK. If the HTTP control path is blocked, `operation_status` can return a partial observation. A marker never authorizes forwarding, cancellation or closing. The worker releases its mapping when the call finishes.
 
 ## Rules
 - Every IDA tool call must include `instance_id`.
@@ -16,7 +20,7 @@ This contract defines the required inputs and error shape for IDA tool routing r
 ## Loaded Input Identity
 - Before forwarding, compare the registration's `input_fingerprint` and normalized module name with `ida://idb/identity`.
 - `input_fingerprint` is an IDB-stored original-input digest: `{algorithm: "sha256" | "md5", digest: <hex>}`. Prefer SHA-256; MD5 is a compatibility fallback, not a collision-resistant security guarantee.
-- Ordinary tools reject missing, malformed, unavailable or mismatched identity with an error and a recovery hint. See [Registry v1.8](registry_contract.md#explicit-reconnection) for incomplete registrations. Managed sessions must be reopened.
+- Ordinary tools reject missing, malformed, unavailable or mismatched identity with an error and a recovery hint. See [Registry v1.9](registry_contract.md#explicit-reconnection) for incomplete registrations. Managed sessions must be reopened.
 - Two GUI recovery paths accept a missing digest. Neither overrides a detected identity mismatch. For `operation_status`, the control listener must confirm the registered PID and nonempty IDB path. For `ida_close(save=false)`, the caller must supply the registered PID and absolute IDB path. Saving still requires normal identity verification.
 - The [exit handler](../../../src/ida_auto_mcp/ida_mcp/api_core.py) accepts discard only for an existing packed database in the selected process. It waits for successful reply delivery and rechecks the server, current path, debugger state, PID, temporary flag and packed file identity, size and timestamp before setting `DBFL_KILL` for `qexit`. A successful scheduling response does not prove exit. See [queue tests](../../../tests/test_lazy_cache_init.py) and [headless reopen tests](../../../tests/test_original_cases.py).
 - Successful identity reads may be cached for five seconds, bound to the endpoint and registration identity. Changes within that interval and changes after verification but before execution remain outside this guard's guarantee.

@@ -1,5 +1,4 @@
 """Optional 1.0 report reproductions. All writes target disposable copies."""
-import pytest
 from test_099_cases import copy_case as copy_case, live_session, pytestmark as pytestmark
 
 
@@ -63,3 +62,101 @@ def test_anonymous_and_qualified(copy_case):
             row, = c.call("set_type", edits=dict(kind="function", addr="0x1800E6E80", signature=sig,
                                                  verify_locals=True, caller_limit=0))
             assert row["ok"] and "_Right" in row["stored_signature"], row
+
+
+def test_three_operand_and_typed_callees(copy_case):
+    with live_session(copy_case("rua_imul"), load_exports=False) as c:
+        row = c.call("remove_unused_arguments", items=[dict(addr="0x1801f2200", indices=[1])],
+                     preview=True)["rows"][0]["liveness"][1]
+        assert "0x1801f24fd" in row["writes"] and "0x1801f24fd" not in row["reads"], row
+
+
+def test_typed_calls_do_not_read_second_register(copy_case):
+    with live_session(copy_case("libctc_db_repro_unused_arg"), load_exports=False) as c:
+        pair = [dict(addr=a, indices=[1]) for a in ("0x1800017e0", "0x180001c40")]
+        before = c.call("remove_unused_arguments", items=pair)["rows"][1]["liveness"][1]
+        after = c.call("remove_unused_arguments", items=pair, trust_callee_types=True)["rows"][1]["liveness"][1]
+        assert len(after["uncertain"]) < len(before["uncertain"]), (before,after)
+        assert any(e["reason"] == "not a declared input" for e in after["call_evidence"]), after
+
+
+def test_store_after_cursor_advance(copy_case):
+    with live_session(copy_case("bdnext_unrolled_copy_type_conflict"), load_exports=False) as c:
+        page = c.scan(addrs=["0x180012198"], kinds="type_conflict", include_remnants=True,
+                      include_reviewed=True, max_output_chars=0)
+        for site in ("0x18001226e", "0x1800122d6"):
+            row = next(v for v in page["findings"] if v["ea"] == site)
+            assert row["status"] == "remnant" and "[-16]" in row["evidence"], row
+
+
+def test_stability_on_saved_copy(copy_case):
+    with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
+        args = dict(addrs=["0x18006fe20", "0x180070180", "0x18007fbd0", "0x1800a18f4"],
+                    verify_stability=True, max_output_chars=0, limit=500, timeout_sec=900)
+        pages = [c.scan(**args) for _ in range(2)]
+        for page in pages:
+            assert set(page["ctree_digests"]) == set(args["addrs"]), page["errors"]
+        assert pages[0]["ctree_digests"] == pages[1]["ctree_digests"] or any(
+            page["unstable_functions"] for page in pages)
+
+
+def test_idat_digest(copy_case):
+    from ida_auto_mcp.tools import database
+
+    path = copy_case("ad_verify_nodigest")
+    for _ in range(2):
+        result = database.dispatch(None, "idb_verify", dict(path=str(path), timeout=240))
+        assert result.get("ok") and result["functions"] == 4232 and result["segments"] > 0, result
+
+
+def test_review_id_and_legacy_snapshot(copy_case):
+    with live_session(copy_case("libctc_db_repro_unstable"), load_exports=False) as c:
+        args = dict(addrs=["0x1802ebc50"], kinds="local_name", include_reviewed=True,
+                    verify_stability=True, max_output_chars=0)
+        page = c.scan(**args)
+        row = next(r for r in page["findings"] if r.get("subject") == "lvar 6")
+        assert c.call("review_batch", items=[dict(row, note="check local type stability")],
+                      verbose=True, partial=True, timeout_sec=600)["saved"] == 1
+        check = c.scan(**args)
+        current = next(r for r in check["findings"] if r.get("subject") == "lvar 6")
+        assert current["review_state"] == "reviewed" or current.get("decompiler_variation"), current
+
+
+def test_busy_scan_from_second_client(copy_case):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from ida_auto_mcp.router import InstanceRouter
+
+    with live_session(copy_case("*vdbeexec_timeout"), load_exports=False) as c:
+        second = InstanceRouter(c.server.registry)
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(c.server.router.route_request, "tools/call",
+                                 dict(name="decomp_scan", arguments=dict(instance_id=c.instance,
+                                      addrs=["0x1800be3b0"]*2, timeout_sec=24)))
+            active = None
+            try:
+                for _ in range(80):
+                    active = next((op for op in c.call("operation_status")["operations"]
+                                   if op["tool"] == "decomp_scan" and op["state"] == "running"), None)
+                    if active:
+                        break
+                    time.sleep(.05)
+                assert active
+                response = second.route_request("tools/call", dict(name="server_health",
+                                                arguments=dict(instance_id=c.instance)))
+                assert response["reason"] == "instance_busy" and response["tool"] == "decomp_scan", response
+                assert response["operation_id"] == active["operation_id"]
+            finally:
+                if active and not future.done():
+                    # A native decompilation may block the cancellation listener
+                    # too. Only the authenticated control path may cancel work.
+                    c.server.router.route_request("tools/call", dict(name="cancel_operation",
+                        arguments=dict(instance_id=c.instance, operation_id=active["operation_id"])))
+            future.result(timeout=150)
+
+
+def test_integrity_on_split_metadata(copy_case, tmp_path):
+    with live_session(copy_case("rtti_items_split"), load_exports=False) as c:
+        saved = c.call("idb_save", path=str(tmp_path / "verified.i64"))
+        assert saved["ok"] and saved["data_integrity"]["complete"], saved
+        assert saved["data_integrity"]["mismatches"] >= 42, saved["data_integrity"]

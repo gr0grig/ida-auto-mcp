@@ -66,6 +66,28 @@ def _range_digest(start, end):
     return [start, end, digest.hexdigest()]
 
 
+def _review_diagnostic(cf, state):
+    """Distinguish changes in inferred locals without weakening review invalidation."""
+    from .utils import local_id
+    bindings, guesses = [], []
+    for var in cf.get_lvars():
+        key = local_id(cf.entry_ea, var)
+        bindings.append((key, var.name, str(var.type()) if var.has_user_type else ""))
+        if not var.has_user_type:
+            guesses.append((key, str(var.type())))
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
+
+    return dict(explicit=digest([state, sorted(bindings)]), inferred=digest(sorted(guesses)))
+
+
+def _variation(previous, current):
+    if (previous and current and previous["explicit"] == current["explicit"]
+            and previous["inferred"] != current["inferred"]):
+        return "Inferred local types changed with unchanged bytes, names and explicit local types. Recheck fresh ctrees."
+
+
 def _entity(ea, detailed, cache, legacy=False):
     func = ida_funcs.get_func(ea)
     start = func.start_ea if func else ida_bytes.get_item_head(ea)
@@ -93,6 +115,8 @@ def _entity(ea, detailed, cache, legacy=False):
             cf = None
         if cf:
             cf.get_pseudocode()
+            if not legacy:
+                cache[("diagnostic", start)] = _review_diagnostic(cf, state)
             state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}, explicit_callees=not legacy).items()
                           if legacy or k != "pseudocode"})
         else:
@@ -177,6 +201,11 @@ class ReviewFilter:
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))
+                if row.get("function"):
+                    diagnostic = self.cache.get(("diagnostic", int(row["function"], 16)))
+                    variation = _variation(record.get("diagnostic"), diagnostic)
+                    if variation:
+                        row["decompiler_variation"] = variation
         if accepted and not self.include_reviewed:
             self.omitted += 1
             return False
@@ -209,7 +238,7 @@ def review_finding(
             raise IDAError("Expected offset >= 0 and count in 1..100")
         keys = sorted(records)
         rows = [dict(review_id=k, finding=records[k]["finding"], note=records[k]["note"],
-                     legacy="components" not in records[k], related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
+                     rules_version=records[k].get("rules_version"), legacy="components" not in records[k], related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
         return {"reviews": rows, "total": len(keys), "next_offset": offset+count if offset+count < len(keys) else None}
     if action == "reconfirm":
         return _reconfirm([review_id], records, use_cache=use_cache)[0]
@@ -320,7 +349,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 if key in records:
                     raise IDAError(f"Item {i} already has a newer review. Inspect it before reconfirming.")
                 records.pop(reconfirm_ids[i])
-            records[key] = {"finding": row, "note": note, "related": related, "components": _components(row, related, cache)}
+            from .rpc import MCP_SERVER
+            records[key] = {"finding": row, "note": note, "related": related,
+                            "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
+            if ("diagnostic", entry) in cache:
+                records[key]["diagnostic"] = cache["diagnostic", entry]
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     if persist and seen:
         _save(records)

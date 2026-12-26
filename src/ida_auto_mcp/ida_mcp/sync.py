@@ -257,7 +257,11 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
 
         old_profile = sys.getprofile()
+        marker = None
         try:
+            if os.name == "nt" and ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
+                from ..identity import publish_operation
+                marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
             sys.setprofile(profilefunc)
             result = ff()
             # Tool code can catch an exception raised by the profile hook
@@ -274,6 +278,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 with _operations_lock:
                     done.set()
                     _active_operation = None
+                if marker is not None:
+                    marker.close()
                 ida_kernwin.clr_cancelled()
 
     timed_ff.__name__ = ff.__name__

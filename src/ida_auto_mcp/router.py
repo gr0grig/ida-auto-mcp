@@ -13,7 +13,7 @@ from typing import Any
 
 from .registry import InstanceRegistry, ALLOWED_HOSTS
 from .health import query_binary_identity
-from .identity import normalize_fingerprint
+from .identity import busy_operation, normalize_fingerprint
 from .vendor.zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
 
@@ -101,7 +101,20 @@ class InstanceRouter:
 
         control = (method == "tools/call" and params.get("name") in {"operation_status", "cancel_operation", "instance_dialogs"}
                    and instance_info.get("type", "gui") in ("gui", "idalib"))
+        # A native decompile can hold the GIL, blocking even the control
+        # listener. This marker only refuses work, never grants access.
+        marker = busy_operation(instance_info)
+        if marker and not control:
+            return dict(error="IDA is busy. The requested operation was not forwarded.",
+                        reason="instance_busy", transient=True, **marker,
+                        hint="Check operation_status and retry when this instance is free.")
         problem = self._identity_error(instance_id, instance_info, control=control)
+        if problem == "identity_unavailable" and marker and params.get("name") == "operation_status":
+            current = busy_operation(instance_info)
+            if current:
+                status = dict(operations=[current], main_thread=dict(state="no_response"),
+                              source="local_operation_marker", partial=True)
+                return dict(content=[dict(type="text", text=json.dumps(status))], structuredContent=status)
         args = params.get("arguments", {})
         if (problem in {"loaded_identity_missing", "registration_missing_identity"} and control
                 and params.get("name") == "operation_status" and instance_info.get("type","gui") == "gui"):

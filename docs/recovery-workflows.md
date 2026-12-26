@@ -1,6 +1,6 @@
 # Recovery workflows
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 Status: Active
 
 The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Use the interactive IDA GUI for the primary database by default. Follow the user's explicit choice of mode, including CLI or headless operation. Select the matching instance, verify its identity and use one agent per database. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
@@ -17,7 +17,7 @@ The [guide served by MCP](../src/ida_auto_mcp/recovery-guide.md) assigns backup 
 
 ## Opening and reconnecting
 
-Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.8](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
+Before opening a worker, select the intended release and keep its executable and `IDADIR` consistent. For GUI and verification subprocesses the server sets the child directory from the requested executable. For idalib, see [Registry v1.9](.ssot/contracts/registry_contract.md#registration-identity). On a missing input fingerprint, confirm the stored identity before retrying. Renaming a copy cannot supply missing input metadata.
 
 On Windows, opening a local packed IDB manually can trigger one automatic GUI restart if IDA fails to load the root node. The [startup checks](.ssot/contracts/registry_contract.md#registration-identity) run before MCP registration. A restart changes the PID and instance ID. Select the new registration for the same path. The helper uses `python.exe` from the IDAPython base installation. If it cannot start, the GUI stays open. Manually entered edits disarm this recovery, even when reverted.
 

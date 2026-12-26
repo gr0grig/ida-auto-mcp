@@ -74,6 +74,11 @@ class RegisterFlow:
         self.pending = None
         self.events[self.node].append((ea, kind, None, None, None, None))
 
+    def call(self, ea, inputs, target, reason):
+        self.split.clear()
+        self.pending = None
+        self.events[self.node].append((ea, "call", inputs, None, target, reason))
+
     def instruction(self, ins, reads, writes, loaded):
         dst, src = ins.ops[0], ins.ops[1]
         op = ins.get_canon_mnem()
@@ -224,13 +229,26 @@ class RegisterFlow:
             if self.start is None or not 0 < width <= self.size:
                 continue
             seen, reads, kills, unknown = set(), set(), set(), set()
+            calls = []
             work = [self.start]
             while work:
                 n = work.pop()
                 if n in seen:
                     continue
                 seen.add(n)
-                for ea, kind, used, writes, _, _ in self.events[n]:
+                for ea, kind, used, writes, target, reason in self.events[n]:
+                    if kind == "call":
+                        calls.append(dict(addr=hex(ea), target=target,
+                                          reason=reason or ("argument or target register" if reg in used
+                                                            else "not a declared input")))
+                        if used is None:
+                            unknown.add(ea)
+                            break
+                        if reg in used:
+                            reads.add(ea)
+                            break
+                        # Do not infer an overwrite from the calling convention.
+                        continue
                     if kind == "return":
                         if self.result == reg:
                             reads.add(ea)
@@ -260,6 +278,7 @@ class RegisterFlow:
                     writes=list(map(hex, sorted(kills)[:32])),
                     uncertain=list(map(hex, sorted(unknown)[:32])),
                     blocks=len(seen),
+                    **({"call_evidence": calls[:32]} if calls else {}),
                     removable=bool(kills and not (reads or unknown or protected)),
                 )
             )

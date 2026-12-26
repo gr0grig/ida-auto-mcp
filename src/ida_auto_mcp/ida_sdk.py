@@ -35,6 +35,61 @@ class SdkAdapter:
         """Prefer the legacy spelling, including for previously saved IDBs."""
         return (re.sub(r"[^\w]", "_", raw) + "_coro_frame_ty", raw + ".coro_frame_ty")
 
+    def declare_template_record(self, source):
+        """Use a detached UDT for simple template records on older C parsers."""
+        t = self.types
+        if hasattr(t, "HTI_QUOTED_NAMES") or "<" not in source:
+            return None
+        match = re.fullmatch(r"\s*struct\s+([\w:]+(?:<[^{};]+>)?)\s*\{([^{}]*)\}\s*;\s*", source, re.S)
+        if not match:
+            return None
+        name, body = match.groups()
+        replacements = {}
+
+        def placeholder(m):
+            typ = t.tinfo_t()
+            if not typ.get_named_type(None, m["type"]):
+                raise ValueError(f"Unresolved referenced type {m['type']}")
+            size, align = typ.get_size(), typ.get_alignment()
+            if align not in (1, 2, 4, 8) or not 0 < size <= 0x1000000 or size % align:
+                raise ValueError(f"Cannot represent the alignment of {m['type']}")
+            replacements[m["field"]] = typ
+            return f"__int{8 * align} {m['field']}[{size // align}];"
+
+        body = re.sub(r"(?<!\S)(?P<type>[\w:]+<[^;{}]+>)\s+(?P<field>\w+)\s*;", placeholder, body)
+        if "<" in body:
+            return None
+        trial = self.parse_type("struct { " + body + " } tmp;", type_only=True)
+        if trial is None:
+            return None
+        if replacements:
+            layout = t.udt_type_data_t()
+            if not trial.get_udt_details(layout):
+                return None
+            expected = {}
+            for field in layout:
+                if field.name in replacements:
+                    typ = replacements[field.name]
+                    if (field.type.get_size(), field.type.get_alignment()) != (typ.get_size(), typ.get_alignment()):
+                        raise ValueError(f"Cannot match layout for {field.name}")
+                    expected[field.name] = field.offset
+                    field.type = typ
+            result = t.tinfo_t()
+            if (expected.keys() != replacements.keys() or not result.create_udt(layout, t.BTF_STRUCT)
+                    or result.get_size() != trial.get_size()):
+                raise ValueError("Template member layout mismatch")
+            for key, offset in expected.items():
+                index, field = self.member(result, key)
+                if index < 0 or field.offset != offset or not field.type.equals_to(replacements[key]):
+                    raise ValueError(f"Cannot verify member {key}")
+            trial = result
+        previous = t.tinfo_t()
+        if previous.get_named_type(None, name):
+            if previous.equals_to(trial):
+                return 0
+            raise ValueError(f"Different type already exists for {name}")
+        return 0 if trial.set_named_type(None, name) == t.TERR_OK else 1
+
     def declare_cpp_callback(self, declaration):
         return None
 

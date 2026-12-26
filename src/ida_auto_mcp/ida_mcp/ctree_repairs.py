@@ -445,12 +445,18 @@ def repeated_pointers(cf):
     from .utils import local_id
 
     by_var = {}
+    sources = {}
     for item in cf.treeitems:
         if item.op != h.cot_asg:
             continue
         a = item.cexpr
         if a.x.op == h.cot_var and a.x.type.is_ptr() and a.ea != ida_idaapi.BADADDR:
             by_var.setdefault(a.x.v.idx, []).append(a.ea)
+            # Compare entire sources, including factory arguments and casts.
+            # A common destination type alone can mask unrelated object roles.
+            import ida_lines
+            source = (ida_lines.tag_remove(a.y.print1(cf)), str(a.y.type))
+            sources.setdefault(a.x.v.idx, set()).add(source)
     for idx, sites in by_var.items():
         var = cf.get_lvars()[idx]
         if len(sites) < 2 or not var.is_reg1() or var.is_arg_var:
@@ -461,6 +467,8 @@ def repeated_pointers(cf):
                 from .recovery_evidence import block_copy_offsets
                 reg = h.get_mreg_name(var.get_reg1(), var.width)
                 copy_offsets = block_copy_offsets(site, reg)
+                if not copy_offsets and len(sources[idx]) == 1:
+                    continue
                 yield dict(
                     local=local_id(cf.entry_ea, var),
                     site=hex(site),

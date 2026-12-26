@@ -31,7 +31,7 @@ def scanner(monkeypatch):
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
     monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
-    bindings = dict(__package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
+    bindings = dict(_rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
                     CancelledError=Cancelled, IDASyncError=TimedOut, parse_address=lambda addr: int(addr, 16),
                     _select=lambda kinds, remnants: ({"placeholder_name"}, set()), DATA_AUDIT=set(),
                     operation_progress=lambda *args, **kwargs: None, time=Obj(monotonic=lambda: 0),
@@ -130,3 +130,72 @@ def test_literal_name_requires_a_reference(scanner):
     scanner["idautils"].DataRefsTo = lambda ea: [0x1001]
     row, = lookup(0x3000, {"global_auto_name"})
     assert row["subject"] == "asc_3000" and "0x1001" in row["evidence"]
+
+
+def test_repeat_exposes_unstable_ctree(scanner):
+    passes = iter(("before", "after"))
+    def inspect(self, use_cache):
+        assert not use_cache
+        self.cf = next(passes)
+        self.add("placeholder_name", self.ea, self.cf)
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    page = scanner["decomp_scan"](addrs=["0x40"], verify_stability=True)
+    assert page["partial"] and page["unstable_functions"] == ["0x40"]
+    assert page["ctree_digests"] == {"0x40": "after"}
+    assert [r["evidence"] for r in page["findings"]] == ["after"]
+
+
+def test_inferred_type_diagnostic_is_not_an_explicit_edit():
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/api_reviews.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_variation"]
+    env = {}
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
+    original = dict(explicit="fixed", inferred="array1")
+    changed = dict(explicit="fixed", inferred="array2")
+    assert "Inferred local types" in env["_variation"](original, changed)
+    assert not env["_variation"](original, dict(changed, explicit="renamed"))
+    assert not env["_variation"](None, changed)
+
+
+@pytest.mark.parametrize("step, expected", [(128, [-16]), (256, None), (None, None)])
+def test_vector_loop_requires_proven_step(step, expected):
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/recovery_evidence.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_vector_store_loop"]
+    def op(ea, n):
+        if ea == 8:
+            return ("rcx", "r9")[n]
+        if ea == 9:
+            return "[rcx-10h]"
+        return "[rcx]" if ea == 1 else f"[rcx+{(ea-1)*16:X}h]"
+    mock = Obj(print_insn_mnem=lambda ea: {8:"add",10:"jnz"}.get(ea,"movups"),
+               print_operand=op, get_operand_value=lambda ea,n: 1 if ea == 10 else 9,
+               get_operand_type=lambda ea,n: 1)
+    env = dict(idc=mock, idautils=Obj(Heads=range), _constant_before=lambda *a, **k: step,
+               ida_ua=Obj(o_reg=1, o_imm=2, insn_t=Obj, decode_insn=lambda *_: True),
+               _accesses=lambda ins: (set(), {}), re=__import__("re"))
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
+    assert env["_vector_store_loop"](8, "rcx") == expected
+
+
+@pytest.mark.parametrize("second, expected", [("_errno()", False), ("factory(2)", True)])
+def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, second, expected):
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "repeated_pointers"]
+    env = dict(__package__="fixture", ida_idaapi=Obj(BADADDR=-1),
+               h=Obj(cot_asg=1,cot_var=2,get_mreg_name=lambda *args: "rcx"),
+               _branch_uses=lambda *args: ([],0,[(None,8)]))
+    monkeypatch.setitem(sys.modules, "fixture.utils", Obj(local_id=lambda *args: "v1"))
+    monkeypatch.setitem(sys.modules, "fixture.recovery_evidence", Obj(block_copy_offsets=lambda *args: None))
+    monkeypatch.setitem(sys.modules, "ida_lines", Obj(tag_remove=lambda s:s))
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
+    x = Obj(op=2,type=Obj(is_ptr=lambda:True),v=Obj(idx=0))
+    def expr(ea, source):
+        return Obj(op=1, cexpr=Obj(ea=ea,x=x,y=Obj(print1=lambda cf:source,type="int *")))
+    var = Obj(is_reg1=lambda:True,is_arg_var=False,get_reg1=lambda:1,width=8)
+    cf = Obj(entry_ea=8,get_lvars=lambda:[var],
+             treeitems=[expr(8, "factory(1)" if expected else "_errno()"),expr(16, second)])
+    assert bool(list(env["repeated_pointers"](cf))) == expected

@@ -92,3 +92,61 @@ def read_input_fingerprint() -> dict[str, str] | None:
         if digest:
             return {"algorithm": algorithm, "digest": digest}
     return None
+
+
+def _operation_tag(pid, port, fingerprint):
+    digest = normalize_fingerprint(fingerprint)
+    if not digest or not pid or not port:
+        return None
+    return rf"Local\ida-auto-mcp.busy.{int(pid)}.{int(port)}.{digest['digest']}"
+
+
+def publish_operation(listener, operation_id, tool):
+    """Expose a diagnostic while native IDA code may prevent HTTP callbacks.
+
+    Only the running IDA thread holds a long-lived handle. Windows removes
+    the mapping on process exit, even if the worker crashes.
+    """
+    if os.name != "nt" or not listener:
+        return None
+    import json
+    import mmap
+    import time
+    try:
+        tag = _operation_tag(os.getpid(), listener.server_address[1],
+                             listener.operation_identity.get("input_fingerprint"))
+        if not tag:
+            return None
+        payload = json.dumps([operation_id, tool, time.monotonic()]).encode("ascii")
+        if len(payload) >= 512:
+            return None
+        marker = mmap.mmap(-1, 512, tagname=tag)
+        marker[:] = payload.ljust(512, b"\0")
+        return marker
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def busy_operation(info):
+    """Best-effort busy report only. Never authorize dispatch from shared memory."""
+    if os.name != "nt":
+        return None
+    import json
+    import mmap
+    import re
+    import time
+    try:
+        tag = _operation_tag(info.get("pid"), info.get("port"), info.get("input_fingerprint"))
+        if not tag:
+            return None
+        with mmap.mmap(-1, 512, tagname=tag, access=mmap.ACCESS_READ) as marker:
+            data = marker[:].rstrip(b"\0")
+        if not data:
+            return None
+        operation_id, tool, started = json.loads(data)
+        elapsed = time.monotonic() - started
+        if (re.fullmatch("[0-9a-f]{32}", operation_id) and re.fullmatch("[a-zA-Z0-9_]{1,100}", tool)
+                and 0 <= elapsed < 86400):
+            return dict(operation_id=operation_id, tool=tool, elapsed_sec=round(elapsed, 3), state="running")
+    except (ValueError, TypeError, OSError, OverflowError):
+        return None

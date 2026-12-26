@@ -382,6 +382,7 @@ def matcher(fields):
 def remove_unused_arguments(
     items: Annotated[list[dict], "List of addr and explicit zero-based indices for each reviewed signature"],
     preview: bool = True,
+    trust_callee_types: Annotated[bool, "On x64 follow explicit fixed callee and call operand prototypes. Unresolved calls remain uncertain."] = False,
 ) -> dict:
     """Remove confirmed unused x86/x64 register arguments only after checking paths for reads, calls and partial writes. Preserve remaining physical argument locations. Reject variadic, hidden, shifting and conflicting arguments. A single undo point protects the batch."""
     import ida_nalt
@@ -412,7 +413,7 @@ def remove_unused_arguments(
         remove = set(item["indices"])
         if not remove or any(type(i) is not int or not 0 <= i < len(args) for i in remove):
             raise IDAError("Expected valid argument indices")
-        evidence = machine(func, args)["liveness"]
+        evidence = machine(func, args, trust_callee_types=trust_callee_types)["liveness"]
         row = dict(addr=hex(ea), before=typ._print("f", ti.PRTYPE_SEMI), liveness=evidence)
         rows.append(row)
         plan[ea] = None
