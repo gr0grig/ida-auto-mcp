@@ -1006,7 +1006,9 @@ def test_protected_thunk_batch(copy_case):
 
 
 def test_this_13_members(copy_case):
-    with live_session(copy_case("rua_calls_uncertain"), load_exports=False) as c:
+    path = copy_case("rua_calls_uncertain")
+    target = path.with_name("callback_names.i64")
+    with live_session(path, load_exports=False) as c:
         iface = "Gambit::Collections::DB::ISearchInterface"
         table = iface + "_vtbl"
         c.declare(f"struct {iface} {{ struct {table} *vtbl; }};")
@@ -1016,8 +1018,9 @@ def test_this_13_members(copy_case):
         row, = c.call("declare_type", decls=decl, expected_layouts=dict(
             name=table, size=104, offsets={m: i * 8 for i, m in enumerate(members)}))
         assert row["ok"], row
-        assert row["quoted_this_lines"] == list(range(3, 16)) and "omit parameter names" in row["parameter_note"]
-        c.python(f"""import ida_idp
+        assert row["quoted_this_lines"] == list(range(3, 16))
+        assert row["callback_names"] == [dict(record=table, verified=13)]
+        verify = f"""import ida_idp
 t=ida_typeinf.get_idati().get_named_type('{table}')
 assert t.get_size() == 104
 for m in t.iter_udt():
@@ -1025,8 +1028,12 @@ for m in t.iter_udt():
     assert m.type.get_pointed_object().get_func_details(args)
     assert str(args.rettype) == '__int64'
     assert [str(a.type) for a in args] == ['{iface} *','__int64','void *']
-    assert [a.name for a in args] in (['this','key','entries'],['','',''])
-    assert [ida_idp.get_reg_name(a.argloc.reg1(),8) for a in args] == ['rcx','rdx','r8']""")
+    assert [a.name for a in args] == ['this','key','entries']
+    assert [ida_idp.get_reg_name(a.argloc.reg1(),8) for a in args] == ['rcx','rdx','r8']"""
+        c.python(verify)
+        assert c.call("idb_save", path=str(target), verify_decompilation="sample")["ok"]
+    with live_session(target, load_exports=False) as reopened:
+        reopened.python(verify)
 
 
 def test_interprocedural_unused_arguments(copy_case):

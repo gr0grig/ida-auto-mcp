@@ -83,6 +83,12 @@ _last_integrity_failure = None
 _execution = threading.local()
 
 
+def clear_integrity_history():
+    global _last_integrity_failure
+    with _operations_lock:
+        _last_integrity_failure = None
+
+
 def begin_protected_types():
     if getattr(_execution, "check_type_budget", None) is not None:
         _execution.protected_types = True
@@ -274,7 +280,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 import ida_funcs
                 func = ida_funcs.get_func(entry)
                 size = ida_funcs.calc_func_size(func) if func else 0
-                if size >= 4096 and remaining < size / 1024:
+                if size >= 4096 and remaining < min(120, size / 1024):
                     raise IDASyncError(
                         f"Tool timed out before {role} {entry:#x} ({size} bytes). "
                         f"Only {remaining:.2f}s left for a non-interruptible decompilation. "

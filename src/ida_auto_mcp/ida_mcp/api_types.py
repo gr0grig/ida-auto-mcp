@@ -160,7 +160,7 @@ def declare_type(
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
     Qualified record names and references such as A::B::C use IDA quoted identifiers when supported.
-    quoted_this_lines reports escaped parameter names. IDA may discard callback parameter names when storing the type.
+    quoted_this_lines reports escaped identifiers. callback_names lists verified callback parameter names by record and count.
     Pass one C declaration block as a string, or a list of blocks for a batch.
     Commas in parameter lists, enums and C++ base declarations are preserved.
     Select language='c++' for C++ syntax such as an ellipsis-only callback.
@@ -270,10 +270,21 @@ def _parse_declarations(decls, language, expected_layouts, replace_cppobj, prese
                 lines = [decl.count("\n", 0, m.start()) + 1 for m in _QUALIFIED.finditer(decl)
                          if m["name"] == "this" and re.match(r"\s*[,)]", decl[m.end():])]
                 if lines:
-                    results[-1].update(quoted_this_lines=lines, parameter_note=(
-                        "IDA accepts quoted this. Stored callback types may omit parameter names."))
+                    results[-1]["quoted_this_lines"] = lines
+            if not errors and language == "c" and "*" in source:
+                from .callback_names import preserve_names
+                try:
+                    callbacks = preserve_names(source, _quote_qualified)
+                    if callbacks:
+                        results[-1]["callback_names"] = callbacks
+                except (CancelledError, IDASyncError):
+                    raise
+                except Exception as exc:
+                    results[-1].update(ok=False, error=str(exc))
             if skipped:
                 results[-1]["skipped_forwards"] = skipped
+        except (CancelledError, IDASyncError):
+            raise
         except Exception as e:
             results.append({"decl": decl, "ok": False, "error": str(e)})
 

@@ -56,7 +56,9 @@ def _observe_cache_changes():
               "make_data segm_added segm_deleted segm_moved allsegs_moved auto_empty_finally "
               "ending_undo ending_redo closebase")
     def close(*args):
+        from .sync import clear_integrity_history
         from .api_decomp_scan import _warm_state
+        clear_integrity_history()
         _warm_state.clear()
         return dirty()
 

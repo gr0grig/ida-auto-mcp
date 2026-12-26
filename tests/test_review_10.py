@@ -484,3 +484,11 @@ def test_guard_keeps_original_exception_and_propagation_failure():
     assert "interrupted" in failure.value.data_integrity["propagation_error"]
     watch.unhook.assert_called_once()
     created.unhook.assert_called_once()
+
+
+def test_disabled_callback_declaration_never_rewrites_active_record():
+    types = Mock(PT_QUOTED_NAMES=1)
+    preserve = _worker_function("callback_names.py", "preserve_names", dict(
+        ti=types, re=__import__("re"), _IGNORED=__import__("re").compile(r"//.*")))
+    assert preserve("#if 0\nstruct Existing { void (*Fn)(int wrong); };\n#endif\nstruct Real { int n; };", str) == []
+    types.tinfo_t.assert_not_called()
