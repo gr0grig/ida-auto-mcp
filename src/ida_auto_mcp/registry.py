@@ -131,7 +131,7 @@ class InstanceRegistry:
 
         # Ensure parent directory exists with restrictive permissions
         registry_dir = os.path.dirname(self.registry_path)
-        if not os.path.exists(registry_dir):
+        if registry_dir and not os.path.exists(registry_dir):
             os.makedirs(registry_dir, exist_ok=True)
             # Set directory permissions to owner-only (0o700) on Unix
             if sys.platform != "win32":

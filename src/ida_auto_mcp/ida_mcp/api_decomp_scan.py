@@ -2703,7 +2703,17 @@ def _neighbors(entries, excluded, deadline):
                     owner = ida_funcs.get_func(x.frm)
                     if owner:
                         related.add(owner.start_ea)
-    return sorted(entries | set(sorted(related - entries - excluded.keys())[:256]))
+    # A single table may refer to many enormous generated siblings. Keep
+    # every requested entry, but never expand a page into megabytes of work.
+    budget = 256 * 1024
+    scope = entries.copy()
+    for addr in sorted(related - entries - excluded.keys())[:256]:
+        fn = ida_funcs.get_func(addr)
+        size = ida_funcs.calc_func_size(fn) if fn else 0
+        if 0 < size <= min(budget, 16384):
+            scope.add(addr)
+            budget -= size
+    return sorted(scope)
 
 
 def _prime_analysis(total, deadline, excluded):

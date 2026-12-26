@@ -209,3 +209,32 @@ assert ida_nalt.set_op_tinfo({target}, 0, t)""")
         cases = [dict(addr=c.exports[k], indices=[1]) for k in ("mulAddr", "target")]
         rows = c.call("remove_unused_arguments", items=cases, trust_callee_types=True)["rows"]
         assert all(r["liveness"][1]["reads"] and not r["liveness"][1]["removable"] for r in rows), rows
+
+
+def test_idat_detects_decompiler_drift_with_unchanged_root(build, tmp_path, monkeypatch):
+    from ida_auto_mcp.tools import database
+
+    target = tmp_path / "verified.i64"
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        saved = c.call("idb_save", path=str(target), verify_decompilation="all")
+        assert saved["ok"] and saved["verification"]["decompilation"]["status"] == "matched", saved
+        exe = database._executable("", False)
+        script = database._VERIFY_SCRIPT
+        monkeypatch.setattr(database, "_VERIFY_SCRIPT", script.replace("out = metadata()", """out = metadata()
+from ida_auto_mcp.snapshot_sample import decompilation_snapshot
+out["baseline"] = decompilation_snapshot("all")"""))
+        baseline = database._verify(None, target, exe, 120, None)
+        assert baseline["ok"]
+        # Change only a throwaway idat process's working copy. Root metadata
+        # and function counts must still compare equal.
+        monkeypatch.setattr(database, "_VERIFY_SCRIPT", script.replace("out = metadata()", f"""out = metadata()
+import idc
+if not idc.set_name({addr}, "test_changed_only_in_verifier"):
+    finish(dict(reason="test_setup_failed"))"""))
+        result = database._verify(None, target, exe, 120, None, decompilation=baseline["baseline"])
+        assert result["reason"] == "decompilation_mismatch" and not result["ok"], result
+        assert addr in result["decompilation"]["examples"]
+        assert result["functions"] == baseline["functions"]
+        assert result["input_fingerprint"] == baseline["input_fingerprint"]
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == saved["sha256"]

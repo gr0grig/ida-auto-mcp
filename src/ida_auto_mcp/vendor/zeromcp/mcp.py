@@ -480,18 +480,24 @@ class McpServer:
                 stdout.write(payload)
                 stdout.flush()
 
-        def handle(request: bytes) -> None:
+        def handle(request: bytes, *, initializing=False) -> None:
+            phase = "initialize" if initializing else "request"
             try:
-                emit(self.registry.dispatch(request))
-            except (BrokenPipeError, OSError):
-                pass  # client went away mid-write; the reader loop will notice EOF
+                response = self.registry.dispatch(request)
+                phase += " write"
+                emit(response)
+            except OSError as exc:
+                print(f"[MCP {os.getpid()}] {phase} failed: {exc!r}", file=sys.stderr, flush=True)
+                # The output may be partially written. Never replay a frame.
+                if initializing:
+                    raise
             except Exception as e:
                 # dispatch() maps exceptions itself, so reaching here means the
                 # failure was in emit/JSON encoding. Never let it kill a worker
                 # silently — the client would wait forever for this id.
                 print(f"[MCP] stdio worker error: {e!r}", file=sys.stderr)
 
-        def runs_inline(request: bytes) -> bool:
+        def inline_method(request: bytes):
             try:
                 obj = json.loads(request)
             except Exception:
@@ -500,7 +506,8 @@ class McpServer:
                 return True
             if "id" not in obj:
                 return True  # notification, including notifications/cancelled
-            return obj.get("method") in ("initialize", "ping")
+            method = obj.get("method")
+            return method if method in ("initialize", "ping") else False
 
         executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="mcp-stdio"
@@ -529,10 +536,17 @@ class McpServer:
                     unregister_pending_request(request_id, reserved)
             future.add_done_callback(finished)
 
+        before_first = True
         try:
             while True:
                 try:
-                    request = stdin.readline(self._STDIO_MAX_LINE + 1)
+                    try:
+                        request = stdin.readline(self._STDIO_MAX_LINE + 1)
+                    except OSError as exc:
+                        print(f"[MCP {os.getpid()}] stdio read failed before_first={before_first}: {exc!r}",
+                              file=sys.stderr, flush=True)
+                        # The pipe may have consumed part of a frame.
+                        raise
                     if not request: # EOF
                         break
 
@@ -547,8 +561,10 @@ class McpServer:
                         emit(self.registry._error(None, -32600, "Request too large"))
                         continue
 
-                    if runs_inline(request):
-                        handle(request)
+                    before_first = False
+                    method = inline_method(request)
+                    if method:
+                        handle(request, initializing=method == "initialize")
                     else:
                         submit(request)
                 except (BrokenPipeError, KeyboardInterrupt): # Client disconnected

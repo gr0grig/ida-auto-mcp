@@ -23,7 +23,7 @@ Use one action per invocation. Run `ida-auto-mcp --help` for the installed versi
 | Option | Applies to | Meaning |
 | --- | --- | --- |
 | `--ida-dir DIR` | Install, verify, uninstall | Use `DIR/plugins/ida_auto_mcp.py` instead of the user plugin directory. Use the same value for all three actions. |
-| `--registry FILE` | Server, list | Select a registry JSON file. The GUI plugin must use the same path. See [Registry v1.8](.ssot/contracts/registry_contract.md#path-resolution). |
+| `--registry FILE` | Server, list | Select a registry JSON file. The GUI plugin must use the same path. See [Registry v1.9](.ssot/contracts/registry_contract.md#path-resolution). |
 | `--idalib-python EXE` | Server | Start managed headless workers with this Python interpreter. It defaults to the server interpreter. Install the package and `idapro` there and configure [IDA Library](installation.md#headless-setup). |
 
 For a loader installed under a particular IDA directory, check the exact destination.
@@ -49,6 +49,10 @@ Keep a single stdio process open for a batch. With the Python MCP SDK, enter
 `await session.call_tool(name, arguments)` inside that context. Choose a client
 timeout longer than the worker budget. Never retry a write on a lost reply.
 
+For short-lived scripts, the [initialized_stdio example](recovery-10.md#112---stdio-startup)
+shows how to retry a closed connection during initialization. The helper requires
+the optional Python MCP SDK. It yields only an initialized session.
+
 [Server startup](../src/ida_auto_mcp/server.py) and tools/list read the bundled
 schemas locally. Use refresh_tools explicitly for peer extensions. Restart
 the stdio process after changing packages. Set IDA_AUTO_MCP_DISABLE_DISCOVERY=1
@@ -65,6 +69,6 @@ ida-auto-mcp --shared "$env:LOCALAPPDATA\ida-work.json"
 
 In each client use `ida-auto-mcp` as the command with arguments `--connect` and the absolute path to the same file. The bridge speaks ordinary MCP over stdio. Relative output paths, registry selection, the script directory and IDA Library settings belong to the host. Pass `--registry` and `--idalib-python` to the host only. Use separate IDBs for simultaneous work.
 
-The descriptor must be a new file inside a private user directory. It contains the authentication key for a local Windows named pipe or Unix socket. Anyone with the file can use this host. Do not share or commit it. The bridge retries initial connection for up to five seconds. It never replays requests. Check operation_status and read back changes after a lost connection.
+The descriptor must be a new file inside a private user directory. It contains the authentication key for a local Windows named pipe or Unix socket. Anyone with the file can use this host. Do not share or commit it. The bridge allows up to five seconds per connection. It can resend the first initialize frame twice before any other frame is forwarded. It never replays tool calls. Check operation_status and read back changes after a lost connection.
 
 Close the clients first, then type `stop` in the host terminal. Normal shutdown removes the descriptor. After a crash confirm the host exited before deleting a stale descriptor. Use a new filename if in doubt.

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.8](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.12](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -89,12 +89,38 @@ The original damaged snapshots from incidents 12 and 44 had been deleted. Reprod
 
 ## 1.10 - repeatable first scans
 
-[decomp_scan](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) primes selected entries and up to 256 related functions in address order for ordinary fresh all-rules calls. The search considers callers, callees and shared data with up to 32 references. Broad scans prime the IDB once. Resume a timed-out page at its returned offset. Use stabilize=true for full priming of a selected page, stabilize=false to opt out and verify_stability=true to compare two fresh inspections. A neighborhood cannot guarantee independence from every distant guess.
+[decomp_scan](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) primes selected entries and up to 256 related functions in address order (16 KiB per neighbor, 256 KiB combined) for ordinary fresh all-rules calls. The search considers callers, callees and shared data with up to 32 references. Broad scans prime the IDB once. Resume a timed-out page at its returned offset. Use stabilize=true for full priming of a selected page, stabilize=false to opt out and verify_stability=true to compare two fresh inspections. A neighborhood cannot guarantee independence from every distant guess.
 
-[Name reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) accept equivalent inferred integer array views including multidimensional buffers only when the old full entity matches. [Pointer roles](../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) distinguish indexing and tail linking from conflicting register lifetimes. Exact type_conflict requests include these remnants. The layout group hides them by default. Set IDA_MCP_BACKUPS alongside IDA_MCP_CASES for the nine reported sites in six module backups.
+[Name reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) accept equivalent inferred integer array views including multidimensional buffers only when the old full entity matches. [Pointer roles](../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) distinguish indexing and tail linking from conflicting register lifetimes. Exact type_conflict requests include these remnants. The layout group hides them by default. Set IDA_MCP_BACKUPS alongside IDA_MCP_CASES for the nine reported sites in six module backups. The dynamic ML backup supplies both original stack callbacks after clearing their later user names on the disposable copy.
 
 ## 1.11 - snapshot comparisons and startup recovery
 
-[idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) accepts verify_decompilation for independent copies. The default sample compares up to eight evenly spaced functions. Inspect verification.decompilation for status, compared, unavailable and examples. Choose all with a sufficient timeout to require every decompilation, or metadata to skip Hex-Rays. [Comparison](../src/ida_auto_mcp/snapshot_sample.py) includes pseudocode, local storage, types, names and warnings. It normalizes line wrapping, Boolean and null spellings outside strings and comments. A failed comparison leaves the previous backup unchanged.
+[idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) accepts verify_decompilation for independent copies. The default sample compares up to eight evenly spaced functions. Inspect verification.decompilation for status, compared, unavailable and examples. Choose all with a sufficient timeout to require every decompilation, or metadata to skip Hex-Rays. [Comparison](../src/ida_auto_mcp/snapshot_sample.py) includes pseudocode, local storage, types, names and warnings. It compares expression and instruction order, addresses and typed expressions alongside printed tokens. It normalizes line wrapping, optional braces, Boolean and null spellings outside strings and comments. A failed comparison leaves the previous backup unchanged.
 
 [idb_verify](../src/ida_auto_mcp/tools/database.py) retains first_attempt on retry, including module, fingerprint, segment and function counts and sample results. [Headless startup](../src/ida_auto_mcp/idalib_manager.py) retries an ambiguous native status 4 once on an unchanged packed file. A second ambiguous rejection triggers an isolated idat probe within the startup budget. A successful probe never substitutes the disposable copy for the requested session. Native failures with evidence of a lock, working files or truncation do not trigger recovery.
+
+## 1.12 - stdio startup
+
+[Shared bridges](../src/ida_auto_mcp/shared.py) wait for a successful initialize reply before forwarding pipelined tool calls. The initial handshake can retry twice after a lost connection. Unexpected read and write failures are logged to stderr without dumping request bodies. A standalone process cannot reopen a client's closed stdout.
+
+For short-lived Python clients with the MCP SDK installed, use the optional [initialized_stdio](../src/ida_auto_mcp/client.py) helper. Only a Connection closed error during initialization starts a fresh process. Errors inside the caller's block propagate without replay.
+
+```python
+from mcp import StdioServerParameters
+from ida_auto_mcp.client import initialized_stdio
+
+async def list_available_tools():
+    params = StdioServerParameters(command="ida-auto-mcp")
+    async with initialized_stdio(params, timeout=30) as session:
+        return await session.list_tools()
+```
+
+[Transport tests](../tests/test_shared.py) exercise a forced process exit before initialize, pipelined input, failure after initialize, 60 SDK connections and 20 concurrent clients. [Database reproductions](../tests/test_review_10_cases.py) cover py_eval and a fresh idalib_open after a forced disconnect. The diagnostic events from the original client processes were not retained.
+
+### Follow-up on 1.9 through 1.12, 2026-12-26
+
+IDA Professional 9.5 checks ran on separate database copies. GUI tests used an isolated Windows desktop. The cold five-address call returned 157 findings with identical evidence and ctree digests in GUI and IDA Library. The full snapshot comparison matched all 3,904 entries in both modes. A separate [negative test](../tests/test_review_10_live.py) changed only the verifier's working copy and detected drift with matching input identity and function count.
+
+The original 4,232-function verification case used the surviving reproduction. The test injected absent module and digest on the first idat run while preserving five segments and both expected names. The retry recovered the identity. Six consecutive idat checks of a surviving copy followed by an IDA Library open succeeded. The native status 4 tests cover deliberately truncated files, persistent workers, a second rejection and a successful independent probe. They cannot establish why the deleted snapshot failed.
+
+Two fresh full passes produced the same 29,862 findings and matching per-function digests. Across the focused runs, 50 incident and live tests passed headless and 26 passed in GUI, counting each test once per mode. The offline suite passed 837 tests with 987 environment-dependent skips. These counts do not represent a full multi-version live regression.

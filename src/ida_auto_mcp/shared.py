@@ -181,16 +181,70 @@ def _open(path, timeout):
             delay = min(delay * 2, .5)
 
 
+def _first_connection(descriptor, first):
+    """Retry only an isolated initialize, before forwarding any other frame."""
+    try:
+        msg = json.loads(first)
+    except (ValueError, UnicodeError):
+        msg = None
+    initializing = (isinstance(msg, dict) and msg.get("method") == "initialize"
+                    and type(msg.get("id")) in (str, int))
+    for delay in (.1, .3, None):
+        conn = _connect(Path(descriptor))
+        try:
+            conn.send_bytes(first)
+            if not initializing:
+                return conn, None
+            if not conn.poll(10):
+                raise TimeoutError("Shared initialize reply timed out")
+            reply = conn.recv_bytes()
+            if not reply:
+                raise EOFError("Shared host closed before initialize reply")
+            try:
+                response = json.loads(reply)
+                if (not isinstance(response, dict) or type(response.get("id")) is not type(msg["id"])
+                        or response["id"] != msg["id"] or not ("result" in response or "error" in response)):
+                    raise ValueError("Invalid shared initialize reply")
+            except ValueError:
+                conn.close()
+                raise
+            return conn, reply
+        except (OSError, EOFError) as exc:
+            conn.close()
+            if not initializing or delay is None:
+                raise
+            print(f"[ida-auto-mcp] initialize disconnected ({type(exc).__name__}), "
+                  f"retrying in {delay}s", file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 def bridge(descriptor):
     from .vendor.zeromcp import McpServer
-    with _connect(Path(descriptor)) as conn:
+    # Use one buffered reader throughout. Switching streams after the
+    # handshake can discard pipelined input already buffered by readline.
+    stream = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+    try:
+        first = stream.readline(McpServer._STDIO_MAX_LINE + 1)
+        if not first:
+            stream.close()
+            return
+        conn, reply = _first_connection(descriptor, first)
+    except BaseException:
+        stream.close()
+        raise
+    with conn:
+        if reply is not None:
+            sys.stdout.buffer.write(reply)
+            sys.stdout.buffer.flush()
+            if "error" in json.loads(reply):
+                stream.close()
+                return
         finished = threading.Event()
+        aborted = threading.Event()
 
         def send():
             try:
-                # A private buffered stream allows a host disconnect to end
-                # this process while a client still has its input pipe open.
-                with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as stream:
+                with stream:
                     while True:
                         raw = stream.readline(McpServer._STDIO_MAX_LINE + 1)
                         if not raw:
@@ -198,12 +252,15 @@ def bridge(descriptor):
                             conn.send_bytes(b"")
                             break
                         conn.send_bytes(raw)
-            except OSError:
-                pass
+            except OSError as exc:
+                aborted.set()
+                print(f"[ida-auto-mcp] bridge input failed: {exc}", file=sys.stderr, flush=True)
 
         threading.Thread(target=send, daemon=True).start()
         try:
-            while True:
+            while not aborted.is_set():
+                if not conn.poll(.2):
+                    continue
                 raw = conn.recv_bytes()
                 if not raw and finished.is_set():
                     return

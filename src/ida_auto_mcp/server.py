@@ -132,7 +132,18 @@ def _load_static_ida_tools() -> list[dict]:
     return _STATIC_IDA_TOOLS or []
 
 
-_SERVER_INSTRUCTIONS = Path(__file__).with_name("recovery-guide.md").read_text(encoding="utf-8")
+def _read_guide():
+    for delay in (.1, .3, None):
+        try:
+            return Path(__file__).with_name("recovery-guide.md").read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"[ida-auto-mcp] startup guide read failed: {exc}", file=sys.stderr, flush=True)
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+_SERVER_INSTRUCTIONS = _read_guide()
 _GUIDE_PAGE_SIZE = 3500
 
 

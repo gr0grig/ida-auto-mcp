@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.11
+Version: v1.12
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -11,7 +11,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - For client compatibility, the output schema must be object-compatible.
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
 
-- Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention.
+- Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention. [Shared stdio](../../../src/ida_auto_mcp/shared.py) can reconnect before the first initialize response. Only the initialize frame may be repeated. The optional [SDK client](../../../src/ida_auto_mcp/client.py) uses the same boundary for a closed startup connection.
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Fresh all-rules scans prime the IDB once, or a bounded neighborhood for requested addresses. Use stabilize=false to skip this step. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant.
 - [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Renaming or clearing an argument preserves its explicit type and verifies the stored signature and fresh bindings. Pending type propagation runs under the same record protection even when earlier analysis is queued. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
 

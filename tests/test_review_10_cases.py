@@ -354,6 +354,8 @@ def test_original_large_scan_budget(copy_case):
             assert 240 < elapsed < 900
         assert not result["errors"] and not result["timed_out"], result["errors"]
         assert result["functions_scanned"] == 1 and addr in result["ctree_digests"]
+        # The same data table refers to a dozen 213,910-byte siblings.
+        assert 1 <= result["primed_functions"] < 24
 
 
 def test_two_complete_fresh_scans(copy_case):
@@ -640,19 +642,7 @@ def test_dynamic_local_scan_after_review_and_save(copy_case):
     ("actions", [0x18004D554]), ("remediation", [0x18001DD23]),
 ])
 def test_reviewed_pointer_roles(module, sites, tmp_path, monkeypatch):
-    import os
-    from pathlib import Path
-    import shutil
-
-    root = os.getenv("IDA_MCP_BACKUPS")
-    if not root:
-        pytest.skip("Set IDA_MCP_BACKUPS for the six archived module databases")
-    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    src = Path(root) / ("backup_libctc_" + module + ".dll.i64")
-    before = src.stat()
-    dest = tmp_path / "testcase.i64"
-    shutil.copyfile(src, dest)
-    assert src.stat().st_mtime_ns == before.st_mtime_ns and dest.stat().st_size == before.st_size
+    dest = _backup_copy(module, tmp_path, monkeypatch)
     with live_session(dest, load_exports=False) as c:
         for site in sites:
             addr = c.python(f"print(hex(ida_funcs.get_func({site}).start_ea))")
@@ -724,3 +714,102 @@ def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch
     assert native.call_count == 2 and result["reason"] == "packed_copy_opens", result
     assert result["probe"]["ok"] and "instance_id" not in result
     assert snapshot_stamp(path) == before
+
+
+def test_sdk_restart_before_first_idalib_open(copy_case, tmp_path):
+    import asyncio
+    import os
+    import sys
+    from test_decomp_scan_gui import HEADLESS
+    from ida_auto_mcp.client import initialized_stdio
+    if not HEADLESS:
+        pytest.skip("Checks the headless SDK startup path")
+    mcp = pytest.importorskip("mcp")
+    path = copy_case("stdio_init_connection_closed")
+    attempts = tmp_path / "starts"
+    launcher = """
+import sys
+from pathlib import Path
+attempts = Path(sys.argv[1])
+with attempts.open("a") as out:
+    out.write("x")
+if attempts.stat().st_size == 1:
+    sys.stdin.buffer.readline()
+    sys.exit(1)
+from ida_auto_mcp.server import serve
+serve()
+"""
+    env = {k: os.environ[k] for k in ("PYTHONPATH", "IDA_AUTO_MCP_DISABLE_DISCOVERY",
+           "IDA_AUTO_MCP_REGISTRY_PATH", "TEMP", "TMP", "APPDATA", "IDADIR", "PYTHONDONTWRITEBYTECODE")
+           if k in os.environ}
+    params = mcp.StdioServerParameters(command=sys.executable, args=["-B", "-c", launcher, str(attempts)], env=env)
+    async def once():
+        async with initialized_stdio(params) as session:
+            result = await session.call_tool("idalib_open", dict(input_path=str(path), unsafe=True, timeout=900))
+            assert not result.isError, result
+            iid = result.structuredContent["instance_id"]
+            try:
+                status = await session.call_tool("analysis_status", dict(instance_id=iid))
+                assert status.structuredContent["function_count"] > 0
+            finally:
+                assert not (await session.call_tool("idalib_close", dict(instance_id=iid))).isError
+    asyncio.run(asyncio.wait_for(once(), 120))
+    assert attempts.read_text() == "xx"
+
+
+def _backup_copy(module, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import shutil
+
+    root = os.getenv("IDA_MCP_BACKUPS")
+    if not root:
+        pytest.skip("Set IDA_MCP_BACKUPS for the archived module databases")
+    monkeypatch.setenv("IDA_AUTO_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    src = Path(root) / ("backup_libctc_" + module + ".dll.i64")
+    before = src.stat()
+    dest = tmp_path / "testcase.i64"
+    shutil.copyfile(src, dest)
+    assert src.stat().st_mtime_ns == before.st_mtime_ns and dest.stat().st_size == before.st_size
+    return dest
+
+
+def test_dynamic_callbacks_before_and_after_review(tmp_path, monkeypatch):
+    dest = _backup_copy("dynamic_ml", tmp_path, monkeypatch)
+    with live_session(dest, load_exports=False) as c:
+        addrs = ["0x1803a47c0", "0x1803a5200"]
+        names = ["v28", "v33"]
+        def rename(old, new):
+            changes = [dict(func_addr=a, old=x, new=y) for a, x, y in zip(addrs, old, new)]
+            result = c.call("rename", batch=dict(local=changes))["local"]
+            assert all(v["ok"] and v["local_id"].endswith(":s20") for v in result), result
+            return [v["name_after"] for v in result]
+
+        assert rename(["elementDtor"] * 2, [""] * 2) == names
+        args = dict(addrs=addrs, include_reviewed=True, limit=500, max_output_chars=0)
+        first = c.scan(**args)
+        assert not first["partial"] and not first["errors"]
+        for addr, name in zip(addrs, names):
+            rows = [r for r in first["findings"] if r["function"] == addr]
+            assert any(r["rule"] == "local_name" and r["evidence"] == f"{name}: void (*)(void *)" for r in rows)
+            assert any(r["rule"] == "uninitialized_local" and name in r["evidence"] for r in rows)
+            assert any(r["rule"] == "callback_prototype" and r.get("subject") == "local " + name for r in rows)
+        row = next(r for r in first["findings"] if r["rule"] == "local_name")
+        assert c.call("review_batch", items=[dict(row, note="callback review on test copy")],
+                      verbose=True, timeout_sec=300)["saved"] == 1
+        assert c.call("idb_save")["ok"]
+        def evidence(page):
+            assert not page["partial"] and not page["errors"]
+            return [(r["function"], r["ea"], r["rule"], r.get("subject"), r["evidence"]) for r in page["findings"]]
+        for _ in range(2):
+            after = c.scan(**args)
+            assert first["ctree_digests"] == after["ctree_digests"]
+            assert evidence(first) == evidence(after)
+        assert rename(names, ["elementDtor"] * 2) == ["elementDtor"] * 2
+        updated = c.scan(**args)
+        assert not updated["partial"] and not updated["errors"]
+        assert not any(r["rule"] == "local_name" and r.get("subject") in {"lvar 28", "lvar 33"}
+                       for r in updated["findings"])
+        for addr in addrs:
+            assert any(r["rule"] == "uninitialized_local" and "elementDtor" in r["evidence"]
+                       and r["function"] == addr for r in updated["findings"])

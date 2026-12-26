@@ -138,3 +138,153 @@ def test_stop_refuses_queued_frames():
     stop.set()
     assert shared._Channel(conn, stop).readline(4096) == b""
     conn.recv_bytes.assert_not_called()
+
+
+def test_sdk_connection_closed_before_initialize_then_success(tmp_path):
+    import asyncio
+    mcp = pytest.importorskip("mcp")
+    from ida_auto_mcp.client import initialized_stdio
+
+    # Reproduce a process exit after the SDK sends initialize but before
+    # the reply. A real second stdio process must answer the SDK.
+    launches = tmp_path / "launches.txt"
+    cmd = """
+from pathlib import Path
+import sys
+marker=Path(sys.argv[1])
+with marker.open('a') as f:
+    f.write('x')
+if marker.stat().st_size == 1:
+    sys.stdin.buffer.readline()
+    sys.exit(1)
+from ida_auto_mcp.server import serve
+serve('instances.json')
+"""
+    params = mcp.StdioServerParameters(
+        command=sys.executable, args=["-B", "-c", cmd, str(launches)], cwd=tmp_path,
+        env={k: os.environ[k] for k in ("PYTHONPATH", "IDA_AUTO_MCP_DISABLE_DISCOVERY") if k in os.environ})
+    log = tmp_path / "stderr.txt"
+    async def once():
+        with log.open("w") as errors:
+            async with initialized_stdio(params, errlog=errors) as session:
+                assert "idb_save" in {t.name for t in (await session.list_tools()).tools}
+    asyncio.run(asyncio.wait_for(once(), 30))
+    assert launches.read_text() == "xx"
+    assert "Connection closed before initialize" in log.read_text()
+
+
+def test_shared_initialization_retry_replays_no_tools(tmp_path, monkeypatch):
+    first, second = Mock(), Mock()
+    first.recv_bytes.side_effect = EOFError()
+    second.recv_bytes.return_value = b'{"id":1,"result":{}}\n'
+    start = Mock(side_effect=[first, second])
+    monkeypatch.setattr(shared, "_connect", start)
+    init = b'{"id":1,"method":"initialize"}\n'
+    conn, response = shared._first_connection(tmp_path / "host", init)
+    assert conn is second and response == second.recv_bytes.return_value
+    first.close.assert_called_once()
+    first.send_bytes.assert_called_once_with(init)
+    second.send_bytes.assert_called_once_with(init)
+    broken = Mock()
+    broken.send_bytes.side_effect = BrokenPipeError()
+    start = Mock(return_value=broken)
+    monkeypatch.setattr(shared, "_connect", start)
+    with pytest.raises(BrokenPipeError):
+        shared._first_connection(tmp_path / "host", b'{"id":2,"method":"tools/call"}\n')
+    assert start.call_count == 1 and broken.send_bytes.call_count == 1
+
+
+def test_first_stdio_read_and_failed_reply_are_visible(capsys):
+    from io import BytesIO
+    request = json.dumps(dict(jsonrpc="2.0", id=1, method="initialize",
+                              params=dict(protocolVersion="2024-11-05", capabilities={},
+                                          clientInfo=dict(name="regression", version="1")))).encode() + b"\n"
+    stream = Mock()
+    stream.readline.side_effect = [OSError("temporary read error"), request, b""]
+    output = BytesIO()
+    with pytest.raises(OSError, match="temporary read error"):
+        server.McpServer("test").stdio(stream, output)
+    assert not output.getvalue() and stream.readline.call_count == 1
+    assert "temporary read error" in capsys.readouterr().err
+    broken = Mock()
+    broken.write.side_effect = BrokenPipeError("client closed")
+    server.McpServer("test").stdio(BytesIO(request), broken)
+    assert broken.write.call_count == 1
+    assert "initialize write failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reply", ["ok", "error", "wrong_id"])
+def test_bridge_pipelined_calls_wait_for_successful_initialize(monkeypatch, reply):
+    import io
+    import queue
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    init = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+    mutation = b'{"jsonrpc":"2.0","id":2,"method":"tools/call"}\n'
+    response = dict(jsonrpc="2.0", id=4 if reply == "wrong_id" else 1)
+    response["error" if reply == "error" else "result"] = {}
+    wire = json.dumps(response).encode() + b"\n"
+    first, second = MagicMock(), MagicMock()
+    first.recv_bytes.side_effect = EOFError()
+    frames = queue.Queue()
+    def send(frame):
+        frames.put(wire if frame == init else b'{"id":2,"result":{}}\n' if frame else b"")
+    second.send_bytes.side_effect = send
+    second.recv_bytes.side_effect = lambda: frames.get(timeout=5)
+    monkeypatch.setattr(shared, "_connect", Mock(side_effect=[first, second]))
+    read, write = os.pipe()
+    with os.fdopen(write, "wb") as stream:
+        stream.write(init + mutation)
+    with os.fdopen(read, "rb") as stream:
+        captured = io.BytesIO()
+        monkeypatch.setattr(shared, "sys", SimpleNamespace(stdin=stream, stdout=SimpleNamespace(buffer=captured),
+                                                         stderr=sys.stderr))
+        if reply == "wrong_id":
+            with pytest.raises(ValueError, match="initialize reply"):
+                shared.bridge("fixture")
+        else:
+            shared.bridge("fixture")
+            assert captured.getvalue().startswith(wire)
+    first.send_bytes.assert_called_once_with(init)
+    forwarded = [c.args[0] for c in second.send_bytes.call_args_list]
+    assert forwarded == ([init, mutation, b""] if reply == "ok" else [init])
+
+
+def test_sdk_never_restarts_after_initialize(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    mcp = pytest.importorskip("mcp")
+    from mcp.client import stdio
+    from mcp.shared.exceptions import McpError
+    from mcp.types import ErrorData
+    from ida_auto_mcp.client import initialized_stdio
+
+    starts = []
+    @asynccontextmanager
+    async def transport(*a, **kw):
+        starts.append(True)
+        yield ()
+    class Session:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *exc):
+            return False
+        async def initialize(self):
+            return True
+    monkeypatch.setattr(stdio, "stdio_client", transport)
+    monkeypatch.setattr(mcp, "ClientSession", Session)
+    async def call():
+        async with initialized_stdio(None):
+            raise McpError(ErrorData(code=-32000, message="Connection closed"))
+    with pytest.raises(McpError):
+        asyncio.run(call())
+    assert len(starts) == 1
+
+
+def test_startup_guide_read_retries_transient_error(monkeypatch, capsys):
+    read = Mock(side_effect=[PermissionError("guide temporarily busy"), "ready"])
+    monkeypatch.setattr(server.Path, "read_text", read)
+    monkeypatch.setattr(server.time, "sleep", Mock())
+    assert server._read_guide() == "ready" and read.call_count == 2
+    assert "guide temporarily busy" in capsys.readouterr().err
