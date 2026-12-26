@@ -286,7 +286,22 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                         f"Only {remaining:.2f}s left for a non-interruptible decompilation. "
                         "Increase timeout_sec or review caller_limit.")
 
+        hook_codes = getattr(getattr(MCP_SERVER, '_metadata_watch', None), 'callback_codes', ()) or ()
+        if not isinstance(hook_codes, tuple):
+            hook_codes = ()
+        hook_frame = None
+
         def profilefunc(frame, event, arg):
+            # Never raise into a native callback. A swallowed profile exception
+            # disables profiling for the remainder of the Python request.
+            nonlocal hook_frame
+            if hook_frame is not None:
+                if frame is hook_frame and event == "return":
+                    hook_frame = None
+                return
+            if event == "call" and frame.f_code in hook_codes:
+                hook_frame = frame
+                return
             # Check deadline and cancellation between protected edits and
             # callers. Do not throw into IDA undo or the integrity cleanup.
             if getattr(_execution, "protected_types", False):
@@ -313,23 +328,35 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 _execution.check_type_budget = check_type_deadline
             sys.setprofile(profilefunc)
             if getattr(ff, "__guard_records__", False):
-                from .data_guard import protect_records
+                from .data_guard import protect_records, _Created, _Records
+                hook_codes += (_Created.make_data.__code__, _Records.ev_undefine.__code__)
+                _execution.protected_types = True
                 def guarded():
                     try:
+                        _execution.protected_types = False
                         return ff()
                     finally:
                         # The postcondition check owns native hooks. Never
                         # interrupt unhook or recovery from the profile hook.
                         _execution.protected_types = True
+                report = None
                 try:
                     result = protect_records(guarded)
+                    rows = result if isinstance(result, list) else (result,)
+                    report = next((r["data_integrity"] for r in rows
+                                   if isinstance(r, dict) and r.get("data_integrity")), None)
                 except Exception as exc:
                     report = getattr(exc, "data_integrity", None)
-                    if report and (report["mismatches"] or report.get("propagation_error")):
+                    raise
+                finally:
+                    if report and (report.get("mismatches") or report.get("complete") is False):
                         with _operations_lock:
                             _last_integrity_failure = dict(operation_id=operation_id, tool=ff.__name__,
                                                            data_integrity=report)
-                    raise
+                if cancel_event.is_set() and report:
+                    exc = CancelledError("Request was cancelled")
+                    exc.data_integrity = report
+                    raise exc
             else:
                 result = ff()
             # Tool code can catch an exception raised by the profile hook

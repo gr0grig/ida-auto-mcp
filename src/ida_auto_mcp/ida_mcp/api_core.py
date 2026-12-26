@@ -78,6 +78,7 @@ def _observe_cache_changes():
     callbacks["closebase"] = close
     watch = type("MetadataWatch", (base,), callbacks)()
     watch.owner = reset_caches
+    watch.callback_codes = tuple(fn.__code__ for fn in set(callbacks.values()))
     if watch.hook():
         if old is not None:
             old.unhook()
@@ -957,23 +958,26 @@ def idb_save(
 def _data_integrity():
     import ida_bytes
     rows, total, checked = [], 0, 0
-    for start in idautils.Segments():
-        seg = ida_segment.getseg(start)
-        for ea in idautils.Heads(start, seg.end_ea):
-            if not ida_bytes.is_data(ida_bytes.get_flags(ea)):
-                continue
-            tif = ida_typeinf.tinfo_t()
-            if not ida_nalt.get_tinfo(tif, ea) or tif.is_func():
-                continue
-            size = tif.get_size()
-            if not 0 < size < idaapi.BADADDR:
-                continue
-            checked += 1
-            actual = ida_bytes.get_item_size(ea)
-            if actual != size:
-                total += 1
-                if len(rows) < 20:
-                    rows.append(dict(addr=hex(ea), declared=size, physical=actual, type=str(tif)))
+    try:
+        for start in idautils.Segments():
+            seg = ida_segment.getseg(start)
+            for ea in idautils.Heads(start, seg.end_ea):
+                if not ida_bytes.is_data(ida_bytes.get_flags(ea)):
+                    continue
+                tif = ida_typeinf.tinfo_t()
+                if not ida_nalt.get_tinfo(tif, ea) or tif.is_func():
+                    continue
+                size = tif.get_size()
+                if not 0 < size < idaapi.BADADDR:
+                    continue
+                actual = ida_bytes.get_item_size(ea)
+                checked += 1
+                if actual != size:
+                    total += 1
+                    if len(rows) < 20:
+                        rows.append(dict(addr=hex(ea), declared=size, physical=actual, type=str(tif)))
+    except Exception as exc:
+        return dict(complete=False, checked=checked, mismatches=total, examples=rows, error=str(exc))
     return dict(complete=True, checked=checked, mismatches=total, examples=rows)
 
 

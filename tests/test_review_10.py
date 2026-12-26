@@ -635,3 +635,73 @@ def test_null_literal_evidence_preserves_names_strings_and_comments():
     assert show("x?ptr:nullptr") == "x?ptr:0"
     assert show("obj-> nullptr + a:: nullptr") == "obj-> nullptr + a:: nullptr"
     assert show("f(&A::\x60vftable', nullptr, 'x')") == "f(&A::\x60vftable', 0, 'x')"
+
+
+@pytest.mark.parametrize("stage", ["unhook", "protect", "get_tinfo", "hook"])
+def test_secondary_guard_failure(stage):
+    watch = Mock(before={16: (24, 123, "S", True, {})})
+    created = Mock(idle=True, auto={16}, records=set())
+    created.protect.return_value = 0
+    data = Mock(get_item_size=Mock(return_value=4), get_item_head=Mock(return_value=16))
+    nalt = Mock(get_tinfo=Mock(return_value=False))
+    getattr(nalt if stage == "get_tinfo" else created, stage).side_effect = RuntimeError(stage)
+    protect = _worker_function("data_guard.py", "protect_records", dict(
+        _Records=lambda: watch, _Created=lambda: created, b=data, ti=Mock(), ida_nalt=nalt,
+        ida_auto=Mock(peek_auto_queue=Mock(return_value=-1)), BADADDR=-1))
+    fn = Mock(side_effect=TimeoutError("original"))
+    if stage == "hook":
+        with pytest.raises(RuntimeError, match="hook"):
+            protect(fn)
+        fn.assert_not_called()
+    else:
+        with pytest.raises(TimeoutError, match="original") as exc:
+            protect(fn)
+        report = exc.value.data_integrity
+        assert not report["complete"] and stage in str(report["guard_errors"])
+        assert report["mismatches"] == 1 and report["examples"][0]["addr"] == "0x10"
+        result, = protect(lambda: [])
+        assert result["partial"] and not result["ok"] and result["data_integrity"] == report
+    assert watch.unhook.called
+
+
+@pytest.mark.parametrize("name", ["set_type", "apply_annotations", "rename", "declare_type", "py_eval"])
+def test_short_integrity_report(name):
+    item = dict(ok=False, status="integrity_failed", partial=True, stdout="x"*3000,
+                data_integrity=dict(complete=True, mismatches=1, affected=1, protected=0,
+                                    examples=[dict(addr="0x10", declared=24, physical=4, restored=False)]))
+    is_list = name in ("set_type", "declare_type")
+    brief = server._write_summary(name, {"result": [item]} if is_list else item, 1, "cache")
+    out = brief["result"][0] if is_list else brief
+    assert out["cache_id"] == "cache" and out["partial"] and not out["ok"]
+    assert item["data_integrity"] == out["data_integrity"] and "stdout" not in out
+
+
+def test_alignment_requires_the_saved_base():
+    h = Mock(cot_band=1, cot_num=2, cot_asg=3, cot_add=4, cot_var=5, cit_expr=6)
+    match = _worker_function("ctree_repairs.py", "_aligned_allocation", dict(h=h, _uncast=lambda x:x))
+    store, expr = Mock(op=3), Mock()
+    store.x.type.get_size.return_value = expr.y.type.get_size.return_value = 8
+    expr.x.v.idx = 1
+    expr.y.op, expr.y.y.op = 1,2
+    expr.y.y.numval.return_value = -32
+    add = expr.y.x
+    add.op, add.y.op = 4,2
+    add.y.numval.return_value = 39
+    add.x.type.is_ptr.return_value = False
+    add.x.type.get_size.return_value = add.type.get_size.return_value = store.y.type.get_size.return_value = 8
+    add.x.op = store.y.op = 5
+    add.x.v.idx = store.y.v.idx = 2
+    found = [Mock(cexpr=expr), Mock(op=6, cexpr=store)], 0, [(store.x,-8)]
+    assert match(found,8)
+    base = add.x
+    add.x = Mock(op=h.cot_cast, x=base)
+    add.x.type.get_size.return_value = 4
+    add.x.type.is_ptr.return_value = False
+    assert not match(found,8)
+    add.x = base
+    store.y.v.idx = 1
+    assert not match(found,8)
+    store.y.v.idx = 2
+    for mask, bias in ((-31,39),(-32,31),(0,7)):
+        expr.y.y.numval.return_value, add.y.numval.return_value = mask,bias
+        assert not match(found,8)

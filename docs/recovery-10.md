@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.20](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.21](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -189,3 +189,7 @@ A review saved by an older GUI with that additional layout can reopen once. Chec
 Two full fresh passes in each backend were internally consistent but initially differed between backends. The next comparison matched 95 of 98 pages. After the final evidence and callback fixes, rerunning the three differing pages brought all 98 pages into byte-for-byte agreement for the serialized findings and ctree digests across 3,904 functions and 29,862 findings. The separate 15-function comparison also matched all 785 rows with reviewed findings included. Additional x86 and x64 tests exercised callbacks and return casts.
 
 The [original-case tests](../tests/test_report_sources.py) use disposable inputs. For incident 33 the supplied copy already contained the workaround, so the test removes that forward declaration on the copy before submitting both original declarations. For incident 37 the snapshot already contained the requested names, so the test changes one iterator name to reproduce the protected rename. The deleted failing snapshots from incidents 12 and 44 could not be replayed. Verification used surviving inputs, an altered decompilation outside the sample, truncated files and injected startup faults.
+
+### Follow-up checks in 1.21
+
+The aligned allocation at 0x18001033F is a remnant only when the alignment mask, bias, pointer width and store of the original base all agree. A failed structure check survives cleanup exceptions, client cancellation and short output limits. Inspect `data_integrity.complete`, `guard_errors` and the first mismatch. A minimal failure summary can exceed a tiny character limit. Query `operation_status.last_integrity_failure` after a lost response. Context tests also cover the failed registry read while another caller holds the lock.

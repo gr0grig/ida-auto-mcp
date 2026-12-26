@@ -513,6 +513,36 @@ def _tail_link(cf, assignments, found, idx):
                for body in blocks for j, st in enumerate(body))
 
 
+def _aligned_allocation(found, width):
+    """Recognize a rounded allocation followed by saving its base one slot back."""
+    block, i, uses = found
+    if width not in (4, 8) or len(uses) != 1 or uses[0][1] != -width or i + 1 >= len(block):
+        return None
+    def pointer_bits(expr):
+        while expr.op == h.cot_cast and expr.type.get_size() == width:
+            expr = expr.x
+        return expr if expr.type.get_size() == width else None
+
+    masked = pointer_bits(block[i].cexpr.y)
+    if block[i + 1].op != h.cit_expr:
+        return None
+    store = block[i + 1].cexpr
+    if (masked is None or masked.op != h.cot_band or masked.y.op != h.cot_num or masked.type.get_size() != width
+            or store.op != h.cot_asg or store.x.index != uses[0][0].index or store.x.type.get_size() != width):
+        return None
+    alignment = -masked.y.numval() % (1 << (width * 8))
+    if alignment < width or alignment & (alignment - 1):
+        return None
+    biased, saved = pointer_bits(masked.x), pointer_bits(store.y)
+    if (biased is None or saved is None or biased.op != h.cot_add or biased.y.op != h.cot_num or biased.x.type.is_ptr()
+            or biased.y.numval() != alignment + width - 1):
+        return None
+    base = pointer_bits(biased.x)
+    if (base is not None and base.op == saved.op == h.cot_var and base.v.idx == saved.v.idx
+            and base.v.idx != block[i].cexpr.x.v.idx and base.type.get_size() == width):
+        return f"{alignment}-byte aligned allocation with original pointer saved at [-{width}]"
+
+
 def repeated_pointers(cf):
     from .utils import local_id
 
@@ -566,6 +596,8 @@ def repeated_pointers(cf):
                         role = "Indexed accesses to the same collection"
                     elif _tail_link(cf, assignments[idx], found, idx):
                         role = "Tail link and owner update use the same node"
+                    elif len(found[2]) == 1 and found[2][0][1] == -var.width:
+                        role = _aligned_allocation(found, var.width)
                 yield dict(
                     role=role, local=local_id(cf.entry_ea, var),
                     site=hex(site),

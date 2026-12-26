@@ -30,6 +30,13 @@ class _Created(ida_idp.IDB_Hooks):
         self.draining = False
 
     def make_data(self, ea, flags, tid, length):
+        try:
+            self._make_data(ea, flags, tid, length)
+        except Exception as exc:
+            self.record_error(f"make_data {ea:#x}", exc)
+        return 0
+
+    def _make_data(self, ea, flags, tid, length):
         if b.is_struct(flags):
             self.records.add(ea)
         elif (self.draining or ida_auto.get_auto_state() != ida_auto.AU_NONE) and b.is_struct(b.get_flags(ea)):
@@ -64,6 +71,13 @@ class _Records(ida_idp.IDP_Hooks):
         self.created = None
 
     def ev_undefine(self, ea):
+        try:
+            self._ev_undefine(ea)
+        except Exception as exc:
+            self.record_error(f"ev_undefine {ea:#x}", exc)
+        return 0
+
+    def _ev_undefine(self, ea):
         if ea not in self.before and b.is_struct(b.get_flags(ea)):
             t = ti.tinfo_t()
             size = b.get_item_size(ea)
@@ -123,81 +137,104 @@ def _restore(ea, size, tid, t, user, comments, propagated):
 
 def protect_records(call):
     watch = _Records()
-    if not watch.hook():
-        raise RuntimeError("Cannot monitor data item changes")
     created = _Created()
     created.watch = watch
     watch.created = created
-    if not created.hook():
-        watch.unhook()
-        raise RuntimeError("Cannot monitor structure creation")
-    changed = []
+    errors, changed, installed = [], [], []
+
+    def record_error(stage, exc):
+        if len(errors) < 10:
+            errors.append(f"{stage}: {exc}"[:240])
+
+    created.record_error = watch.record_error = record_error
     result = failure = propagation = None
+    protected = 0
     try:
         try:
-            result = call()
+            for hook in (watch, created):
+                if not hook.hook():
+                    raise RuntimeError("Cannot monitor data item changes")
+                installed.append(hook)
         except Exception as exc:
             failure = exc
-        try:
-            # Even a timed-out/cancelled operation can already have committed
-            # a type. Let IDA propagate it while both guards are still active.
-            # A nonempty queue does not exempt subsequent AU_TYPE work. Run
-            # pending analyses under both hooks before protecting rebuilt heads.
-            if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
-                    or (not created.idle and (created.records or watch.before)
-                        and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
-                if not ida_auto.is_auto_enabled():
-                    raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
-                created.draining = True
-                created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
-                if not created.idle:
-                    raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
-        except Exception as exc:
-            propagation = exc
-    finally:
-        try:
-            watch.unhook()
-        finally:
-            created.unhook()
-        for ea, (size, tid, name, user, comments) in watch.before.items():
-            current = ti.tinfo_t()
-            actual = b.get_item_size(ea)
-            if actual >= size:
-                if ea in created.auto and (actual != size or b.get_item_head(ea) != ea
-                        or not b.is_struct(b.get_flags(ea)) or ida_nalt.get_strid(ea) != tid
-                        or not ida_nalt.get_tinfo(current, ea) or str(current) != name):
-                    changed.append(dict(addr=hex(ea), type=name, declared=size, physical=actual,
-                                        restored=False, error="Autoanalysis replaced the original structure"))
-                continue
-            row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
-            if (b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)
-                    or str(current) != name or current.get_size() != size):
-                if ea in created.auto:
-                    changed.append(dict(row, error="Autoanalysis changed or removed the original declaration"))
-                continue
+            record_error("hook", exc)
+        else:
             try:
+                result = call()
+            except Exception as exc:
+                failure = exc
+            try:
+                # Even a timed-out/cancelled operation can already have committed
+                # a type. Let IDA propagate it while both guards are still active.
+                # A nonempty queue does not exempt subsequent AU_TYPE work. Run
+                # pending analyses under both hooks before protecting rebuilt heads.
+                if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
+                        or (not created.idle and (created.records or watch.before)
+                            and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
+                    if not ida_auto.is_auto_enabled():
+                        raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
+                    created.draining = True
+                    created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
+                    if not created.idle:
+                        raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
+            except Exception as exc:
+                propagation = exc
+    finally:
+        for hook in reversed(installed):
+            try:
+                if hook.unhook() is False:
+                    raise RuntimeError("Native hook still active")
+            except Exception as exc:
+                record_error("unhook", exc)
+        for ea, (size, tid, name, user, comments) in list(watch.before.items()):
+            actual = None
+            try:
+                current = ti.tinfo_t()
+                actual = b.get_item_size(ea)
+                if actual >= size:
+                    if ea in created.auto and (actual != size or b.get_item_head(ea) != ea
+                            or not b.is_struct(b.get_flags(ea)) or ida_nalt.get_strid(ea) != tid
+                            or not ida_nalt.get_tinfo(current, ea) or str(current) != name):
+                        changed.append(dict(addr=hex(ea), type=name, declared=size, physical=actual,
+                                            restored=False, error="Autoanalysis replaced the original structure"))
+                    continue
+                row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
+                if (b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)
+                        or str(current) != name or current.get_size() != size):
+                    if ea in created.auto:
+                        changed.append(dict(row, error="Autoanalysis changed or removed the original declaration"))
+                    continue
                 row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)
             except Exception as exc:
-                row["error"] = str(exc)
+                record_error(f"verify {ea:#x}", exc)
+                row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False, error=str(exc))
             changed.append(row)
-        protected = created.protect({int(row["addr"], 16) for row in changed if row["restored"]})
+        try:
+            if len(installed) == 2:
+                protected = created.protect({int(row["addr"], 16) for row in changed if row["restored"]})
+        except Exception as exc:
+            record_error("protect", exc)
     failed = [r for r in changed if not r["restored"]]
-    report = dict(affected=len(changed), mismatches=len(failed), protected=protected,
+    report = dict(complete=not errors and propagation is None, affected=len(changed), mismatches=len(failed), protected=protected,
                   examples=(failed or changed)[:20])
+    if errors:
+        report["guard_errors"] = errors
     if propagation is not None:
         report["propagation_error"] = str(propagation)
     if failure is not None or propagation is not None:
         error = failure if failure is not None else propagation
-        if changed or protected or propagation is not None:
+        if changed or protected or errors or propagation is not None:
             error.data_integrity = report
         raise error
-    if changed or protected:
+    if changed or protected or errors:
+        if result == [] and (failed or errors):
+            result.append({})
         for output in result if isinstance(result, list) else [result]:
             if isinstance(output, dict):
-                if failed or output is (result[0] if isinstance(result, list) else result):
+                if failed or errors or output is (result[0] if isinstance(result, list) else result):
                     output["data_integrity"] = report
-                if failed:
+                if failed or errors:
                     output.update(ok=False, status="integrity_failed", partial=True)
                     output["error"] = ((output.get("error") or "") +
-                                       " Data fragmentation after batch. Edits may persist. Inspect data_integrity.").strip()
+                                       " Data integrity check failed after batch. Edits may persist. Inspect data_integrity.").strip()
     return result
