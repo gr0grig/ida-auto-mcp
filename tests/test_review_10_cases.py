@@ -490,7 +490,7 @@ print(' '.join(hex(e) for e in a))""").split()
         assert c.python(check) == "19"
 
 
-@pytest.mark.parametrize("busy", ["idle", "before_type", "before_create"])
+@pytest.mark.parametrize("busy", ["idle", "before_type", "before_create", "timeout"])
 def test_prevent_fragmentation(copy_case, busy):
     import json
     with live_session(copy_case("rtti_items_split"), load_exports=False) as c:
@@ -532,8 +532,16 @@ print(json.dumps(rows))"""))
         c.python(check)
         if busy == "before_type":
             c.python("ida_auto.auto_mark(0x180851df4, ida_auto.AU_USED); assert not ida_auto.auto_is_ok()")
-        propagated = c.call_result("py_eval", code="""for cc in ['__fastcall','__cdecl']:
-    assert idc.SetType(0x1802a52a4,'void '+cc+' f(void *pExceptionObject, _ThrowInfo *pThrowInfo);')""")
+        code = """for cc in ['__fastcall','__cdecl']:
+    assert idc.SetType(0x1802a52a4,'void '+cc+' f(void *pExceptionObject, _ThrowInfo *pThrowInfo);')"""
+        if busy == "timeout":
+            reply = c.server.server.registry.methods["tools/call"](name="py_eval", arguments=dict(
+                instance_id=c.instance, code=code + "\nend=time.monotonic()+8\nwhile time.monotonic() < end: pass", timeout_sec=1))
+            assert reply["isError"] and "timed out" in str(reply), str(reply)[:600]
+            assert c.call("analysis_wait", timeout_sec=60)["finished"]
+            c.python(check)
+            return
+        propagated = c.call_result("py_eval", code=code)
         assert not propagated["stderr"] and not propagated.get("error"), str(propagated)[:1000]
         # Propagation may already have processed a subset during creation.
         audit = propagated.get("data_integrity", {})
@@ -941,3 +949,135 @@ def test_preserve_stored_names_and_mixed_rename(copy_case):
         result = database.dispatch(c.server.router, "idb_verify", dict(
             path=str(target), instance_id=c.instance, expected=expected, timeout=240))
         assert result["ok"] and result["checked"] == 1, result
+
+
+THUNK_PROTOTYPES = {
+    "0x1802a32f2": "const char *__fastcall fn(Gambit::Hashes::CRC64 *this, void *context, unsigned int contextSize, bool unusedFlag)",
+    "0x1802a3328": "bool __fastcall fn(Gambit::Utils::String *this, const char *other, bool ignoreCase)",
+    "0x1802a332e": "bool __fastcall fn(Gambit::Utils::String *this, const Gambit::Utils::String *other, bool ignoreCase)",
+    "0x1802a337c": "bool __fastcall fn(const char *text, const char *substring, bool ignoreCase)",
+    "0x1802a338e": "const char *__fastcall fn(const char *path, const char *defaultValue, bool includeDot)",
+    "0x1802a33ac": "bool __fastcall fn(Gambit::Utils::String *this, const char *text, int textLength)",
+    "0x1802a33d6": "bool __fastcall fn(const char *text, const char *prefix, bool ignoreCase)",
+    "0x1802a33dc": "bool __fastcall fn(const unsigned __int16 *source, char *destination, unsigned int destinationSize, int sourceLength, unsigned int destinationOffset)",
+}
+
+
+def test_protected_thunk_batch(copy_case):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from ida_auto_mcp.router import InstanceRouter
+    with live_session(copy_case("settype_timeout"), load_exports=False) as c:
+        edits = [dict(kind="function", addr=a, signature=s, preserve_locals=True,
+                      verify_locals=True, allow_rename=True) for a, s in THUNK_PROTOTYPES.items()]
+        def signature():
+            return c.python("print([idc.get_type(a) for a in [" + ",".join(THUNK_PROTOTYPES) + "]])")
+        before = signature()
+        started = time.monotonic()
+        result = c.call("set_type", edits=edits, timeout_sec=1, max_output_chars=0)
+        assert time.monotonic() - started < 20, "Deadline exceeded even with allowance for undo"
+        assert len(result) == 8 and all(r.get("timed_out") and r.get("rolled_back")
+                                        and r.get("applied") is False for r in result), str(result)[:800]
+        assert result[result[0]["timeout_at"]]["status"] == "timeout"
+        assert signature() == before
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(c.call, "set_type", edits=edits, timeout_sec=300, max_output_chars=0)
+            second = InstanceRouter(c.server.registry)
+            progress = []
+            for _ in range(60):
+                if future.done():
+                    break
+                time.sleep(.15)
+                status = c.call("operation_status")
+                progress += [r for r in status["operations"] if r.get("tool") == "set_type" and r.get("functions_total")]
+                if progress:
+                    break
+            if progress:
+                busy = second.route_request("tools/call", dict(name="server_health", arguments=dict(instance_id=c.instance)))
+                assert busy["reason"] == "instance_busy" and busy["operation_id"] == progress[0]["operation_id"], busy
+            rows = future.result(timeout=365)
+        assert len(rows) == 8 and all(r["ok"] for r in rows), [(r.get("error"), r.get("edit")) for r in rows]
+        assert any(len(r["local_comparison"]) >= 30 for r in rows)
+        assert progress and progress[0]["phase"] in ("capture", "compare", "preserve")
+        after = signature()
+        assert "unusedFlag" in after and "destinationOffset" in after and "includeDot" in after
+        time.sleep(1.2)
+        assert c.call("operation_status")["main_thread"]["state"] in ("responding", "idle")
+
+
+def test_this_13_members(copy_case):
+    with live_session(copy_case("rua_calls_uncertain"), load_exports=False) as c:
+        iface = "Gambit::Collections::DB::ISearchInterface"
+        table = iface + "_vtbl"
+        c.declare(f"struct {iface} {{ struct {table} *vtbl; }};")
+        members = ["Search"] + [f"Search{i}" for i in range(2, 14)]
+        fields = [f"  __int64 (__fastcall *{m})(struct {iface} *this, __int64 key, void *entries);" for m in members]
+        decl = f"struct {table}\n{{\n" + "\n".join(fields) + "\n};"
+        row, = c.call("declare_type", decls=decl, expected_layouts=dict(
+            name=table, size=104, offsets={m: i * 8 for i, m in enumerate(members)}))
+        assert row["ok"], row
+        assert row["quoted_this_lines"] == list(range(3, 16)) and "omit parameter names" in row["parameter_note"]
+        c.python(f"""import ida_idp
+t=ida_typeinf.get_idati().get_named_type('{table}')
+assert t.get_size() == 104
+for m in t.iter_udt():
+    args=ida_typeinf.func_type_data_t()
+    assert m.type.get_pointed_object().get_func_details(args)
+    assert str(args.rettype) == '__int64'
+    assert [str(a.type) for a in args] == ['{iface} *','__int64','void *']
+    assert [a.name for a in args] in (['this','key','entries'],['','',''])
+    assert [ida_idp.get_reg_name(a.argloc.reg1(),8) for a in args] == ['rcx','rdx','r8']""")
+
+
+def test_interprocedural_unused_arguments(copy_case):
+    with live_session(copy_case("rua_calls_uncertain"), load_exports=False) as c:
+        addr = "0x180638120"
+        items = [dict(addr=addr, indices=[1, 2])]
+        base = c.call("remove_unused_arguments", items=items, preview=True)["rows"][0]
+        assert all(r["uncertain"] == ["0x18063812c"] and not r["removable"] for r in base["liveness"][1:])
+        traced = c.call("remove_unused_arguments", items=items, preview=True, interprocedural=True)["rows"][0]
+        assert "proposed" in traced, traced["liveness"]
+        for r in traced["liveness"][1:]:
+            assert r["removable"] and r["interprocedural"] and not r["reads"] and not r["uncertain"]
+            assert [(e["addr"], e["kind"]) for e in r["call_evidence"] if e["target"] == "0x1801b5fa0"] == [
+                ("0x18063812c", "call"), ("0x18063813a", "tail")]
+        assert any("typed import" in e["reason"] for e in traced["liveness"][2]["call_evidence"])
+        denied = c.call("remove_unused_arguments", items=[dict(addr=addr, indices=[0])],
+                        preview=False, interprocedural=True)
+        assert not denied["applied"] and denied["rows"][0]["liveness"][0]["reads"]
+        done = c.call("remove_unused_arguments", items=items, preview=False, interprocedural=True)
+        assert done["applied"], done
+        assert sum(r["argument"] for r in c.call("list_locals", addr=addr)["locals"]) == 1
+        assert c.call("undo_annotations", undo_token=done["undo_token"])["rolled_back"]
+        # Remove the explicit declaration of the import on the alternate path.
+        c.python("ida_nalt.clr_userti(0x1807b3a88)")
+        blocked = c.call("remove_unused_arguments", items=items, interprocedural=True, preview=False)
+        last = blocked["rows"][0]["liveness"][2]
+        assert not blocked["applied"] and "0x1801b5fbf" in last["uncertain"], last
+        assert any(e["target"] == "0x1807b3a88" for e in last["call_evidence"])
+
+
+def test_cancel_protected_callers(copy_case):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    with live_session(copy_case("settype_timeout"), load_exports=False) as c, ThreadPoolExecutor(1) as pool:
+        edits = [dict(kind="function", addr=a, signature=s, preserve_locals=True,
+                      verify_locals=True, allow_rename=True) for a, s in THUNK_PROTOTYPES.items()]
+        def signatures():
+            return c.python("print([idc.get_type(a) for a in [" + ",".join(THUNK_PROTOTYPES) + "]])")
+        before = signatures()
+        f = pool.submit(c.server.router.route_request, "tools/call", dict(name="set_type", arguments=dict(
+            instance_id=c.instance, edits=edits, timeout_sec=90)))
+        for _ in range(100):
+            if f.done():
+                break
+            active = next((op for op in c.call("operation_status")["operations"]
+                           if op["tool"] == "set_type" and op.get("edit_index", 0) > 0), None)
+            if active:
+                assert c.call("cancel_operation", operation_id=active["operation_id"])["cancel_requested"]
+                break
+            time.sleep(.075)
+        response = f.result(timeout=100)
+        assert response.get("isError") and "cancel" in str(response).lower(), str(response)[:500]
+        assert signatures() == before
+        assert not c.call("operation_status")["operations"]

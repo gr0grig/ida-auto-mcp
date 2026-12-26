@@ -133,18 +133,22 @@ def protect_records(call):
         raise RuntimeError("Cannot monitor structure creation")
     changed = []
     try:
-        result = call()
-        # A nonempty queue does not exempt subsequent AU_TYPE work. Run
-        # pending analyses under both hooks before protecting rebuilt heads.
-        if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
-                or (not created.idle and (created.records or watch.before)
-                    and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
-            if not ida_auto.is_auto_enabled():
-                raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
-            created.draining = True
-            created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
-            if not created.idle:
-                raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
+        try:
+            result = call()
+        finally:
+            # Even a timed-out/cancelled operation can already have committed
+            # a type. Let IDA propagate it while both guards are still active.
+            # A nonempty queue does not exempt subsequent AU_TYPE work. Run
+            # pending analyses under both hooks before protecting rebuilt heads.
+            if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
+                    or (not created.idle and (created.records or watch.before)
+                        and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
+                if not ida_auto.is_auto_enabled():
+                    raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
+                created.draining = True
+                created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
+                if not created.idle:
+                    raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
     finally:
         watch.unhook()
         created.unhook()

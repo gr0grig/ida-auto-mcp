@@ -388,3 +388,74 @@ def test_scattered_names_use_exact_sdk_locator_without_saved_width():
     cf = NS(entry_ea=40, get_lvars=lambda: [var("other"), var("pair"), var("pair", 43)])
     assert info(cf, settings) == [dict(name_source="derived"), dict(name_source="user", name_storage="lvar"),
                                   dict(name_source="derived")]
+
+
+def test_raised_edit_finishes_type_propagation_under_both_hooks():
+    watch, created = Mock(before={}), Mock(idle=True)
+    auto = Mock()
+    auto.peek_auto_queue.return_value = 0x401000
+    def propagate():
+        assert created.draining and not watch.unhook.called and not created.unhook.called
+        return True
+    auto.auto_wait.side_effect = propagate
+    protect = _worker_function("data_guard.py", "protect_records", dict(
+        _Records=lambda: watch, _Created=lambda: created, ida_auto=auto, BADADDR=-1))
+    with pytest.raises(TimeoutError, match="after mutation"):
+        protect(Mock(side_effect=TimeoutError("after mutation")))
+    auto.auto_wait.assert_called_once()
+    watch.unhook.assert_called_once()
+    created.unhook.assert_called_once()
+
+
+def test_timeout_summary_and_work_starting_during_identity_check(tmp_registry):
+    rows = [dict(ok=False, timed_out=True, timeout_at=2, rolled_back=True, error="timeout") for _ in range(8)]
+    summary = server._write_summary("set_type", rows, 400, "cached")
+    assert summary[0]["timeout_at"] == 2 and summary[0]["timed_out"] and summary[0]["rolled_back"]
+    iid = tmp_registry.register(pid=234, port=13337, idb_path="file.i64", binary_name="sample.dll",
+                                input_fingerprint=dict(algorithm="sha256", digest="ab"*32))
+    router = server.InstanceRouter(tmp_registry)
+    marker = dict(tool="set_type", operation_id="abc", state="running")
+    with patch("ida_auto_mcp.router.busy_operation", side_effect=[None, marker]), \
+            patch("ida_auto_mcp.router.query_binary_identity", return_value=None):
+        result = router.route_request("tools/call", dict(name="server_health", arguments=dict(instance_id=iid)))
+    assert result["reason"] == "instance_busy" and result["operation_id"] == "abc"
+
+
+@pytest.mark.parametrize("mnemonic,expected", [
+    ("jrcxz", "read"), ("jecxz", "read"), ("loop", "read"), ("loopne", "read"),
+    ("call", "read"), ("jmp", "read"), ("syscall", "unknown"), ("xbegin", "unknown"),
+    ("cmovz", "unknown"), ("partial", "unknown"), ("cycle", "unused"), ("indirect", "unknown"),
+])
+def test_direct_input_trace_stops_on_uses_or_uncertain_edges(mnemonic, expected):
+    from types import SimpleNamespace as NS
+    # Fallthrough kills RDX. A conditional edge or a callee can still read it.
+    def decode(ins, ea):
+        op = mnemonic if ea == 1 else "kill" if ea == 2 else "read"
+        if op == "cycle":
+            op = "call"
+        target = 1 if mnemonic == "cycle" else 3
+        ins.get_canon_mnem = lambda: op
+        ins.get_canon_feature = lambda: 0
+        ins.ops = [NS(type=2 if op == "indirect" else 1, addr=target)]
+        ins.size = 1
+        return True
+    def accesses(ins):
+        op = ins.get_canon_mnem()
+        return ({2}, {}) if op == "read" else (set(), {2: 8 if op == "partial" else 32})
+    funcs = NS(get_func=lambda ea: NS(start_ea=ea), func_contains=lambda f, ea: ea != 3 or f.start_ea == 3 or mnemonic not in ("jmp", "call"))
+    idp = NS(str2reg=lambda s: {"rcx": 1, "rdx": 2, "r8": 8, "r9": 9}[s], CF_STOP=1, CF_JUMP=2,
+             is_call_insn=lambda i: i.get_canon_mnem() in ("call", "indirect"))
+    trace = _worker_function("callee_inputs.py", "InputTrace", dict(
+        ida_ida=NS(inf_is_64bit=lambda: True, inf_get_procname=lambda: "metapc"), ti=NS(FAI_HIDDEN=1, FAI_RETPTR=2),
+        ida_ua=NS(o_near=1, o_mem=4, insn_t=NS, decode_insn=decode), ida_idp=idp, ida_funcs=funcs, ida_bytes=Mock(),
+        _accesses=accesses, operation_progress=Mock(), idc=Mock()))()
+    class Args(list):
+        rettype = NS(is_void=lambda: True)
+    args = Args([NS(flags=0, argloc=NS(reg1=lambda: 2))])
+    result = trace.check(NS(start_ea=1), args, dict(index=0))
+    assert result["removable"] == (expected == "unused"), result
+    assert bool(result["reads"]) == (expected == "read"), result
+    assert bool(result["uncertain"]) == (expected == "unknown"), result
+    args.rettype = NS(is_void=lambda: False)
+    args.retloc = NS(is_reg1=lambda: True, reg1=lambda: 2)
+    assert not trace.check(NS(start_ea=1), args, dict(index=0))["removable"]

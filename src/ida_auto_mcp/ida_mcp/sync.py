@@ -79,6 +79,19 @@ _operations = {}
 _operations_lock = threading.Lock()
 _native_inflight = threading.Event()
 _active_operation = None
+_execution = threading.local()
+
+
+def begin_protected_types():
+    if getattr(_execution, "check_type_budget", None) is not None:
+        _execution.protected_types = True
+
+
+def check_type_budget():
+    """GUI SDK calls can restore a different Python profiling hook."""
+    check = getattr(_execution, "check_type_budget", None)
+    if check is not None:
+        check()
 
 
 def operation_progress(address=None, **fields):
@@ -242,8 +255,17 @@ def sync_wrapper(ff, timeout_override: float | None = None):
         if not (gui and ff.__name__ == "py_eval"):
             threading.Thread(target=watch_cancel, daemon=True, name="ida-tool-cancel").start()
 
+        def check_type_deadline():
+            if cancel_event.is_set():
+                raise CancelledError("Request was cancelled")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+
         def profilefunc(frame, event, arg):
-            # Check request-level cancellation first (higher priority)
+            # Check deadline and cancellation between protected edits and
+            # callers. Do not throw into IDA undo or the integrity cleanup.
+            if getattr(_execution, "protected_types", False):
+                return
             if cancel_event.is_set():
                 raise CancelledError("Request was cancelled")
             # If native cancel just fired, give the tool a short grace
@@ -262,6 +284,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             if os.name == "nt" and ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
                 from ..identity import publish_operation
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
+            if ff.__name__ == "set_type":
+                _execution.check_type_budget = check_type_deadline
             sys.setprofile(profilefunc)
             if getattr(ff, "__guard_records__", False):
                 from .data_guard import protect_records
@@ -279,6 +303,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 # arrives during teardown. Native cleanup must still run.
                 sys.setprofile(old_profile)
             finally:
+                _execution.check_type_budget = None
+                _execution.protected_types = False
                 with _operations_lock:
                     done.set()
                     _active_operation = None

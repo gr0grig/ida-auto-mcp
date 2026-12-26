@@ -22,7 +22,8 @@ from . import compat
 
 from .rpc import tool
 from .sync import guard_records
-from .sync import IDAError, idasync, CancelledError, IDASyncError
+from .sync import (IDAError, idasync, CancelledError, IDASyncError, operation_progress,
+                   check_type_budget, begin_protected_types)
 from .utils import (
     normalize_list_input,
     normalize_dict_list,
@@ -159,6 +160,7 @@ def declare_type(
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
     Qualified record names and references such as A::B::C use IDA quoted identifiers when supported.
+    quoted_this_lines reports escaped parameter names. IDA may discard callback parameter names when storing the type.
     Pass one C declaration block as a string, or a list of blocks for a batch.
     Commas in parameter lists, enums and C++ base declarations are preserved.
     Select language='c++' for C++ syntax such as an ellipsis-only callback.
@@ -264,6 +266,12 @@ def _parse_declarations(decls, language, expected_layouts, replace_cppobj, prese
                         results[-1]["diagnostic_error"] = str(exc)
             else:
                 results.append({"decl": decl, "ok": True})
+            if quoted != source and hasattr(ida_typeinf, "HTI_QUOTED_NAMES"):
+                lines = [decl.count("\n", 0, m.start()) + 1 for m in _QUALIFIED.finditer(decl)
+                         if m["name"] == "this" and re.match(r"\s*[,)]", decl[m.end():])]
+                if lines:
+                    results[-1].update(quoted_this_lines=lines, parameter_note=(
+                        "IDA accepts quoted this. Stored callback types may omit parameter names."))
             if skipped:
                 results[-1]["skipped_forwards"] = skipped
         except Exception as e:
@@ -1529,10 +1537,12 @@ def _carry_argument_names(ea, wanted, lost):
     return carried
 
 
-def _capture_local_names(entries, protected=None):
+def _capture_local_names(entries, protected=None, phase="capture"):
     from .local_names import name_info
     snapshots = {}
-    for entry in entries:
+    for index, entry in enumerate(entries):
+        check_type_budget()
+        operation_progress(entry, phase=phase, function_index=index, functions_total=len(entries))
         try:
             cf = decompile_checked(entry, fresh=True)
             cf.get_pseudocode()
@@ -1555,17 +1565,30 @@ def _restore_protected(protected, target):
     from .api_modify import _rename_local
     from .local_names import name_info
     results = []
-    for entry, saved in protected.items():
+    for number, (entry, saved) in enumerate(protected.items()):
+        check_type_budget()
+        operation_progress(entry, phase="preserve", function_index=number, functions_total=len(protected))
+        cf = None
         for key, names in saved.items():
             row = dict(addr=hex(entry), local_id=key, expected=names[0][0])
             results.append(row)
             try:
-                cf = decompile_checked(entry, fresh=True)
-                cf.get_pseudocode()
-                indices = [i for i, v in enumerate(cf.get_lvars()) if local_id(entry, v) == key]
-                matches = [cf.get_lvars()[i] for i in indices]
-                promoted = [v for v in cf.get_lvars() if entry == target and v.is_arg_var and v.is_reg1()
-                            and (v.name, v.width, str(v.type())) == names[0]
+                # One fresh tree per function until a restoration actually
+                # changes the bindings. Large callers may have hundreds of names.
+                if cf is None:
+                    check_type_budget()
+                    fresh = decompile_checked(entry, fresh=True)
+                    fresh.get_pseudocode()
+                    variables = fresh.get_lvars()
+                    by_key = {}
+                    for i, var in enumerate(variables):
+                        by_key.setdefault(local_id(entry, var), []).append(i)
+                    registers = [v for v in variables if v.is_arg_var and v.is_reg1()] if entry == target else []
+                    cf = fresh
+                indices = by_key.get(key, [])
+                matches = [variables[i] for i in indices]
+                promoted = [v for v in registers
+                            if (v.name, v.width, str(v.type())) == names[0]
                             and local_id(entry, v).rsplit(":", 1)[1] == key.rsplit(":", 1)[1]]
                 if len(names) == len(promoted) == 1 and not any(not v.is_arg_var for v in matches):
                     row.update(status="retained", promoted_to_argument=True)
@@ -1576,6 +1599,7 @@ def _restore_protected(protected, target):
                 elif name_info(cf)[indices[0]].get("name_storage"):
                     row.update(status="conflict", observed=matches[0].name)
                 else:
+                    cf = None
                     _rename_local(entry, key, names[0][0], clear_stale=True)
                     row["status"] = "restored"
             except (CancelledError, IDASyncError):
@@ -1586,7 +1610,7 @@ def _restore_protected(protected, target):
 
 
 def _compare_local_names(before):
-    after = _capture_local_names(before)
+    after = _capture_local_names(before, phase="compare")
     result = []
     for entry, rows in before.items():
         current = after[entry]
@@ -1618,7 +1642,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept anonymous prototypes and qualified constructor and destructor declarations.
     With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.
-    Check rolled_back_by for the zero-based failing edit. Local argument edits report prototype_synced
+    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
     Stack local edits require undo support. Check rolled_back on failure and use the returned
     local_id after success because the first definition can move when combining partial stores.
@@ -1643,13 +1667,38 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         from .api_formats import _undoable
         rows = []
 
+        timed_out = None
+        begin_protected_types()
+
         def checked():
-            rows.extend(_edit_types(edits, in_transaction=True))
+            nonlocal timed_out
+            try:
+                _edit_types(edits, in_transaction=True, results=rows)
+                check_type_budget()
+            except IDASyncError as exc:
+                if "timed out" not in str(exc):
+                    raise
+                timed_out = min(len(rows), len(edits) - 1)
+                raise IDAError(str(exc)) from exc
             for index, row in enumerate(rows):
                 if not row.get("ok"):
                     raise IDAError(f"Protected batch failed at item {index}: {row.get('error') or 'verification failed'}")
 
         state = _undoable({}, checked)
+        if timed_out is not None:
+            rows.extend(dict(edit=e) for e in edits[len(rows):])
+            for i, row in enumerate(rows):
+                row.pop("stored_signature", None)
+                row.update(ok=False, timed_out=True, timeout_at=timed_out,
+                           status="unattempted" if i > timed_out else "timeout" if i == timed_out else "attempted",
+                           rolled_back=state["rolled_back"], error=state["reason"])
+                if state["rolled_back"]:
+                    row.update(applied=False, rolled_back_by=timed_out)
+                elif i > timed_out:
+                    row["applied"] = False
+                else:
+                    row.update(applied=None, partial=True)
+            return rows
         if not rows and edits:
             rows = [dict(edit=e, ok=False, error=state.get("reason", "Missing verification result")) for e in edits]
         cause = next((i for i, r in enumerate(rows) if not r.get("ok")), None)
@@ -1684,6 +1733,7 @@ def _bind_local_edits(edits):
     if len(edits) > 1:
         for ea, indices in groups.items():
             try:
+                check_type_budget()
                 cf = decompile_checked(ea, fresh=True)
                 cf.get_pseudocode()
             except (CancelledError, IDASyncError):
@@ -1702,10 +1752,15 @@ def _bind_local_edits(edits):
     return bound
 
 
-def _edit_types(edits, *, in_transaction=False):
-    results = []
+def _edit_types(edits, *, in_transaction=False, results=None):
+    if results is None:
+        results = []
     bound = _bind_local_edits(edits)
     for i, edit in enumerate(edits):
+        if in_transaction:
+            check_type_budget()
+            operation_progress(edit.get("addr"), phase="edit", edit_index=i, edits_total=len(edits),
+                               function_index=0, functions_total=0)
         try:
             # Auto-detect kind if not provided
             kind = edit.get("kind")
@@ -1791,6 +1846,7 @@ def _edit_types(edits, *, in_transaction=False):
                     and previous.get_func_details(old_args) and old_args.is_noret()
                     and tif.get_func_details(new_args) and not new_args.is_noret()
                 )
+                check_type_budget()
                 success = ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.TINFO_DEFINITE)
                 if success and removing_noret:
                     current = ida_funcs.get_func(func.start_ea)

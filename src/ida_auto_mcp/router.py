@@ -131,6 +131,12 @@ class InstanceRouter:
             if problem in {"loaded_identity_missing", "registration_missing_identity"}:
                 problem = None
         if problem == "identity_unavailable" and not control:
+            # Work may have started while the identity request was waiting.
+            current = busy_operation(instance_info)
+            if current:
+                return dict(error="IDA is busy. The requested operation was not forwarded.",
+                            reason="instance_busy", transient=True, **current,
+                            hint="Check operation_status and retry when this instance is free.")
             # Listener metadata is safe for diagnosis, never for authorizing a write.
             listener = query_binary_identity(instance_info.get("host", "127.0.0.1"),
                                              instance_info["port"], timeout=1, control=True)

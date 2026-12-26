@@ -383,6 +383,7 @@ def remove_unused_arguments(
     items: Annotated[list[dict], "List of addr and explicit zero-based indices for each reviewed signature"],
     preview: bool = True,
     trust_callee_types: Annotated[bool, "On x64 follow explicit fixed callee and call operand prototypes. Unresolved calls remain uncertain."] = False,
+    interprocedural: Annotated[bool, "Trace x64 RCX/RDX/R8/R9 through direct calls and tail jumps. An explicit fixed prototype at a verified import slot can exclude an input. Other indirect calls stop the proof."] = False,
 ) -> dict:
     """Remove confirmed unused x86/x64 register arguments only after checking paths for reads, calls and partial writes. Preserve remaining physical argument locations. Reject variadic, hidden, shifting and conflicting arguments. A single undo point protects the batch."""
     import ida_nalt
@@ -394,6 +395,11 @@ def remove_unused_arguments(
         raise IDAError("Expected 1..100 functions")
     plan = {}
     rows = []
+    tracer = None
+    if interprocedural:
+        from .callee_inputs import InputTrace
+        tracer = InputTrace()
+
     def propose(item, retry=False):
         ea = parse_address(item["addr"])
         func = ida_funcs.get_func(ea)
@@ -414,6 +420,10 @@ def remove_unused_arguments(
         if not remove or any(type(i) is not int or not 0 <= i < len(args) for i in remove):
             raise IDAError("Expected valid argument indices")
         evidence = machine(func, args, trust_callee_types=trust_callee_types, planned=plan)["liveness"]
+        if tracer is not None:
+            for index, result in enumerate(evidence):
+                if result["index"] in remove:
+                    evidence[index] = tracer.check(func, args, result)
         row = dict(addr=hex(ea), before=typ._print("f", ti.PRTYPE_SEMI), liveness=evidence)
 
         plan[ea] = None

@@ -1,14 +1,14 @@
 # Routing Contract
 
 Last updated: 2026-12-26
-Version: v2.4
+Version: v2.5
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
 
 ## Busy workers
 
-The [Windows operation marker](../../../src/ida_auto_mcp/identity.py) is scoped to the process, listener port and input digest. The [router](../../../src/ida_auto_mcp/router.py) may refuse a request with `instance_busy` before waiting on a busy SDK. If the HTTP control path is blocked, `operation_status` can return a partial observation. A marker never authorizes forwarding, cancellation or closing. The worker releases its mapping when the call finishes.
+The [Windows operation marker](../../../src/ida_auto_mcp/identity.py) is scoped to the process, listener port and input digest. The [router](../../../src/ida_auto_mcp/router.py) may refuse a request with `instance_busy` before waiting on a busy SDK. If the HTTP control path is blocked, `operation_status` can return a partial observation. A marker never authorizes forwarding, cancellation or closing. The worker releases its mapping when the call finishes. An unavailable identity triggers a second marker check for work that started during the probe. An old heartbeat with an empty operation queue reports idle.
 
 ## Rules
 - Every IDA tool call must include `instance_id`.

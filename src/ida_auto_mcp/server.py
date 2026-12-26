@@ -197,7 +197,8 @@ def _write_summary(name, value, limit, cache_id):
         for i, row in enumerate(rows):
             edit = row.get("edit") or {}
             item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
-            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "name_after", "prototype_synced", "name_changed"):
+            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "name_after", "prototype_synced", "name_changed",
+                      "status", "partial", "timed_out", "timeout_at"):
                 if row.get(k) is not None:
                     item[k] = row[k]
             if "local_comparison" in row:
@@ -206,6 +207,9 @@ def _write_summary(name, value, limit, cache_id):
                     changed=sum(x.get("changes_total", 0) for x in changes), errors=sum("error" in x for x in changes))
             summary.append(item)
         if summary:
+            if rows[0].get("timed_out"):
+                meta.update(timed_out=True, timeout_at=rows[0].get("timeout_at"),
+                            rolled_back=rows[0].get("rolled_back", False))
             unsynced = sum(r.get("prototype_synced") is False for r in rows)
             if unsynced:
                 meta["unsynced"] = unsynced

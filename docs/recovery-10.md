@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.13](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.14](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -132,3 +132,22 @@ Two fresh full passes produced the same 29,862 findings and matching per-functio
 Prefer local_id for [rename](../src/ida_auto_mcp/ida_mcp/api_modify.py). If an earlier v24 no longer resolves, inspect the candidate and surrounding pseudocode. For an unsaved non-argument you can pass e.g. `"old": {"position": 24, "expected_type": "void **"}` using the exact current type. Position is zero-based across the full list and can change between decompilations. Two locals may have the same type.
 
 [Protected edits](../src/ida_auto_mcp/ida_mcp/api_types.py) preserve stored local names without freezing inferred hints. Synchronizing an argument verifies sibling names and types as well as other renames in that batch. [Transfer](../src/ida_auto_mcp/ida_mcp/transfer_metadata.py) skips derived source names. [Regression cases](../tests/test_review_10_cases.py) cover four reported functions, both rename and type edits to the third argument, and a mixed rename followed by reopening a saved copy.
+
+## 1.14 - caller checks, timeouts and direct calls
+
+- [Protected set_type](../src/ida_auto_mcp/ida_mcp/api_types.py) reads all protected names in a function from one fresh decompilation and refreshes it after a restoration. For long batches check operation_status for phase, edit_index, function_index, functions_total and address. The indices are zero-based. Native calls, record checks and undo may delay the reply after timeout_sec expires. Check rolled_back before assuming any previous edit was reverted. On timeout, timeout_at points to the interrupted row. The status field distinguishes attempted, timeout and unattempted rows. A null applied value means the state needs verification.
+- [Record guards](../src/ida_auto_mcp/ida_mcp/data_guard.py) also process queued type analysis after an interrupted edit. A timeout in py_eval does not undo arbitrary Python writes. Inspect the database before retrying.
+- [remove_unused_arguments](../src/ida_auto_mcp/ida_mcp/api_coverage.py) retains its conservative defaults. Set interprocedural=true in preview to follow direct x64 calls and tail jumps for the requested RCX, RDX, R8 and R9 inputs. Check call_evidence, blockers and uncertain. This mode trusts an explicit, fixed prototype at a verified import slot. A missing prototype there blocks the proof. Other indirect transfers, uncertain return locations and partial writes also block it. Each register trace visits at most 16,384 instruction locations. Review the proposed prototype before setting preview=false.
+- [declare_type](../src/ida_auto_mcp/ida_mcp/api_types.py) escapes this in callback declarations and reports quoted_this_lines. IDA 9.5 can retain all callback types and argument locations while omitting the parameter names. The [13-member regression](../tests/test_review_10_cases.py) checks every offset, return type, parameter type and register.
+
+### IDA Professional 9.5 checks on 2026-12-26
+
+The [incident suite](../tests/test_review_10_cases.py) ran on disposable copies in IDA Library. Separate GUI runs on an isolated Windows desktop repeated the cases below. The worker and server used the development checkout.
+
+| Report entry | Observed result |
+| --- | --- |
+| 24 and 50 | All three argument names survived a change to the third argument and a snapshot reopen. Five stored local names remained protected. The other nine hints were excluded. |
+| 28 | The 42 repaired records retained their physical sizes and declared types after a forced Python timeout and subsequent analysis. |
+| 51 | The direct call and tail jump both resolved. The preview rejected removal after the explicit import type flag was cleared. |
+| 52 | Before the fix the eight-row request timed out at 300 seconds in IDA Library. The updated request completed with the same budget. Both an explicit one-second timeout and cancellation after the first edit restored all eight signatures. |
+| 53 | The qualified callback table parsed with all 13 occurrences of this. The readback retained the types and locations and omitted the nested parameter names. |
