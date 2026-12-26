@@ -508,6 +508,57 @@ def saved_local_names(
     return dict(status="verified_storage", applied=len(pending), count=len(names), pseudocode_verified=False)
 
 
+def _resolve_frame_collision(ea, key, name, clear_stale):
+    """Recover a name stranded in storage that has no visible local."""
+    from .api_formats import _undoable
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    func = ida_funcs.get_func(ea)
+    frame = ida_typeinf.tinfo_t()
+    if not name or not ida_frame.get_func_frame(frame, func):
+        return None
+    idx, member = compat.tinfo_get_udm(frame, name)
+    if idx < 0 or member is None:
+        return None
+    start, end = member.offset // 8, (member.offset + member.size + 7) // 8
+    variables = cf.get_lvars()
+    delta = cf.get_stkoff_delta()
+    if (end > func.frsize or ida_frame.is_funcarg_off(func, start)
+            or ida_frame.is_special_frame_member(frame.get_udm_tid(idx))
+            or any(v.name == name or (v.is_stk_var() and v.get_stkoff() - delta < end
+                   and v.get_stkoff() - delta + v.width > start) for v in variables)):
+        return None
+    users = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(users, ea)
+    stale = [s for s in users.lvvec if s.name == name and local_id(ea, s.ll) != key]
+    # Even a dormant spill may have been named deliberately.
+    if not clear_stale or any(v.has_user_name and s.ll.compare(v) == 0
+                              for v in variables for s in stale):
+        return dict(error=f"Name reserved by unused stack member at {start:#x}. Retry with clear_stale=true.")
+    replacement = f"{name}_frame_{start:X}"
+    if any(v.name == replacement for v in variables) or any(m.name == replacement for m in frame.iter_udt()):
+        return None
+    def apply():
+        if frame.rename_udm(idx, replacement) != ida_typeinf.TERR_OK:
+            raise ValueError(f"Failed to disambiguate frame name at {start:#x}")
+        for s in stale:
+            s.name = ""
+        if stale:
+            ida_hexrays.save_user_lvar_settings(ea, users)
+        ida_hexrays.mark_cfunc_dirty(ea)
+        _rename_local(ea, key, name)
+        current = decompile_checked(ea, fresh=True)
+        current.get_pseudocode()
+        if [local_id(ea, v) for v in current.get_lvars() if v.name == name] != [key]:
+            raise ValueError("Name did not survive fresh decompilation")
+    state = _undoable({}, apply)
+    if not state["applied"]:
+        return dict(error=state["reason"], rolled_back=state["rolled_back"])
+    return dict(ok=True, error=None, name_after=name, undo_token=state["undo_token"],
+                frame_rename=dict(offset=start, old=name, new=replacement),
+                retired_overrides=[local_id(ea, s.ll) for s in stale])
+
+
 def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     """Bind all names before the first change. Commit and verify one vector per function."""
     h = ida_hexrays
@@ -620,6 +671,12 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
                 for row, retried in zip((r for r in rows if r.get("local_id") in wanted
                                          and r["local_id"] not in failed), retry):
                     row.update(retried, old=row["old"])
+            for row in rows:
+                key = row.get("local_id")
+                if key in failed and variables[key].is_reg1() and not variables[key].is_arg_var:
+                    recovery = _resolve_frame_collision(ea, key, wanted[key], clear_stale)
+                    if recovery:
+                        row.update(recovery)
             return
         if "" in reserved:
             check = h.lvar_uservec_t()
@@ -629,8 +686,11 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
                     s.name and s.ll.defea == variables[key].defea and
                     s.ll.location.compare(variables[key].location) == 0 for s in check.lvvec)):
                     raise ValueError(f"Hex-Rays still renders {actual[key]!r} after clearing the saved name")
-        from .api_types import _argument_status
-        status = {local_id(ea, v): _argument_status(fresh, v) for v in fresh.get_lvars() if v.is_arg_var}
+        from .api_types import _sync_arguments
+        targets = {local_id(ea, v): v for v in fresh.get_lvars()
+                   if v.is_arg_var and wanted.get(local_id(ea, v))}
+        sync = _sync_arguments(fresh, targets.values(), names_only=True)
+        status = dict.fromkeys(targets, sync)
         for row in rows:
             if "local_id" in row:
                 row.update(ok=True, error=None, name_after=actual[row["local_id"]], **status.get(row["local_id"], {}))
@@ -645,7 +705,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 @idasync
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""

@@ -186,7 +186,7 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
     tree = ast.parse(path.read_text(encoding="utf-8"))
     body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "repeated_pointers"]
     env = dict(__package__="fixture", ida_idaapi=Obj(BADADDR=-1),
-               h=Obj(cot_asg=1,cot_var=2,get_mreg_name=lambda *args: "rcx"),
+               h=Obj(cot_asg=1,cot_var=2,cot_cast=3,get_mreg_name=lambda *args: "rcx"),
                _branch_uses=lambda *args: ([],0,[(None,8)]))
     monkeypatch.setitem(sys.modules, "fixture.utils", Obj(local_id=lambda *args: "v1"))
     monkeypatch.setitem(sys.modules, "fixture.recovery_evidence", Obj(block_copy_offsets=lambda *args: None))
@@ -194,7 +194,7 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
     exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
     x = Obj(op=2,type=Obj(is_ptr=lambda:True),v=Obj(idx=0))
     def expr(ea, source):
-        return Obj(op=1, cexpr=Obj(ea=ea,x=x,y=Obj(print1=lambda cf:source,type="int *")))
+        return Obj(op=1, cexpr=Obj(ea=ea,x=x,y=Obj(op=4,print1=lambda cf:source,type="int *")))
     var = Obj(is_reg1=lambda:True,is_arg_var=False,get_reg1=lambda:1,width=8)
     cf = Obj(entry_ea=8,get_lvars=lambda:[var],
              treeitems=[expr(8, "factory(1)" if expected else "_errno()"),expr(16, second)])

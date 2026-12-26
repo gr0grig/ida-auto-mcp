@@ -149,7 +149,7 @@ def _skip_existing_forwards(text):
 def declare_type(
     decls: Annotated[list[str] | str, "C type declarations"],
     language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
-    expected_layouts: Annotated[dict | list[dict] | None, "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."] = None,
+    expected_layouts: Annotated[dict | list[dict] | None, "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. A failed parse or layout check rolls back that block."] = None,
     replace_cppobj: Annotated[bool, "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."] = False,
     preserve_vtables: Annotated[bool,"Guard a __cppobj redeclaration by saving, restoring and verifying associated named tables under an undo point"] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
@@ -166,9 +166,37 @@ def declare_type(
     Completing a forward declaration refreshes its layout in subsequent decompilations.
     Apply a declared type to an address with set_type."""
     decls = normalize_list_input([decls] if isinstance(decls, str) else decls)
+    from .api_formats import _undoable
+    checks = [expected_layouts] if isinstance(expected_layouts, dict) else expected_layouts
+    if checks is not None and len(checks) != len(decls):
+        raise IDAError("Provide one layout check per input block")
+    results = []
+    for i, decl in enumerate(decls):
+        check = checks[i] if checks else None
+        row = dict(decl=decl, block=i)
+        def apply():
+            result, = _parse_declarations([decl], language, check, replace_cppobj, preserve_vtables)
+            row.update(result, block=i)
+            if not row.get("ok"):
+                raise IDAError(row.get("error", "Declaration failed"))
+        if preserve_vtables and "__cppobj" in decl:
+            # preserve_class already owns the transaction.
+            result, = _parse_declarations([decl], language, check, replace_cppobj, preserve_vtables)
+            row.update(result, block=i)
+        else:
+            state = _undoable({}, apply)
+            if not state["applied"]:
+                error = state["reason"].replace("parse block 0 ", f"parse block {i} ")
+                if state["rolled_back"]:
+                    error = error.replace(" Earlier declarations may have been installed.", "")
+                row.update(ok=False, error=error, rolled_back=state["rolled_back"])
+        results.append(row)
+    return results
+
+
+def _parse_declarations(decls, language, expected_layouts, replace_cppobj, preserve_vtables):
     results = []
     parsed = False
-
     checks = [expected_layouts] if isinstance(expected_layouts, dict) else expected_layouts
     if checks is not None and len(checks) != len(decls):
         raise IDAError("Provide one layout check per input block")
@@ -780,6 +808,7 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
     single_slot = (var.is_stk_var() and not var.is_arg_var and not var.is_split_var()
                    and sum(v.location.compare(var.location) == 0 for v in cf.get_lvars()) == 1)
     resize = None
+    padding = None
     if resize_allowed and single_slot and 0 < tif.get_size() < var.width:
         func = ida_funcs.get_func(ea)
         off = var.get_stkoff() - cf.get_stkoff_delta()
@@ -790,6 +819,12 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
                             and v.get_stkoff() < var.get_stkoff() + var.width
                             and v.get_stkoff() + v.width > var.get_stkoff() for v in cf.get_lvars())):
             resize = off
+            next_member = min((m.offset // 8 for m in frame.iter_udt() if m.offset > off * 8),
+                              default=func.frsize)
+            # Do not reserve space occupied by another live binding.
+            fence = min([next_member, func.frsize] + [
+                v.get_stkoff() - cf.get_stkoff_delta() for v in cf.get_lvars()
+                if v.is_stk_var() and v.get_stkoff() > var.get_stkoff()])
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     try:
@@ -810,6 +845,36 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
         if (not current and single_slot and len(candidates) == 1 and not candidates[0].is_arg_var
                 and not candidates[0].is_split_var()):
             current = candidates
+        physical = None
+        if resize is not None and ida_frame.get_func_frame(frame, func):
+            physical = next((ida_typeinf.tinfo_t(m.type) for m in frame.iter_udt()
+                             if m.offset == resize * 8), None)
+        if (physical and len(candidates) == len(current) == 1
+                and not tif.is_array() and physical.get_size() > tif.get_size()
+                and physical.is_array() and physical.get_array_element().equals_to(tif)
+                and resize + physical.get_size() <= fence):
+            # IDA can infer an array across an alignment hole even after a
+            # scalar override. Represent only the inferred tail as a genuine
+            # gap, never as another named local or an overlapping member.
+            start = resize + tif.get_size()
+            length = physical.get_size() - tif.get_size()
+            if not ida_frame.set_frame_member_type(func, resize, tif, None, ida_typeinf.ETF_NO_ARRAY):
+                raise ValueError(f"Cannot narrow frame member at {resize:#x}")
+            if not ida_frame.get_func_frame(frame, func):
+                raise ValueError("Cannot read narrowed frame")
+            gap = ida_typeinf.udm_t()
+            gap.offset, gap.size = start * 8, length * 8
+            gap.name = f"gap_{start:X}"
+            gap.type = compat.SDK.type_info(f"_BYTE[{length}]")
+            gap.tafld_bits = ida_typeinf.TAFLD_GAP
+            if frame.add_udm(gap, ida_typeinf.ETF_NO_ARRAY) != ida_typeinf.TERR_OK:
+                raise ValueError(f"Could not mark alignment gap at {start:#x}")
+            padding = dict(offset=start, size=length)
+            ida_hexrays.mark_cfunc_dirty(ea)
+            fresh = decompile_checked(ea, fresh=True)
+            fresh.get_pseudocode()
+            candidates = [v for v in fresh.get_lvars() if v.location.compare(saved.ll.location) == 0]
+            current = candidates if len(candidates) == 1 and not candidates[0].is_arg_var else []
         # Hex-Rays can move the definition to the first partial store.
         # Keep the original binding and confirm both stores form one record.
         if (resize_allowed and single_slot and len(current) == 1
@@ -835,9 +900,13 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
                     m.offset == resize * 8 and m.size == tif.get_size() * 8 and m.type.equals_to(tif)
                     for m in frame.iter_udt()):
                 raise ValueError(f"Frame member at {resize:#x} did not retain {tif} ({tif.get_size()} bytes)")
-        return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
+            if padding and not any(m.offset == start * 8 and m.size == length * 8 and m.is_gap()
+                                   for m in frame.iter_udt()):
+                raise ValueError(f"Frame gap at {start:#x} was lost")
+        sync = _sync_arguments(fresh, current)
+        return {"edit": edit, **({"frame_gap": padding} if padding else {}), "ok": True, "error": None, "type": str(current[0].type()),
                 "local_id": local_id(ea, current[0]), "name_before": name_before,
-                "name_after": current[0].name, **_argument_status(fresh, current[0])}
+                "name_after": current[0].name, **sync}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)
@@ -1304,22 +1373,65 @@ def same_signature(current, wanted):
             and [(a.name,str(a.type)) for a in old] == [(a.name,str(a.type)) for a in new])
 
 
-def _argument_status(cf, var):
-    """Report differences without implicitly changing a caller-visible ABI."""
-    if not var.is_arg_var:
+def _sync_arguments(cf, variables, *, names_only=False):
+    """Update explicitly bound arguments in one verified prototype write."""
+    from .recovery_evidence import located
+    ea = cf.entry_ea
+    targets = {local_id(ea, v): v for v in variables if v.is_arg_var}
+    if not targets:
         return {}
+    fallback = dict(prototype_synced=False, prototype_hint="Review this function edit and submit it to set_type to sync.",
+                    prototype_edit=dict(kind="function", addr=hex(ea), signature=str(cf.type),
+                                        preserve_locals=True, verify_locals=True))
     stored = ida_typeinf.tinfo_t()
-    args = ida_typeinf.func_type_data_t()
-    key = local_id(cf.entry_ea, var)
-    positions = [i for i, idx in enumerate(cf.argidx) if local_id(cf.entry_ea, cf.get_lvars()[idx]) == key]
-    if (len(positions) == 1 and ida_nalt.get_tinfo(stored, cf.entry_ea)
-            and stored.get_func_details(args) and len(args) == len(cf.argidx)):
-        arg = args[positions[0]]
-        if arg.name == var.name and arg.type.equals_to(var.type()):
-            return dict(prototype_synced=True)
-    return dict(prototype_synced=False, prototype_hint="Review this function edit and submit it to set_type to sync.",
-                prototype_edit=dict(kind="function", addr=hex(cf.entry_ea), signature=str(cf.type),
-                                    preserve_locals=True, verify_locals=True))
+    original = located(stored) if ida_nalt.get_tinfo(stored, ea) else None
+    effective = located(cf.type)
+    if original is None or effective is None or not len(original) == len(cf.argidx) == len(effective):
+        return fallback
+    args = located(stored)
+    positions = [local_id(ea, cf.get_lvars()[i]) for i in cf.argidx]
+    for key, var in targets.items():
+        if positions.count(key) != 1:
+            return fallback
+        arg = args[positions.index(key)]
+        if arg.flags & ida_typeinf.FAI_HIDDEN:
+            return fallback
+        if names_only or (var.has_user_name and (not arg.name or re.fullmatch(r"a[0-9]+", arg.name))):
+            arg.name = var.name
+        if not names_only:
+            arg.type = ida_typeinf.tinfo_t(var.type())
+    names = [a.name for a in args if a.name]
+    wanted = ida_typeinf.tinfo_t()
+    if len(set(names)) != len(names) or not wanted.create_func(args):
+        return fallback
+    if same_signature(stored, wanted):
+        return dict(prototype_synced=True)
+    layout = located(wanted)
+    if (stored.is_vararg_cc() or layout is None or len(layout) != len(original)
+            or any(x.argloc.compare(y.argloc) or y.argloc.compare(z.argloc)
+                   for x, y, z in zip(original, layout, effective))):
+        return fallback
+    actual = ida_typeinf.tinfo_t()
+    committed = False
+    try:
+        if not ida_typeinf.apply_tinfo(ea, wanted, ida_typeinf.TINFO_DEFINITE):
+            return fallback
+        ida_hexrays.mark_cfunc_dirty(ea)
+        fresh = decompile_checked(ea, fresh=True)
+        fresh.get_pseudocode()
+        found = {local_id(ea, v): v for v in fresh.get_lvars() if v.is_arg_var}
+        if (not ida_nalt.get_tinfo(actual, ea) or not same_signature(actual, wanted)
+                or any(k not in found or (found[k].name != v.name if names_only else
+                       not found[k].type().equals_to(v.type())) for k, v in targets.items())):
+            return fallback
+        committed = True
+        return dict(prototype_synced=True, prototype_updated=True)
+    finally:
+        if not committed:
+            if not (ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)):
+                if not ida_typeinf.apply_tinfo(ea, stored, ida_typeinf.TINFO_DEFINITE):
+                    raise IDAError("Argument readback and prototype restoration failed")
+            ida_hexrays.mark_cfunc_dirty(ea)
 
 
 def _carry_argument_names(ea, wanted, lost):

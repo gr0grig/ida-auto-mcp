@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.7](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.8](.ssot/contracts/tool_contract.md) / [Routing v2.4](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -30,8 +30,15 @@ These are development builds. Restart the central server and reopen IDA workers 
 
 ## 1.4 - stack layouts and rollback
 
-- [merge_stack_locals](../src/ida_auto_mcp/ida_mcp/api_workflow.py) uses the byte offset from the start of the frame even with a nonzero frame pointer delta. Preview inspects intersecting members and saved overrides without editing the database. Applying the merge checks the offset, size and type in the frame and in fresh pseudocode. Inspect reason and rolled_back if either check fails.
-- [set_type](../src/ida_auto_mcp/ida_mcp/api_types.py) guards stack local edits with IDA undo. A protected batch uses a single transaction. If an aggregate begins with partial stores, the first definition can move. Use the returned local_id. The tool retries binding only at a unique matching stack location. When Hex-Rays widens a scalar to fill a gap, expect an error and check rolled_back before another edit. Restoring saved local settings alone would leave the altered frame behind.
+- [merge_stack_locals](../src/ida_auto_mcp/ida_mcp/api_workflow.py) uses the byte offset from the start of the frame even with a nonzero frame pointer delta. Preview reports intersecting members and saved overrides. Applying the merge checks the offset, size and type in the frame and in fresh pseudocode. Inspect reason and rolled_back if either check fails.
+- [set_type](../src/ida_auto_mcp/ida_mcp/api_types.py) guards stack local edits with IDA undo. A protected batch uses a single transaction. If an aggregate begins with partial stores, the first definition can move. Use the returned local_id. The tool retries binding only at a unique matching stack location. Check rolled_back before retrying a failed edit. Restoring saved local settings alone would leave the altered frame behind.
+
+## 1.5 - repeatable scans and verified edits
+
+- For whole-database validation with decomp_scan, use kinds="all" and stabilize=true. This primes inferred types in IDB order once, before the first page. It defaults on for whole-database scans with timeout_sec above 120. Explicit true on selected addresses requests the same full warm-up. Resume partial priming at offset zero. Use ordinary targeted scans for everyday edits. Priming costs an extra decompilation pass. Comparing ctree_digests still matters when inputs or environments differ.
+- Stored name reviews can survive an equivalent inferred array representation if the previous full digest matches exactly. A renamed function still reopens the finding. [Register analysis](../src/ida_auto_mcp/ida_mcp/recovery_evidence.py) can follow direct calls within the proposed batch. Keep trust_callee_types off for unverified declarations.
+- [Type edits](../src/ida_auto_mcp/ida_mcp/api_types.py) verify declaration blocks atomically and can reserve frame gaps after a narrower scalar. [Local renames](../src/ida_auto_mcp/ida_mcp/api_modify.py) can move a conflicting unused stack member with clear_stale=true. Inspect frame_rename. An argument rename preserves the stored argument type. A compatible local type edit can carry an explicit local name into a placeholder argument. Check prototype_synced before considering prototype_edit.
+- [Stack merge](../src/ida_auto_mcp/ida_mcp/api_workflow.py) previews perform the edit, verify the frame and pseudocode, then undo it. Require verified and rolled_back. [set_func_flags](../src/ida_auto_mcp/ida_mcp/api_recovery.py) now labels a preview explicitly. Pass preview=false to write.
 
 ## Verification
 

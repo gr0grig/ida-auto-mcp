@@ -80,15 +80,19 @@ def located(typ):
     return details if typ.is_func() and typ.get_func_details(details) else None
 
 
-def _call_inputs(ins):
+def _call_inputs(ins, planned=None):
     """Only trust fixed, explicit declarations with fully located arguments."""
     op = ins.ops[0]
     direct = op.type in (ida_ua.o_near, ida_ua.o_far)
     typ = ida_typeinf.tinfo_t()
     target = hex(op.addr) if direct else idc.print_operand(ins.ea, 0)
+    forwarded = set()
     if not ida_nalt.get_op_tinfo(typ, ins.ea, 0):
         if not (direct and ida_nalt.is_userti(op.addr) and ida_nalt.get_tinfo(typ, op.addr)):
             return None, target, "missing explicit callee or operand prototype"
+        if planned and planned.get(op.addr) is not None:
+            forwarded = {a.argloc.reg1() for a in located(typ) or () if a.argloc.is_reg1()}
+            typ = planned[op.addr]
     if typ.is_funcptr():
         typ = typ.get_pointed_object()
     args = located(typ)
@@ -105,10 +109,10 @@ def _call_inputs(ins):
         if access is None:
             return None, target, "unknown indirect target registers"
         inputs.update(access[0])
-    return inputs, target, ""
+    return inputs, target, forwarded - inputs
 
 
-def machine(func, details=None, caller_limit=64, *, trust_callee_types=False):
+def machine(func, details=None, caller_limit=64, *, trust_callee_types=False, planned=None):
     if ida_ida.inf_get_procname() != "metapc":
         raise IDAError("Machine register evidence requires x86 or x86-64")
     entry = func.start_ea
@@ -141,7 +145,7 @@ def machine(func, details=None, caller_limit=64, *, trust_callee_types=False):
             if ida_idp.is_call_insn(ins):
                 calls.append(hex(ea))
                 if size == 8 and trust_callee_types:
-                    flow.call(ea, *_call_inputs(ins))
+                    flow.call(ea, *_call_inputs(ins, planned))
                 else:
                     flow.boundary(ea, "unknown")
                 defined = True

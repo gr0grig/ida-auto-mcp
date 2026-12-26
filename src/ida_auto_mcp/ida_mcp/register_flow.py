@@ -230,6 +230,7 @@ class RegisterFlow:
                 continue
             seen, reads, kills, unknown = set(), set(), set(), set()
             calls = []
+            forwarded = False
             work = [self.start]
             while work:
                 n = work.pop()
@@ -238,6 +239,12 @@ class RegisterFlow:
                 seen.add(n)
                 for ea, kind, used, writes, target, reason in self.events[n]:
                     if kind == "call":
+                        if isinstance(reason, set):
+                            if reg in reason:
+                                forwarded = True
+                                reason = "forwarded only to a proven unused input in this batch"
+                            else:
+                                reason = ""
                         calls.append(dict(addr=hex(ea), target=target,
                                           reason=reason or ("argument or target register" if reg in used
                                                             else "not a declared input")))
@@ -279,7 +286,7 @@ class RegisterFlow:
                     uncertain=list(map(hex, sorted(unknown)[:32])),
                     blocks=len(seen),
                     **({"call_evidence": calls[:32]} if calls else {}),
-                    removable=bool(kills and not (reads or unknown or protected)),
+                    removable=bool((kills or forwarded) and not (reads or unknown or protected)),
                 )
             )
         return report

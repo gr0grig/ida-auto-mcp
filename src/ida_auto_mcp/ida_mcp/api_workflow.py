@@ -1275,7 +1275,7 @@ def merge_stack_locals(
     preview: bool = True,
     clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False,
 ) -> dict:
-    """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview inspects ranges and saved overrides without writing. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
+    """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview tries the same edit, verifies it and undoes it. Check verified and rolled_back. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
     import ida_frame
     import ida_undo
     import uuid
@@ -1335,8 +1335,8 @@ def merge_stack_locals(
         fp_offset=ida_frame.soff_to_fpoff(func, offset),
     )
     if preview:
-        return result
-    if indices and not clear_saved:
+        result["requires_clear_saved"] = bool(indices)
+    if indices and not clear_saved and not preview:
         raise IDAError("Saved overrides present. Review the range and specify clear_saved to remove them.")
     token = "ida-auto-mcp-" + uuid.uuid4().hex
     if not compat.SDK.create_undo(ida_undo, token):
@@ -1372,15 +1372,30 @@ def merge_stack_locals(
         if (len(matches) != 1 or matches[0].get_stkoff() - delta != offset
                 or matches[0].width != size or not matches[0].type().equals_to(typ)):
             raise ValueError(f"Expected one {size}-byte {typ} local at {offset:#x}. Observed {observed}")
-        return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
+        if preview:
+            result.update(local=observed[0], verified=True)
+        else:
+            return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
     except BaseException as exc:
         rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         if indices:
             hx.save_user_lvar_settings(ea, previous)
             hx.mark_cfunc_dirty(ea)
         if isinstance(exc, (ValueError, RuntimeError, IDAError)):
-            return dict(result, reason=str(exc), rolled_back=rolled_back)
+            return dict(result, reason=str(exc), verified=False, rolled_back=rolled_back)
         raise
+    finally:
+        if preview and result.get("verified"):
+            if (compat.SDK.finish_undo(ida_undo, token) != compat.SDK.current_undo(ida_undo)
+                    or not api_recovery._undo(token)):
+                raise IDAError("Preview rollback failed. Inspect the stack frame before continuing.")
+            restored = hx.lvar_uservec_t()
+            hx.restore_user_lvar_settings(restored, ea)
+            if (len(previous.lvvec) != len(restored.lvvec)
+                    or any(a != b for a, b in zip(previous.lvvec, restored.lvvec))):
+                hx.save_user_lvar_settings(ea, previous)
+            hx.mark_cfunc_dirty(ea)
+    return dict(result, rolled_back=True)
 
 
 @tool

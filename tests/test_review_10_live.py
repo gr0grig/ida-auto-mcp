@@ -77,6 +77,13 @@ def test_declaration_diagnostics_and_templates(build):
         assert row["ok"] and row["skipped_forwards"] == ["Demo::Node"], row
         row, = c.call("declare_type", decls="struct Demo::Slot { Demo::Missing *value; };")
         assert not row["ok"] and "Demo::Missing" in row["error"], row
+        bad, = c.call("declare_type", decls="struct AuditOK { int one; };\nstruct AuditFail { MissingType *bad; };")
+        assert not bad["ok"] and bad["rolled_back"], bad
+        assert c.python("print(ida_typeinf.tinfo_t().get_named_type(None,'AuditOK'))") == "False"
+        bad, = c.call("declare_type", decls="struct Demo::Node { int x,y; };",
+                      expected_layouts=dict(name="Demo::Node", size=16))
+        assert not bad["ok"] and bad["rolled_back"], bad
+        assert c.python("t=ida_typeinf.tinfo_t(); assert t.get_named_type(None, 'Demo::Node'); print(t.get_size())") == "4"
         name = "Demo::Tree<unsigned __int64, unsigned int>"
         c.declare("struct " + name + " { unsigned __int64 key; };")
         row, = c.call("declare_type", decls="struct Holder { " + name + " tree; };",
@@ -102,13 +109,17 @@ def test_hidden_local_and_global_identity(build):
         rows = result["local"]
         assert "not visible" in rows[0]["error"] and rows[1]["name_after"] == "index2"
         assert "hiddenName" not in str(rows[2]["candidates"]) and "index2" in str(rows[2]["candidates"])
-        assert "prototype_synced" in rows[1]
+        assert rows[1]["prototype_synced"], rows[1]
         local, = c.call("set_type", edits=dict(addr=addr, kind="local", variable="index2", ty="unsigned int"))
-        assert local["ok"] and ("prototype_edit" in local or local["prototype_synced"]), local
-        if not local["prototype_synced"]:
-            c.edit("set_type", edits=local["prototype_edit"])
+        assert local["ok"] and local["prototype_synced"], local
         actual = c.python(f"print(idc.get_type({addr}))")
         assert "unsigned int index2" in actual, (local, actual)
+        edits = [dict(func_addr=addr, old=v, new=n) for v, n in
+                 [("index2", "left"), ("second", "right")]]
+        renamed = c.call("rename", batch=dict(local=edits))["local"]
+        assert len(renamed) == 2 and all(r["prototype_synced"] for r in renamed), renamed
+        actual = c.python(f"print(idc.get_type({addr}))")
+        assert "unsigned int left" in actual and "int right" in actual and "int third" in actual
         glob = c.exports["active_kernel"]
         c.python(f"assert idc.set_name({glob}, 'keptGlobal')")
         c.declare("struct NamedGlobal { int a, b; };")

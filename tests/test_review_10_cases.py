@@ -49,8 +49,11 @@ def test_template_member(copy_case):
 
 def test_index2(copy_case):
     with live_session(copy_case("rename_index2_1800dfa40"), load_exports=False) as c:
-        row, = c.call("rename", batch=dict(local=[dict(func_addr="0x1800dfa40", old="v33", new="index2")]))["local"]
-        assert row["ok"] or ("Observed" in row["error"] and "observed_name" in row), row
+        batch = dict(local=[dict(func_addr="0x1800dfa40", old="v33", new="index2")])
+        conflict, = c.call("rename", batch=batch)["local"]
+        assert not conflict["ok"] and "0x28" in conflict["error"] and "clear_stale" in conflict["error"]
+        row, = c.call("rename", batch=batch, clear_stale=True)["local"]
+        assert row["ok"] and row["name_after"] == "index2", row
         current = c.call("list_locals", addr="0x1800dfa40", count=500, max_output_chars=0)["locals"]
         assert row["name_after"] == next(v["name"] for v in current if v["local_id"] == row["local_id"])
 
@@ -75,9 +78,15 @@ def test_typed_calls_do_not_read_second_register(copy_case):
     with live_session(copy_case("libctc_db_repro_unused_arg"), load_exports=False) as c:
         pair = [dict(addr=a, indices=[1]) for a in ("0x1800017e0", "0x180001c40")]
         before = c.call("remove_unused_arguments", items=pair)["rows"][1]["liveness"][1]
-        after = c.call("remove_unused_arguments", items=pair, trust_callee_types=True)["rows"][1]["liveness"][1]
+        rows = c.call("remove_unused_arguments", items=pair, trust_callee_types=True)["rows"]
+        assert all(r["liveness"][1]["removable"] and r.get("proposed") for r in rows), rows
+        after = rows[1]["liveness"][1]
         assert len(after["uncertain"]) < len(before["uncertain"]), (before,after)
         assert any(e["reason"] == "not a declared input" for e in after["call_evidence"]), after
+        applied = c.call("remove_unused_arguments", items=pair, trust_callee_types=True, preview=False)
+        assert applied["applied"], applied
+        for item in pair:
+            assert len([r for r in c.call("list_locals",addr=item["addr"])["locals"] if r["argument"]]) == 1
 
 
 def test_store_after_cursor_advance(copy_case):
@@ -89,15 +98,21 @@ def test_store_after_cursor_advance(copy_case):
             assert row["status"] == "remnant" and "[-16]" in row["evidence"], row
 
 
+        repeated = c.scan(addrs=["0x180017fa9"], kinds="type_conflict", include_reviewed=True,
+                          include_remnants=True, max_output_chars=0)
+        assert not {r["ea"] for r in repeated["findings"]} & {"0x180017fa9", "0x180017fb6"}
+
+
 def test_stability_on_saved_copy(copy_case):
     with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
-        args = dict(addrs=["0x18006fe20", "0x180070180", "0x18007fbd0", "0x1800a18f4"],
+        args = dict(stabilize=True, addrs=["0x18005a450", "0x18006fe20", "0x180070180", "0x18007fbd0", "0x1800a18f4"],
                     verify_stability=True, max_output_chars=0, limit=500, timeout_sec=900)
         pages = [c.scan(**args) for _ in range(2)]
         for page in pages:
             assert set(page["ctree_digests"]) == set(args["addrs"]), page["errors"]
-        assert pages[0]["ctree_digests"] == pages[1]["ctree_digests"] or any(
-            page["unstable_functions"] for page in pages)
+            assert not page["unstable_functions"] and page["primed_functions"] == 3904
+        assert pages[0]["ctree_digests"] == pages[1]["ctree_digests"]
+        assert pages[0]["findings"] == pages[1]["findings"]
 
 
 def test_idat_digest(copy_case):
@@ -111,15 +126,19 @@ def test_idat_digest(copy_case):
 
 def test_review_id_and_legacy_snapshot(copy_case):
     with live_session(copy_case("libctc_db_repro_unstable"), load_exports=False) as c:
-        args = dict(addrs=["0x1802ebc50"], kinds="local_name", include_reviewed=True,
+        args = dict(addrs=["0x1802ebc50"], kinds="local_name,argument_name", include_reviewed=True,
                     verify_stability=True, max_output_chars=0)
         page = c.scan(**args)
+        assert len(page["findings"]) == 5 and all(r.get("review_state") == "reviewed" for r in page["findings"]), page
         row = next(r for r in page["findings"] if r.get("subject") == "lvar 6")
         assert c.call("review_batch", items=[dict(row, note="check local type stability")],
                       verbose=True, partial=True, timeout_sec=600)["saved"] == 1
         check = c.scan(**args)
         current = next(r for r in check["findings"] if r.get("subject") == "lvar 6")
-        assert current["review_state"] == "reviewed" or current.get("decompiler_variation"), current
+        assert current["review_state"] == "reviewed", current
+        c.python("assert idc.set_name(0x1802ebc50, 'ExplicitUserChange')")
+        changed = c.scan(**args)["findings"]
+        assert len(changed) == 5 and all(r.get("review_state") == "reopened" for r in changed)
 
 
 def test_busy_scan_from_second_client(copy_case):
@@ -166,7 +185,9 @@ def _merge_checked(c, addr, offset, name, ty, size):
     args = dict(addr=addr, offset=offset, name=name, ty=ty, clear_saved=True)
     plan = c.call("merge_stack_locals", **args)
     assert plan["size"] == size and plan["saved_overrides"] and not plan["applied"]
+    assert plan["verified"] and plan["rolled_back"] and plan["local"]["width"] == size, plan
     done = c.call("merge_stack_locals", **args, preview=False)
+    assert done["saved_overrides"] == plan["saved_overrides"]
     assert done["applied"], done.get("reason")
     assert done["local"]["width"] == size and done["local"]["type"].removeprefix("struct ") == ty, done
     assert c.call("undo_annotations", undo_token=done["undo_token"])["rolled_back"]
@@ -206,8 +227,9 @@ def test_narrow_stack_scalar(copy_case):
         assert locals_before[0][1:4] == ("cchName", "void *", 8)
         edit = dict(addr=addr, kind="local", variable="cchName", ty="unsigned int")
         result, = c.call("set_type", edits=edit)
-        assert not result["ok"] and result["rolled_back"], result
-        assert "unsigned int[3]" in result["error"] and "s54" in result["error"]
+        assert result["ok"], result
+        _check_scalar(c, addr)
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
         assert _frame_slice(c, addr, 84, 97) == before
         assert _stack_rows(c, addr, 84, 96) == locals_before
         rows = c.call("set_type", edits=[dict(edit, ty="__int64", preserve_locals=True),
@@ -233,12 +255,161 @@ def test_moved_stack_definition(copy_case):
         assert _stack_rows(c, addr, 80, 92) == old
 
 
+def _check_scalar(c, addr):
+    for _ in range(2):
+        assert _stack_rows(c, addr, 84, 96)[0][2:] == ("unsigned int", 4, True)
+        assert c.python(f"""f=ida_funcs.get_func({addr})
+t=ida_typeinf.tinfo_t()
+assert ida_frame.get_func_frame(t,f)
+print([(m.offset//8,m.size//8,m.is_gap()) for m in t.iter_udt() if 84<=m.offset//8<96])""") == "[(84, 4, False), (88, 8, True)]"
+
+
 def test_widened_stack_array_rollback(copy_case):
     with live_session(copy_case("settype_local_array3"), load_exports=False) as c:
         addr = "0x1805d4ae0"
         original = _frame_slice(c, addr, 84, 97)
         assert "'unsigned int[3]', 12" in original
         row, = c.call("set_type", edits=dict(addr=addr, kind="local", variable="tokenLength", ty="unsigned int"))
-        assert not row["ok"] and row["rolled_back"] and "0x54" in row["error"], row
+        assert row["ok"], row
+        _check_scalar(c, addr)
+        assert c.call("undo_annotations", undo_token=row["undo_token"])["rolled_back"]
         assert _stack_rows(c, addr, 84, 96)[0][1:4] == ("tokenLength", "unsigned int[3]", 12)
         assert _frame_slice(c, addr, 84, 97) == original
+
+
+def _limit_disposable_worker(c):
+    # Exercise the wall-clock timeout on fast hosts without sleeping in IDA.
+    import ctypes
+    import os
+    import win32api
+    import win32con
+    import win32job
+    info = c.server.registry.get_instance(c.instance)
+    assert info["type"] == "idalib" and info["pid"] != os.getpid()
+    job = win32job.CreateJobObject(None, "ida-mcp-test-" + str(info["pid"]))
+    worker = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, info["pid"])
+    win32job.AssignProcessToJobObject(job, worker)
+    worker.Close()
+    # Hard cap, in hundredths of one percent across all logical processors.
+    rate = (ctypes.c_uint32 * 2)(0x1 | 0x4, int(os.environ["IDA_TEST_CPU_RATE"]))
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not api.SetInformationJobObject(ctypes.c_void_p(int(job)), 15, ctypes.byref(rate), ctypes.sizeof(rate)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return job
+
+
+def test_original_large_scan_budget(copy_case):
+    import os
+    import time
+    with live_session(copy_case("dynml_before_lvar_transfer"), load_exports=False) as c:
+        addr = "0x1801d5af0"
+        job = _limit_disposable_worker(c) if os.getenv("IDA_TEST_CPU_RATE") else None
+        start = time.monotonic()
+        result = c.call("decomp_scan", addrs=[addr], timeout_sec=900, limit=500, max_output_chars=0)
+        elapsed = time.monotonic() - start
+        print("Original function scan seconds", round(elapsed, 2))
+        if job:
+            assert 240 < elapsed < 900
+        assert not result["errors"] and not result["timed_out"], result["errors"]
+        assert result["functions_scanned"] == 1 and addr in result["ctree_digests"]
+
+
+def test_two_complete_fresh_scans(copy_case):
+    from collections import Counter
+    from time import monotonic
+
+    def scan(c):
+        rows, digests = Counter(), {}
+        offset = 0
+        start = monotonic()
+        while True:
+            cursor = 0
+            first = None
+            while True:
+                page = c.call("decomp_scan", kinds="all", count=40, limit=500, finding_offset=cursor,
+                              offset=offset, max_output_chars=0, timeout_sec=900)
+                assert page["functions_total"] == 3904 and not page["errors"], page["errors"]
+                assert not page["timed_out"] and not page["functions_skipped"]
+                if first is None:
+                    first = page["ctree_digests"]
+                    assert len(first) == page["functions_scanned"]
+                    assert not first.keys() & digests.keys()
+                    digests.update(first)
+                assert first == page["ctree_digests"]
+                rows.update(tuple(str(r.get(k, "")) for k in (
+                    "function", "ea", "rule", "subject", "evidence", "status", "review_state",
+                    "review_id", "changed_components")) for r in page["findings"])
+                following = page["next_finding_offset"]
+                if following is None:
+                    assert cursor + len(page["findings"]) == page["findings_total"]
+                    break
+                assert following > cursor
+                cursor = following
+            if page["next_offset"] is None:
+                break
+            assert page["next_offset"] == offset + len(first)
+            offset = page["next_offset"]
+            if offset % 400 == 0:
+                print("Scanned", offset, round(monotonic()-start,1), flush=True)
+        assert len(digests) == 3904
+        print("Full pass", sum(rows.values()), round(monotonic()-start,1), flush=True)
+        return rows, digests
+
+    with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
+        before, first = scan(c)
+        after, second = scan(c)
+        changed = [a for a in first if first[a] != second.get(a)]
+        assert before == after, (len(changed), changed[:20], list((before-after).items())[:4],
+                                  list((after-before).items())[:4])
+        assert not changed, changed[:20]
+
+
+def test_argument_auto_sync(copy_case):
+    with live_session(copy_case("libctc_db_repro_argname_proto"), load_exports=False) as c:
+        addr = "0x18001b490"
+        assert "__int64 a1" in c.python(f"print(idc.get_type({addr}))")
+        row, = c.call("set_type", edits=dict(addr=addr, kind="local", variable="array",
+                                              ty="Gambit::Collections::Array *"))
+        assert row["ok"] and row["prototype_synced"], row
+        assert "Array *array" in c.python(f"print(idc.get_type({addr}))")
+        renamed, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="array", new="targetArray")]))["local"]
+        assert renamed["ok"] and renamed["prototype_synced"], renamed
+        assert "Array *targetArray" in c.python(f"print(idc.get_type({addr}))")
+
+
+def test_existing_forward_block(copy_case):
+    with live_session(copy_case("declare_fwd_qualified"), load_exports=False) as c:
+        typ = "Gambit::Hashes::GenericHash"
+        slots = " ".join(f"void (__fastcall *Init{i})(struct {typ} *this);" for i in range(11))
+        block = (f"struct {typ};\nstruct {typ}_vtbl {{ {slots} }};\n"
+                 f"struct {typ} {{ struct {typ}_vtbl *vtbl; }};")
+        row, = c.call("declare_type", decls=[block], timeout_sec=90,
+                      expected_layouts=[dict(name=typ+"_vtbl", size=88)])
+        assert row["ok"], row
+        failed, = c.call("declare_type", decls="struct AuditOK { int one; };\nstruct AuditFail { MissingType *bad; };")
+        assert not failed["ok"] and failed["rolled_back"], failed
+        c.python(f"""t=ida_typeinf.tinfo_t()
+assert not t.get_named_type(None,'AuditOK')
+assert t.get_named_type(None,'{typ}') and t.get_size()==8
+assert t.get_named_type(None,'{typ}_vtbl') and t.get_size()==88 and len(list(t.iter_udt()))==11""")
+
+
+def test_flag_preview(copy_case):
+    with live_session(copy_case("setfuncflags_preview"), load_exports=False) as c:
+        addrs = c.python("""a=[0x180016150]
+for ea in idautils.Functions():
+    if ea not in a and not ida_funcs.get_func(ea).flags & 4:
+        a.append(ea)
+    if len(a)==19:
+        break
+print(' '.join(hex(e) for e in a))""").split()
+        assert len(addrs) == 19
+        args = dict(addrs=addrs, library=True)
+        plan = c.call("set_func_flags", **args)
+        assert plan["status"] == "preview" and "preview=false" in plan["hint"]
+        assert len(plan["result"]) == 19 and all(r["ok"] and not r["applied"] for r in plan["result"])
+        check = f"print(sum(bool(ida_funcs.get_func(int(e,16)).flags & 4) for e in {addrs!r}))"
+        assert c.python(check) == "0"
+        result = c.call("set_func_flags", preview=False, **args)
+        assert len(result["result"]) == 19 and all(r["applied"] for r in result["result"])
+        assert c.python(check) == "19"

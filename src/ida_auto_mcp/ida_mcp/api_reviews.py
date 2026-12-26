@@ -1,5 +1,7 @@
 """Persist decompiler finding reviews in the open IDB and check their evidence."""
 import hashlib
+import re
+import zlib
 import json
 from typing import Annotated
 
@@ -88,6 +90,38 @@ def _variation(previous, current):
         return "Inferred local types changed with unchanged bytes, names and explicit local types. Recheck fresh ctrees."
 
 
+def _previous_array_view(cf, packed, state, records):
+    """Prove an old review differs only by an equal-size inferred array view.
+
+    Reconstruct the prior locals section and demand an exact match of the
+    original full entity digest. References and other fields still compare.
+    """
+    from .api_analysis import _pack_snapshot
+    from .utils import local_id
+    locals_ = json.loads(zlib.decompress(packed))
+    evidence = {}
+    widths = dict(BYTE=1, WORD=2, DWORD=4, QWORD=8, OWORD=16, YMMWORD=32)
+    for record in records:
+        row = record["finding"]
+        index = re.fullmatch(r"lvar (\d+)", row.get("subject", ""))
+        if not index or int(index[1]) >= len(cf.get_lvars()):
+            continue
+        var = cf.get_lvars()[int(index[1])]
+        key = local_id(cf.entry_ea, var)
+        old = row["evidence"].removeprefix(var.name + ": ")
+        old_view = re.fullmatch(r"_(\w+)\[(\d+)\]", old)
+        new_view = re.fullmatch(r"_(\w+)\[(\d+)\]", str(var.type()))
+        if (var.has_user_type or not old_view or not new_view or old == str(var.type())
+                or len(locals_.get(key, [])) != 1
+                or any(widths.get(m[1], 0) * int(m[2]) != var.width for m in (old_view, new_view))):
+            continue
+        locals_[key][0]["type"] = old
+        evidence[_key(row)] = row["evidence"]
+    if evidence:
+        old_state = state[:-1] + [dict(state[-1], locals=hashlib.sha256(_pack_snapshot(locals_)).hexdigest())]
+        return hashlib.sha256(json.dumps(old_state, sort_keys=True).encode()).hexdigest(), evidence
+
+
 def _entity(ea, detailed, cache, legacy=False):
     func = ida_funcs.get_func(ea)
     start = func.start_ea if func else ida_bytes.get_item_head(ea)
@@ -117,8 +151,14 @@ def _entity(ea, detailed, cache, legacy=False):
             cf.get_pseudocode()
             if not legacy:
                 cache[("diagnostic", start)] = _review_diagnostic(cf, state)
-            state.append({k: hashlib.sha256(v).hexdigest() for k, v in _snapshot_function(cf, {}, explicit_callees=not legacy).items()
+            sections = _snapshot_function(cf, {}, explicit_callees=not legacy)
+            state.append({k: hashlib.sha256(v).hexdigest() for k, v in sections.items()
                           if legacy or k != "pseudocode"})
+            prior = cache.get(("prior_arrays", start))
+            if prior and not legacy:
+                variant = _previous_array_view(cf, sections["locals"], state, prior)
+                if variant:
+                    cache[("variant", start)] = variant
         else:
             state.append("decompilation unavailable")
     digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
@@ -165,6 +205,11 @@ class ReviewFilter:
         self.legacy_reopened = 0
         self.unreviewed_by_rule = {}
         self._by_scope = None
+        for record in self.records.values():
+            old = record["finding"]
+            if (old.get("rule") == "local_name" and old.get("function")
+                    and record.get("components") and "[" in old.get("evidence", "")):
+                self.cache.setdefault(("prior_arrays", int(old["function"], 16)), []).append(record)
 
     def _prior_key(self, row):
         if row["rule"] not in ("warning", "call_signature"):
@@ -198,6 +243,21 @@ class ReviewFilter:
         else:
             current = _components(row, record["related"], self.cache)
             accepted = current == previous
+            if not accepted and row.get("function") and row["rule"] in {"local_name", "argument_name"}:
+                entry = int(row["function"], 16)
+                variant = self.cache.get(("variant", entry))
+                if variant:
+                    digest, evidence = variant
+                    alternate = current.copy()
+                    for addr in {entry, int(row["ea"], 16)}:
+                        component = f"entity:{addr:#x}"
+                        if alternate.get(component) == current.get(f"entity:{entry:#x}"):
+                            alternate[component] = digest
+                    if key in evidence and row["status"] == record["finding"]["status"]:
+                        alternate["evidence"] = hashlib.sha256(json.dumps([evidence[key], row["status"]]).encode()).hexdigest()
+                    accepted = alternate == previous
+                    if accepted:
+                        row["decompiler_variation"] = "Only the inferred array element width changed. Previous entity verified."
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))

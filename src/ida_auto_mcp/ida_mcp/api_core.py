@@ -55,7 +55,14 @@ def _observe_cache_changes():
               "func_tail_appended func_tail_deleted ti_changed byte_patched destroyed_items make_code "
               "make_data segm_added segm_deleted segm_moved allsegs_moved auto_empty_finally "
               "ending_undo ending_redo closebase")
-    watch = type("MetadataWatch", (base,), dict.fromkeys(events.split(), dirty))()
+    def close(*args):
+        from .api_decomp_scan import _warm_state
+        _warm_state.clear()
+        return dirty()
+
+    callbacks = dict.fromkeys(events.split(), dirty)
+    callbacks["closebase"] = close
+    watch = type("MetadataWatch", (base,), callbacks)()
     watch.owner = reset_caches
     if watch.hook():
         if old is not None:

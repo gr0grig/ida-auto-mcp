@@ -1465,7 +1465,7 @@
               "type": "null"
             }
           ],
-          "description": "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. Post-parse failures do not undo declarations."
+          "description": "One check per input block: name, optional size and offsets {field: byte}. Use {} to skip. A failed parse or layout check rolls back that block."
         },
         "replace_cppobj": {
           "type": "boolean",
@@ -1598,6 +1598,17 @@
           "type": "boolean",
           "description": "Exclude names already covered by the standalone globals pass. Used in whole summaries."
         },
+        "stabilize": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Prime inferred types once before a whole-IDB all-rules scan. Defaults on for IDB pages with an extended timeout (>120s). Explicit true primes the whole IDB even for selected addresses. Resume at offset zero after partial priming."
+        },
         "verify_stability": {
           "type": "boolean",
           "description": "Compare two fresh decompilations of each inspected function. Costs an extra decompilation."
@@ -1628,6 +1639,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "primed_functions": {
+          "type": "integer"
         },
         "functions_skipped": {
           "type": "integer"
@@ -4056,7 +4070,7 @@
   },
   {
     "name": "merge_stack_locals",
-    "description": "Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview inspects ranges and saved overrides without writing. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback.",
+    "description": "Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview tries the same edit, verifies it and undoes it. Check verified and rolled_back. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5122,7 +5136,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local.",
+    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5912,7 +5926,7 @@
   },
   {
     "name": "set_func_flags",
-    "description": "Preview or update FUNC_LIB and FUNC_NORET on 1..100 exact entries. Omitted flags are preserved. Check prototypes and callers before changing noreturn.",
+    "description": "Defaults to preview. Pass preview=false to write. Preview or update FUNC_LIB and FUNC_NORET on 1..100 exact entries. Omitted flags are preserved. Check prototypes and callers before changing noreturn.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5958,18 +5972,7 @@
       ]
     },
     "outputSchema": {
-      "type": "object",
-      "properties": {
-        "result": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        }
-      },
-      "required": [
-        "result"
-      ]
+      "type": "object"
     }
   },
   {

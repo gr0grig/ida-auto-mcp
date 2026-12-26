@@ -394,14 +394,14 @@ def remove_unused_arguments(
         raise IDAError("Expected 1..100 functions")
     plan = {}
     rows = []
-    for item in items:
+    def propose(item, retry=False):
         ea = parse_address(item["addr"])
         func = ida_funcs.get_func(ea)
         typ = ti.tinfo_t()
         if (
             not func
             or func.start_ea != ea
-            or ea in plan
+            or (not retry and ea in plan)
             or not ida_nalt.get_tinfo(typ, ea)
             or not typ.is_func()
             or typ.is_vararg_cc()
@@ -413,13 +413,13 @@ def remove_unused_arguments(
         remove = set(item["indices"])
         if not remove or any(type(i) is not int or not 0 <= i < len(args) for i in remove):
             raise IDAError("Expected valid argument indices")
-        evidence = machine(func, args, trust_callee_types=trust_callee_types)["liveness"]
+        evidence = machine(func, args, trust_callee_types=trust_callee_types, planned=plan)["liveness"]
         row = dict(addr=hex(ea), before=typ._print("f", ti.PRTYPE_SEMI), liveness=evidence)
-        rows.append(row)
+
         plan[ea] = None
         if not remove <= {r["index"] for r in evidence if r["removable"]}:
             row["reason"] = "No complete overwrite proof or protected argument"
-            continue
+            return row
         args.clear()
         kept = [a for i, a in enumerate(old) if i not in remove]
         for arg in kept:
@@ -427,7 +427,7 @@ def remove_unused_arguments(
         wanted = ti.tinfo_t()
         if not wanted.create_func(args):
             row["reason"] = "Unsupported function signature"
-            continue
+            return row
         check = located(wanted)
         if (
             check is None
@@ -437,9 +437,25 @@ def remove_unused_arguments(
             )
         ):
             row["reason"] = "Remaining argument locations would change"
-            continue
+            return row
         plan[ea] = wanted
         row["proposed"] = wanted._print("f", ti.PRTYPE_SEMI)
+        return row
+
+    for item in items:
+        rows.append(propose(item))
+    # Solve acyclic chains to a fixed point. Only a verified target in
+    # this atomic batch can change the input set of a direct call.
+    if trust_callee_types:
+        while any(t is not None for t in plan.values()):
+            progress = False
+            for i, item in enumerate(items):
+                ea = parse_address(item["addr"])
+                if plan[ea] is None:
+                    rows[i] = propose(item, retry=True)
+                    progress |= plan[ea] is not None
+            if not progress:
+                break
     result = dict(rows=rows, preview=preview, applied=False)
     if preview or any(t is None for t in plan.values()):
         return result
@@ -492,7 +508,7 @@ def preserve_class(text, language, check):
     result = dict(decl=text, preserved=list(tables), restored=[])
 
     def apply():
-        parsed = api_types.declare_type.__wrapped__(text, language, check, replace_cppobj=True)[0]
+        parsed = api_types._parse_declarations([text], language, check, True, False)[0]
         if not parsed.get("ok"):
             raise IDAError(parsed.get("error", "Class definition rejected"))
         for key, (saved, layout, size) in tables.items():

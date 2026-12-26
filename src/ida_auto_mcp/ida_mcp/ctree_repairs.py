@@ -446,6 +446,7 @@ def repeated_pointers(cf):
 
     by_var = {}
     sources = {}
+    discriminators = set()
     for item in cf.treeitems:
         if item.op != h.cot_asg:
             continue
@@ -456,7 +457,16 @@ def repeated_pointers(cf):
             # A common destination type alone can mask unrelated object roles.
             import ida_lines
             source = (ida_lines.tag_remove(a.y.print1(cf)), str(a.y.type))
-            sources.setdefault(a.x.v.idx, set()).add(source)
+            # A narrow integer used as a switch discriminator can share
+            # the physical register with a subsequent full-width pointer.
+            # Exclude that discriminator only from the source comparison.
+            if (a.y.op == h.cot_cast and a.y.x.type.is_integral()
+                    and a.y.x.type.get_size() < a.x.type.get_size()
+                    and a.y.x.op == h.cot_cast and a.y.x.x.op == h.cot_sub
+                    and a.y.x.x.y.op == h.cot_num):
+                discriminators.add((a.x.v.idx, a.ea))
+                continue
+            sources.setdefault(a.x.v.idx, []).append(source)
     for idx, sites in by_var.items():
         var = cf.get_lvars()[idx]
         if len(sites) < 2 or not var.is_reg1() or var.is_arg_var:
@@ -467,7 +477,9 @@ def repeated_pointers(cf):
                 from .recovery_evidence import block_copy_offsets
                 reg = h.get_mreg_name(var.get_reg1(), var.width)
                 copy_offsets = block_copy_offsets(site, reg)
-                if not copy_offsets and len(sources[idx]) == 1:
+                values = sources.get(idx, ())
+                if (not copy_offsets and (idx, site) not in discriminators and len(values) >= 2
+                        and len(set(values)) == 1):
                     continue
                 yield dict(
                     local=local_id(cf.entry_ea, var),

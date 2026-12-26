@@ -52,8 +52,8 @@ def _flags(ea, library, noreturn, preview):
 @tool
 @idasync
 def set_func_flags(addrs: str | list[str], library: bool | None = None,
-                   noreturn: bool | None = None, preview: bool = True) -> list[dict]:
-    """Preview or update FUNC_LIB and FUNC_NORET on 1..100 exact entries. Omitted flags are preserved. Check prototypes and callers before changing noreturn."""
+                   noreturn: bool | None = None, preview: bool = True) -> dict:
+    """Defaults to preview. Pass preview=false to write. Preview or update FUNC_LIB and FUNC_NORET on 1..100 exact entries. Omitted flags are preserved. Check prototypes and callers before changing noreturn."""
     items = [addrs] if isinstance(addrs, str) else addrs
     if not 1 <= len(items) <= 100:
         raise IDAError("Expected 1..100 entries")
@@ -63,7 +63,8 @@ def set_func_flags(addrs: str | list[str], library: bool | None = None,
             rows.append(_flags(parse_address(addr), library, noreturn, preview))
         except (ValueError, IDAError) as exc:
             rows.append(dict(addr=addr, ok=False, error=str(exc)))
-    return rows
+    return dict(result=rows, status="preview" if preview else "completed",
+                **({"hint": "Pass preview=false to write the proposed flags."} if preview else {}))
 
 
 def _annotation(item, dry_run, policy, reserved, protected_batch=False):
