@@ -226,7 +226,7 @@ def _worker_function(file, name, env):
 
 def test_autoanalysis_lost_declaration_flags_entire_batch():
     watch = Mock(before={16: (24, 123, "S", True, {})})
-    created = Mock(idle=False, auto={16})
+    created = Mock(idle=False, auto={16}, records=set())
     created.protect.return_value = 0
     data = Mock()
     data.get_item_size.return_value = 4
@@ -234,7 +234,8 @@ def test_autoanalysis_lost_declaration_flags_entire_batch():
     nalt = Mock()
     nalt.get_tinfo.return_value = False
     protect = _worker_function("data_guard.py", "protect_records", dict(
-        _Records=lambda: watch, _Created=lambda: created, b=data, ti=Mock(), ida_nalt=nalt))
+        _Records=lambda: watch, _Created=lambda: created, b=data, ti=Mock(), ida_nalt=nalt,
+        ida_auto=Mock(peek_auto_queue=Mock(return_value=-1)), BADADDR=-1))
     out = protect(lambda: [dict(ok=True), dict(ok=False, error="first cause")])
     assert all(not r["ok"] and r["partial"] and r["data_integrity"]["mismatches"] == 1 for r in out)
     assert "first cause" in out[1]["error"]
@@ -276,3 +277,19 @@ def test_ctree_digest_normalizes_gui_null_spelling_only():
     assert digest(Tree("  v66 = nullptr;")) == digest(Tree("  v66 = 0;"))
     for text in ['"nullptr"', "'nullptr'", "my_nullptr", "// nullptr", "/* nullptr */"]:
         assert digest(Tree(text)) != digest(Tree(text.replace("nullptr", "0")))
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_pending_types_never_report_success_when_analysis_cannot_finish(enabled):
+    watch, created = Mock(before={}), Mock(idle=False)
+    auto = Mock()
+    auto.peek_auto_queue.return_value = 0x401000
+    auto.is_auto_enabled.return_value = enabled
+    auto.auto_wait.return_value = False
+    protect = _worker_function("data_guard.py", "protect_records", dict(
+        _Records=lambda: watch, _Created=lambda: created, ida_auto=auto, BADADDR=-1))
+    with pytest.raises(RuntimeError, match="Type propagation"):
+        protect(lambda: dict(ok=True))
+    assert auto.auto_wait.called == enabled
+    watch.unhook.assert_called_once()
+    created.unhook.assert_called_once()

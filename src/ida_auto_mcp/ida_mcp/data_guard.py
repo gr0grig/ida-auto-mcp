@@ -61,6 +61,7 @@ class _Records(ida_idp.IDP_Hooks):
     def __init__(self):
         super().__init__()
         self.before = {}
+        self.created = None
 
     def ev_undefine(self, ea):
         if ea not in self.before and b.is_struct(b.get_flags(ea)):
@@ -68,6 +69,8 @@ class _Records(ida_idp.IDP_Hooks):
             size = b.get_item_size(ea)
             if ida_nalt.get_tinfo(t, ea) and t.is_udt() and t.get_size() == size:
                 comments = _comments(ea, size) if size <= 65536 else {}
+                if self.created.draining or ida_auto.get_auto_state() != ida_auto.AU_NONE:
+                    self.created.auto.add(ea)
                 self.before[ea] = size, ida_nalt.get_strid(ea), str(t), ida_nalt.is_userti(ea), comments
         return 0
 
@@ -124,16 +127,23 @@ def protect_records(call):
         raise RuntimeError("Cannot monitor data item changes")
     created = _Created()
     created.watch = watch
+    watch.created = created
     if not created.hook():
         watch.unhook()
         raise RuntimeError("Cannot monitor structure creation")
     changed = []
     try:
         result = call()
-        if (created.idle and ida_auto.is_auto_enabled()
-                and ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR):
+        # A nonempty queue does not exempt subsequent AU_TYPE work. Run
+        # pending analyses under both hooks before protecting rebuilt heads.
+        if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
+                or (not created.idle and (created.records or watch.before)
+                    and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
+            if not ida_auto.is_auto_enabled():
+                raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
             created.draining = True
-            if not ida_auto.auto_wait():
+            created.idle = bool(ida_auto.auto_wait() and ida_auto.auto_is_ok())
+            if not created.idle:
                 raise RuntimeError("Type propagation interrupted. Check data integrity before saving.")
     finally:
         watch.unhook()
@@ -142,6 +152,11 @@ def protect_records(call):
             current = ti.tinfo_t()
             actual = b.get_item_size(ea)
             if actual >= size:
+                if ea in created.auto and (actual != size or b.get_item_head(ea) != ea
+                        or not b.is_struct(b.get_flags(ea)) or ida_nalt.get_strid(ea) != tid
+                        or not ida_nalt.get_tinfo(current, ea) or str(current) != name):
+                    changed.append(dict(addr=hex(ea), type=name, declared=size, physical=actual,
+                                        restored=False, error="Autoanalysis replaced the original structure"))
                 continue
             row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
             if (b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea)

@@ -1375,7 +1375,7 @@ def same_signature(current, wanted):
             and [(a.name,str(a.type)) for a in old] == [(a.name,str(a.type)) for a in new])
 
 
-def _sync_arguments(cf, variables, *, names_only=False):
+def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed=None):
     """Update explicitly bound arguments in one verified prototype write."""
     from .recovery_evidence import located
     ea = cf.entry_ea
@@ -1391,7 +1391,18 @@ def _sync_arguments(cf, variables, *, names_only=False):
     if original is None or effective is None or not len(original) == len(cf.argidx) == len(effective):
         return fallback
     args = located(stored)
-    positions = [local_id(ea, cf.get_lvars()[i]) for i in cf.argidx]
+    bound = [cf.get_lvars()[i] for i in cf.argidx]
+    positions = [local_id(ea, v) for v in bound]
+    # Reapplying even one parameter name can discard other explicit lvar
+    # types. Snapshot before invalidating the cfunc, never promote guesses.
+    expected = {}
+    for arg, key, var in zip(args, positions, bound):
+        if var.has_user_type or (key in targets and not names_only):
+            if positions.count(key) != 1 or arg.flags & ida_typeinf.FAI_HIDDEN:
+                return fallback
+            expected[key] = ida_typeinf.tinfo_t(var.type())
+            arg.type = expected[key]
+    renamed = {key: (requested or {}).get(key, v.name) for key, v in targets.items()} if names_only else {}
     for key, var in targets.items():
         if positions.count(key) != 1:
             return fallback
@@ -1399,9 +1410,7 @@ def _sync_arguments(cf, variables, *, names_only=False):
         if arg.flags & ida_typeinf.FAI_HIDDEN:
             return fallback
         if names_only or (var.has_user_name and (not arg.name or re.fullmatch(r"a[0-9]+", arg.name))):
-            arg.name = var.name
-        if not names_only:
-            arg.type = ida_typeinf.tinfo_t(var.type())
+            arg.name = renamed.get(key, var.name)
     names = [a.name for a in args if a.name]
     wanted = ida_typeinf.tinfo_t()
     if len(set(names)) != len(names) or not wanted.create_func(args):
@@ -1415,23 +1424,30 @@ def _sync_arguments(cf, variables, *, names_only=False):
         return fallback
     actual = ida_typeinf.tinfo_t()
     committed = False
+    prior = ida_typeinf.TINFO_DEFINITE if ida_nalt.is_userti(ea) else ida_typeinf.TINFO_GUESSED
     try:
-        if not ida_typeinf.apply_tinfo(ea, wanted, ida_typeinf.TINFO_DEFINITE):
+        if not ida_typeinf.apply_tinfo(ea, wanted, prior if names_only else ida_typeinf.TINFO_DEFINITE):
             return fallback
         ida_hexrays.mark_cfunc_dirty(ea)
         fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
         found = {local_id(ea, v): v for v in fresh.get_lvars() if v.is_arg_var}
         if (not ida_nalt.get_tinfo(actual, ea) or not same_signature(actual, wanted)
-                or any(k not in found or (found[k].name != v.name if names_only else
-                       not found[k].type().equals_to(v.type())) for k, v in targets.items())):
+                or any(k not in found or (name and found[k].name != name) for k, name in renamed.items())
+                or any(k not in found or not found[k].type().equals_to(t) for k, t in expected.items())):
             return fallback
+        if observed is not None:
+            observed.update((k, v.name) for k, v in found.items())
         committed = True
         return dict(prototype_synced=True, prototype_updated=True)
     finally:
         if not committed:
-            if not (ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)):
-                if not ida_typeinf.apply_tinfo(ea, stored, ida_typeinf.TINFO_DEFINITE):
+            definite = prior == ida_typeinf.TINFO_DEFINITE
+            if not (ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)
+                    and ida_nalt.is_userti(ea) == definite):
+                if not (ida_typeinf.apply_tinfo(ea, stored, prior)
+                        and ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)
+                        and ida_nalt.is_userti(ea) == definite):
                     raise IDAError("Argument readback and prototype restoration failed")
             ida_hexrays.mark_cfunc_dirty(ea)
 

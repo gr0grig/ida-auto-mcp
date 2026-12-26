@@ -1,4 +1,6 @@
 """Optional 1.0 report reproductions. All writes target disposable copies."""
+import pytest
+
 from test_099_cases import copy_case as copy_case, live_session, pytestmark as pytestmark
 
 
@@ -380,6 +382,28 @@ def test_two_complete_fresh_scans(copy_case):
         assert not changed, changed[:20]
 
 
+def test_rename_preserves_unsynced_user_type(copy_case):
+    with live_session(copy_case("libctc_db_repro_argname_proto"), load_exports=False) as c:
+        addr = "0x18001b490"
+        check = """f=ida_hexrays.decompile(0x18001b490,None,ida_hexrays.DECOMP_NO_CACHE)
+f.get_pseudocode()
+v=f.get_lvars()[f.argidx[0]]
+assert str(v.type())=="Gambit::Collections::Array *", str(v.type())
+print(v.name, bool(v.has_user_type))"""
+        assert "__int64 a1" in c.python(f"print(idc.get_type({addr}))")
+        assert c.python(check) == "array True"
+        renamed, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="array", new="targetArray")]))["local"]
+        assert renamed["ok"] and renamed["prototype_synced"], renamed
+        assert c.python(check).startswith("targetArray ")
+        assert "Array *targetArray" in c.python(f"print(idc.get_type({addr}))")
+        local = next(v for v in c.call("list_locals", addr=addr)["locals"] if v["name"] == "targetArray")
+        assert local["type"] == "Gambit::Collections::Array *"
+        cleared, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="targetArray", new="")]))["local"]
+        assert cleared["ok"] and cleared["prototype_synced"] and cleared["name_after"] != "targetArray", cleared
+        assert "targetArray" not in c.python(check)
+        assert "targetArray" not in c.python(f"print(idc.get_type({addr}))")
+
+
 def test_argument_auto_sync(copy_case):
     with live_session(copy_case("libctc_db_repro_argname_proto"), load_exports=False) as c:
         addr = "0x18001b490"
@@ -431,7 +455,8 @@ print(' '.join(hex(e) for e in a))""").split()
         assert c.python(check) == "19"
 
 
-def test_prevent_fragmentation(copy_case):
+@pytest.mark.parametrize("busy", ["idle", "before_type", "before_create"])
+def test_prevent_fragmentation(copy_case, busy):
     import json
     with live_session(copy_case("rtti_items_split"), load_exports=False) as c:
         damaged = json.loads(c.python("""rows=[]
@@ -448,6 +473,8 @@ print(json.dumps(rows))"""))
         assert len(damaged) == 42
         assert {0x180851D88, 0x180892898, 0x18089AFB0} <= {r[0] for r in damaged}
         rows = repr(damaged)
+        if busy == "before_create":
+            c.python("ida_auto.auto_mark(0x180851D88, ida_auto.AU_USED); assert not ida_auto.auto_is_ok()")
         c.python(f"""for ea,sz,name,actual in {rows}:
     t=ida_typeinf.tinfo_t()
     assert ida_nalt.get_tinfo(t,ea)
@@ -468,11 +495,16 @@ print(json.dumps(rows))"""))
         c.python(check)
         c.declare("union TestStackSlot { unsigned int size; void *ptr; };")
         c.python(check)
+        if busy == "before_type":
+            c.python("ida_auto.auto_mark(0x180851df4, ida_auto.AU_USED); assert not ida_auto.auto_is_ok()")
         propagated = c.call_result("py_eval", code="""for cc in ['__fastcall','__cdecl']:
     assert idc.SetType(0x1802a52a4,'void '+cc+' f(void *pExceptionObject, _ThrowInfo *pThrowInfo);')""")
         assert not propagated["stderr"] and not propagated.get("error"), str(propagated)[:1000]
-        audit = propagated["data_integrity"]
-        assert audit["affected"] == 42 and audit["mismatches"] == 0, audit
+        # Propagation may already have processed a subset during creation.
+        audit = propagated.get("data_integrity", {})
+        if busy != "before_create":
+            assert audit.get("affected") == 42, audit
+        assert not audit.get("mismatches"), audit
         assert c.call("analysis_wait", timeout_sec=60)["finished"]
         c.python(check)
         # Reproduce the exact size/type conflict even when IDA does not

@@ -80,3 +80,9 @@ Run [offline tests](../tests/test_review_10.py), [scan rule tests](../tests/test
 | IDA Professional 9.0 | The extra headless check stopped before opening the fixture. The loader used the shared profile for license selection despite an isolated test profile. The shared license was left unchanged. |
 
 The original damaged snapshots from incidents 12 and 44 had been deleted. Reproductions use a surviving report database and a deliberately truncated disposable copy. The initial flaky stdio disconnect and the exact missing-root event are not reproducible on demand. Tests inject startup and incomplete-read failures in addition to exercising the real transports. Third-party client schema caches are outside these tests.
+
+## 1.9 - queued analysis and argument names
+
+[rename](../src/ida_auto_mcp/ida_mcp/api_modify.py) now participates in [record protection](../src/ida_auto_mcp/ida_mcp/data_guard.py). [Argument synchronization](../src/ida_auto_mcp/ida_mcp/api_types.py) preserves explicit argument types across prototype writes and supports clearing a saved argument name. An explicit type moved to a stored prototype may no longer require a separate Hex-Rays override.
+
+[Report reproductions](../tests/test_review_10_cases.py) start with a mismatched prototype and rename directly. The 42-record check runs with an empty queue, pending work before type propagation and pending work on a structure before creation. Disabled or interrupted propagation cannot report verified success.

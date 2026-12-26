@@ -16,7 +16,7 @@ import ida_ua
 from . import compat
 
 from .rpc import tool
-from .sync import idasync, IDAError, CancelledError, IDASyncError
+from .sync import guard_records, idasync, IDAError, CancelledError, IDASyncError
 from .api_core import invalidate_funcs_cache, invalidate_globals_cache
 from .utils import (
     parse_address,
@@ -688,8 +688,8 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
                     raise ValueError(f"Hex-Rays still renders {actual[key]!r} after clearing the saved name")
         from .api_types import _sync_arguments
         targets = {local_id(ea, v): v for v in fresh.get_lvars()
-                   if v.is_arg_var and wanted.get(local_id(ea, v))}
-        sync = _sync_arguments(fresh, targets.values(), names_only=True)
+                   if v.is_arg_var and local_id(ea, v) in wanted}
+        sync = _sync_arguments(fresh, targets.values(), names_only=True, requested=wanted, observed=actual)
         status = dict.fromkeys(targets, sync)
         for row in rows:
             if "local_id" in row:
@@ -703,6 +703,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 
 @tool
 @idasync
+@guard_records
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
     """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""

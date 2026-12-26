@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.8
+Version: v1.9
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -13,7 +13,7 @@ This contract defines the central MCP server's tool schema federation and large-
 
 - Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention.
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant.
-- [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
+- [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Renaming or clearing an argument preserves its explicit type and verifies the stored signature and fresh bindings. Pending type propagation runs under the same record protection even when earlier analysis is queued. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
 
 - [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
 
