@@ -121,11 +121,15 @@ class SdkAdapter:
     def remove_enum_member(self, typ, name):
         typ.del_edm(name)
 
-    def parse_type(self, declaration, *, library=None, type_only=False):
+    def parse_type(self, declaration, *, library=None, type_only=False, quoted_names=False):
         """Return a populated tinfo_t or None. A successful parse may have no name."""
         t = self.types
         result = t.tinfo_t()
         flags = t.PT_SIL | (t.PT_TYP if type_only else 0)
+        if quoted_names:
+            if not hasattr(t, "PT_QUOTED_NAMES"):
+                return None
+            flags |= t.PT_QUOTED_NAMES
         name = t.parse_decl(result, library, declaration, flags)
         return None if name is None or result.empty() else result
 

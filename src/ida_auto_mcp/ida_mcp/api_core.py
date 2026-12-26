@@ -933,13 +933,15 @@ def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
     create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
     timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..900)"] = 240,
-    verify_decompilation: Annotated[str, "Snapshot comparison: sample (up to 8 entries), all (require every function), or metadata (no Hex-Rays)."] = "sample",
+    verify_decompilation: Annotated[str, "Snapshot comparison: all (default, require every function), sample (up to 8 entries), or metadata (no Hex-Rays)."] = "all",
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
     open for subsequent edits and saves, including sparse data. Specify a
     different path to write an independent snapshot with size and SHA-256.
     Snapshots replace the destination only after a matching idat reopen check.
+    Default all verifies every decompilation. Allow enough time for two passes in each process.
+    For a faster or non-decompilable backup explicitly select sample or metadata.
     Reports physical size mismatches for typed data items in the IDB."""
     result = _save_database(path, create_dirs=create_dirs, timeout_sec=timeout_sec,
                             verify_decompilation=verify_decompilation)
@@ -974,7 +976,7 @@ def _data_integrity():
     return dict(complete=True, checked=checked, mismatches=total, examples=rows)
 
 
-def _verified_copy(save_path, parent, deadline, verify_decompilation="metadata"):
+def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
     import hashlib
     import tempfile
     from pathlib import Path
@@ -1027,7 +1029,7 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="metadata")
         return dict(result, ok=True, size_bytes=before[2], sha256=digest.hexdigest())
 
 
-def _save_database(path: str, *, create_dirs=False, timeout_sec=240, verify_decompilation="sample") -> dict:
+def _save_database(path: str, *, create_dirs=False, timeout_sec=240, verify_decompilation="all") -> dict:
     deadline = time.monotonic() + timeout_sec * .9
     try:
         requested = path.strip() if path else ""

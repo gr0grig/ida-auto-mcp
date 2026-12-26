@@ -161,7 +161,13 @@ class IdalibManager:
         except OSError as exc:
             return {"error": str(exc)}
         deadline = time.monotonic() + timeout
+        from .identity import open_evidence
+        before_open = open_evidence(resolved_path) if stamp is not None else None
         result = self._spawn_worker(resolved_path, host, timeout, unsafe, persistent)
+        conflict = result.pop("_packed_conflict", False)
+        if conflict or result.get("_packed_open"):
+            result.update(open_evidence=dict(before=before_open, after=open_evidence(resolved_path)),
+                          native_status=4, attempts=1)
         packed = result.pop("_packed_open", False)
         if (result.pop("_empty_snapshot", False) or packed) and stamp is not None:
             if packed:
@@ -182,7 +188,12 @@ class IdalibManager:
             if unchanged and remaining > 0:
                 from .tools.database import _check_cancel
                 _check_cancel()
+                first = result
                 result = self._spawn_worker(resolved_path, host, remaining, unsafe, persistent)
+                result.update(first_attempt=first, attempts=2)
+                if result.pop("_packed_conflict", False) or result.get("_packed_open"):
+                    result.update(open_evidence=dict(before=before_open, after=open_evidence(resolved_path)),
+                                  native_status=4)
                 result.pop("_empty_snapshot", None)
                 result["worker_restarted"] = True
                 repeated = result.pop("_packed_open", False)
@@ -309,6 +320,7 @@ class IdalibManager:
                 stderr_text = "idapro.open_database returned 4. " + database_open_diagnostic(resolved_path)
             return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}",
                     "_empty_snapshot": proc.poll() == EMPTY_SNAPSHOT_EXIT,
+                    "_packed_conflict": proc.poll() == PACKED_CONFLICT_EXIT,
                     "_packed_open": proc.poll() == PACKED_OPEN_EXIT}
 
         if not persistent:

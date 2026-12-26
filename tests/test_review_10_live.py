@@ -216,9 +216,15 @@ def test_idat_detects_decompiler_drift_with_unchanged_root(build, tmp_path, monk
 
     target = tmp_path / "verified.i64"
     with live_session(build("decomp_callsite")) as c:
-        addr = c.exports["one_value"]
-        saved = c.call("idb_save", path=str(target), verify_decompilation="all")
+        # Select a function outside all eight legacy sample positions.
+        addr = c.python("""n=ida_funcs.get_func_qty()
+assert n > 8, n
+excluded={i*(n-1)//7 for i in range(8)}
+print(hex(next(ida_funcs.getn_func(i).start_ea for i in range(n) if i not in excluded)))""")
+        saved = c.call("idb_save", path=str(target))
         assert saved["ok"] and saved["verification"]["decompilation"]["status"] == "matched", saved
+        assert saved["verification"]["decompilation"]["mode"] == "all"
+        assert saved["verification"]["decompilation"]["compared"] > 8
         exe = database._executable("", False)
         script = database._VERIFY_SCRIPT
         monkeypatch.setattr(database, "_VERIFY_SCRIPT", script.replace("out = metadata()", """out = metadata()

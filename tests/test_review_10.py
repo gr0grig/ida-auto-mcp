@@ -216,9 +216,9 @@ def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
     deadline = time.monotonic() + (30 if reason != "deadline" else -1)
     if reason in ("source_changed", "sidecar"):
         with pytest.raises(ValueError, match="changed|sidecars"):
-            env["_verified_copy"](str(target), tmp_path, deadline)
+            env["_verified_copy"](str(target), tmp_path, deadline, verify_decompilation="metadata")
     else:
-        assert not env["_verified_copy"](str(target), tmp_path, deadline)["ok"]
+        assert not env["_verified_copy"](str(target), tmp_path, deadline, verify_decompilation="metadata")["ok"]
     assert target.read_bytes() == b"known good"
     assert not list(tmp_path.glob(".ida-save-*"))
 
@@ -492,3 +492,16 @@ def test_disabled_callback_declaration_never_rewrites_active_record():
         ti=types, re=__import__("re"), _IGNORED=__import__("re").compile(r"//.*")))
     assert preserve("#if 0\nstruct Existing { void (*Fn)(int wrong); };\n#endif\nstruct Real { int n; };", str) == []
     types.tinfo_t.assert_not_called()
+
+
+def test_idat_status_four_before_log_tail(tmp_path):
+    log = tmp_path / "idat.log"
+    log.write_bytes(b"x" * 65526 + b"Database initialization failed with error 4" + b"\n" * 8000)
+    assert database._status_four(log)
+    log.write_bytes(b"Database initialization failed with error 40")
+    assert not database._status_four(log)
+    token = b"initialization failed with error 4"
+    log.write_bytes(token.rjust(65536, b"_"))
+    assert database._status_four(log)
+    log.write_bytes(log.read_bytes() + b"0")
+    assert not database._status_four(log)

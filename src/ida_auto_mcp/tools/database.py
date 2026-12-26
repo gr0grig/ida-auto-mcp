@@ -244,10 +244,18 @@ def finish(out):
         ida_pro.qexit(0)
 if not ida_auto.auto_wait():
     finish(dict(reason="analysis_interrupted", error="Initial autoanalysis interrupted"))
+stage = "initial"
 def metadata():
-    return dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
-                functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
-                version=idaapi.get_kernel_version())
+    result = {}
+    for key, getter in (("functions", ida_funcs.get_func_qty), ("segments", ida_segment.get_segm_qty),
+                        ("version", idaapi.get_kernel_version), ("module", ida_nalt.get_root_filename),
+                        ("input_fingerprint", read_input_fingerprint)):
+        try:
+            result[key] = getter()
+        except Exception as exc:
+            finish(dict(result, reason="metadata_read_failed", stage=stage, field=key,
+                        error=f"{stage} metadata read failed for {key}: {type(exc).__name__}"))
+    return result
 out = metadata()
 try:
     with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
@@ -265,6 +273,7 @@ except Exception as exc:
     out["sample_error"]=str(exc)
 if not ida_auto.auto_wait():
     finish(dict(reason="analysis_interrupted", error="Final autoanalysis interrupted"))
+stage = "final"
 out["stable_metadata"] = metadata() == {k: out[k] for k in ("input_fingerprint", "module", "functions", "segments", "version")}
 finish(out)
 """
@@ -297,20 +306,43 @@ def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=N
         data["attempts"] = attempt
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed during verification. Retry after saving.")
-        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments", "unstable_metadata", "initialization_failed"}
+        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments",
+                "unstable_metadata", "initialization_failed", "metadata_read_failed", "digest_algorithm_changed"}
                 or time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline):
             return data
         previous = {k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
-                                         "segments", "checked", "mismatches", "stable_metadata") if k in data}
+                                         "segments", "checked", "mismatches", "stable_metadata",
+                                         "stage", "field", "open_evidence", "exit_code") if k in data}
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+
+
+def _status_four(file):
+    if not file.exists():
+        return False
+    previous = b""
+    with file.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            text = previous + chunk
+            match = re.search(rb"initialization failed with error 4\b", text, re.I)
+            if match and match.end() < len(text):
+                return True
+            previous = text[-64:]
+    return previous.lower().endswith(b"initialization failed with error 4")
 
 
 def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
     with tempfile.TemporaryDirectory(prefix="ida-verify-") as directory:
         tmp = Path(directory)
         copied = tmp / ("verify" + path.suffix)
+        from ..identity import open_evidence
         before = path.stat()
-        shutil.copyfile(path, copied)
+        source_evidence = open_evidence(path)
+        try:
+            shutil.copyfile(path, copied)
+        except OSError as exc:
+            return dict(ok=False, reason="copy_failed", open_evidence=dict(source=source_evidence),
+                        error=f"Cannot copy snapshot: {type(exc).__name__}. {source_evidence['detail']}")
+        copy_evidence = open_evidence(copied)
         after = path.stat()
         if before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
             raise ValueError("IDB changed while copying. Retry after saving.")
@@ -349,15 +381,17 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
                     stream.seek(max(0, file.stat().st_size - 3000))
                     return stream.read().decode("utf-8", "replace")
             logs = dict(log_tail=tail(log), console_tail=tail(console))
-            if not timed_out and "initialization failed with error 4" in " ".join(logs.values()).lower():
-                from ..identity import database_open_diagnostic
+            if not timed_out and any(_status_four(f) for f in (log, console)):
+                evidence = dict(source=source_evidence, packed_copy=copy_evidence,
+                                after_attempt=open_evidence(copied))
                 return dict(ok=False, reason="initialization_failed", exit_code=proc.returncode,
-                            error="idat initialization error 4. " + database_open_diagnostic(copied), **logs)
+                            open_evidence=evidence, error="idat initialization error 4. "
+                            + copy_evidence["detail"], **logs)
             return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
                         reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
                         exit_code=proc.returncode, **logs)
         data = json.loads(result.read_text(encoding="utf-8"))
-        if data.get("reason") == "analysis_interrupted":
+        if data.get("reason") in {"analysis_interrupted", "metadata_read_failed"}:
             return dict(data, ok=False)
         if data.get("stable_metadata") is not True:
             return dict(data, ok=False, reason="unstable_metadata", error="IDB root or counts changed during verification")
@@ -367,6 +401,9 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
             return dict(data, ok=False, reason="missing_digest", error="No valid stored input digest in the reopened IDB")
         if not (data.get("module") or "").strip():
             return dict(data, ok=False, reason="missing_module", error="Empty root module name in the reopened IDB")
+        if expected and expected[0]["algorithm"] != data["input_fingerprint"]["algorithm"]:
+            return dict(data, ok=False, reason="digest_algorithm_changed",
+                        error="Stored digest algorithm differs from reference. Cannot compare identities.")
         if expected and (data["input_fingerprint"], data["functions"]) != expected:
             return dict(data, ok=False, error="Input identity or function count differs from reference")
         if decompilation and not data.get("decompilation", {}).get("ok"):

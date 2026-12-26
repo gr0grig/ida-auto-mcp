@@ -198,3 +198,10 @@ def database_open_diagnostic(path):
     except OSError as exc:
         return f"unreadable_file: {exc}"
     return "undetermined: no header or sharing error detected. Check IDA compatibility and verify a fresh packed copy."
+
+
+def open_evidence(path):
+    """Report only observations made at this point in the open sequence."""
+    detail = database_open_diagnostic(path)
+    code, sep, _ = detail.partition(":")
+    return dict(reason=code.replace(" ", "_") if sep else "unsupported_path", detail=detail)

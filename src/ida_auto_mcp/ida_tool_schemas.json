@@ -3272,7 +3272,7 @@
   },
   {
     "name": "idb_save",
-    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot with size and SHA-256.\n    Snapshots replace the destination only after a matching idat reopen check.\n    Reports physical size mismatches for typed data items in the IDB.",
+    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot with size and SHA-256.\n    Snapshots replace the destination only after a matching idat reopen check.\n    Default all verifies every decompilation. Allow enough time for two passes in each process.\n    For a faster or non-decompilable backup explicitly select sample or metadata.\n    Reports physical size mismatches for typed data items in the IDB.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3290,7 +3290,7 @@
         },
         "verify_decompilation": {
           "type": "string",
-          "description": "Snapshot comparison: sample (up to 8 entries), all (require every function), or metadata (no Hex-Rays)."
+          "description": "Snapshot comparison: all (default, require every function), sample (up to 8 entries), or metadata (no Hex-Rays)."
         }
       },
       "required": []

@@ -438,3 +438,16 @@ def test_status4_only_retries_same_clean_snapshot(tmp_path, tmp_registry, monkey
         assert result["instance_id"] == "abcd" and result["worker_restarted"]
     if check.called:
         assert result["reason"] == ("packed_copy_opens" if case == "opens" else "packed_copy_rejected")
+
+def test_status4_after_empty_root_retains_both_attempts(tmp_registry, tmp_path):
+    path = tmp_path / "input.i64"
+    path.write_bytes(b"IDA2" + bytes(28))
+    manager = IdalibManager(tmp_registry)
+    with patch.object(manager, "_spawn_worker", side_effect=[
+        dict(error="missing root", _empty_snapshot=True),
+        dict(error="status 4", _packed_open=True),
+    ]), patch.object(manager, "_diagnose_packed") as diagnose:
+        result = manager.spawn_session(str(path))
+    assert result["first_attempt"] == {"error": "missing root"}
+    assert result["attempts"] == 2 and result["native_status"] == 4
+    diagnose.assert_called_once()

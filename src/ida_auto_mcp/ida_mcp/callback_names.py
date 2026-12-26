@@ -3,6 +3,8 @@ import re
 
 import ida_typeinf as ti
 
+from .compat import parse_type
+
 # Only rewrite ordinary, directly declared function pointers. The C parser
 # validates the complete record first and remains authoritative for all types.
 _RECORD = re.compile(r"\b(?:struct|union)\s+([\w$:]+)\s*\{([^{}]*)\}\s*;", re.S)
@@ -23,7 +25,7 @@ def _signature(field):
 
 
 def preserve_names(source, quote):
-    if not hasattr(ti, "PT_QUOTED_NAMES") or "*" not in source:
+    if "*" not in source:
         return []
     reports = []
     clean = _IGNORED.sub(" ", source)
@@ -53,8 +55,8 @@ def preserve_names(source, quote):
                 continue
             # Parsing the same declarator as a function retains the names.
             # Copy names only, never replace the ABI with a newly inferred one.
-            fn = ti.tinfo_t()
-            if not ti.parse_decl(fn, None, decl, ti.PT_SIL | ti.PT_QUOTED_NAMES):
+            fn = parse_type(decl, quoted_names=True)
+            if fn is None:
                 continue
             names, actual = ti.func_type_data_t(), _signature(member.type)
             if not fn.get_func_details(names) or len(names) != len(actual):

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.16](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.17](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -44,7 +44,7 @@ These are development builds. Restart the central server and reopen IDA workers 
 
 - [Data item protection](../src/ida_auto_mcp/ida_mcp/data_guard.py) watches structures undefined during set_type, declare_type, rename_field, apply_annotations and py_eval. A surviving identical declaration over a new isolated DWORD or QWORD can be restored using the original physical structure ID, including RVA layouts. Conflicting annotations, types or items block automatic repair. Inspect data_integrity and partial. This does not roll back arbitrary Python code, repair a pre-existing split or monitor edits outside these calls.
 - [idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) stages independent snapshots beside the target and checks a disposable copy with the corresponding idat before replacement. The source module, digest and function count must agree. Old backups survive a failed check. Unpacked destination sidecars prevent replacement. Use timeout_sec to budget the entire operation. An in-place save still uses the active IDA session.
-- [Verification](../src/ida_auto_mcp/tools/database.py) reads metadata before and after the sample, retrying incomplete or inconsistent roots once within the same deadline. [Initialization error 4](../src/ida_auto_mcp/identity.py) reports observable header, section, sidecar or Windows sharing issues. An undetermined cause requires separate investigation. Successful verification does not guarantee identical decompiler guesses.
+- [Verification](../src/ida_auto_mcp/tools/database.py) reads metadata before and after comparison, retrying incomplete or inconsistent roots once within the same deadline. [Initialization error 4](../src/ida_auto_mcp/identity.py) reports observable header, section, sidecar or Windows sharing issues. An undetermined cause requires separate investigation. Successful verification does not guarantee identical decompiler guesses.
 
 ## 1.7 - shared stdio clients
 
@@ -95,7 +95,7 @@ The original damaged snapshots from incidents 12 and 44 had been deleted. Reprod
 
 ## 1.11 - snapshot comparisons and startup recovery
 
-[idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) accepts verify_decompilation for independent copies. The default sample compares up to eight evenly spaced functions. Inspect verification.decompilation for status, compared, unavailable and examples. Choose all with a sufficient timeout to require every decompilation, or metadata to skip Hex-Rays. [Comparison](../src/ida_auto_mcp/snapshot_sample.py) includes pseudocode, local storage, types, names and warnings. It compares expression and instruction order, addresses and typed expressions alongside printed tokens. It normalizes line wrapping, optional braces, Boolean and null spellings outside strings and comments. A failed comparison leaves the previous backup unchanged.
+[idb_save](../src/ida_auto_mcp/ida_mcp/api_core.py) accepts verify_decompilation for independent copies. The default all mode compares every function. Allow enough time for two complete passes. An unavailable decompilation blocks publication in this mode. Inspect verification.decompilation for status, compared, unavailable and examples. Choose sample for up to eight evenly spaced functions, or metadata to skip Hex-Rays. [Comparison](../src/ida_auto_mcp/snapshot_sample.py) includes pseudocode, local storage, types, names and warnings. It compares expression and instruction order, addresses and typed expressions alongside printed tokens. It normalizes line wrapping, optional braces, Boolean and null spellings outside strings and comments. A failed comparison leaves the previous backup unchanged.
 
 [idb_verify](../src/ida_auto_mcp/tools/database.py) retains first_attempt on retry, including module, fingerprint, segment and function counts and sample results. [Headless startup](../src/ida_auto_mcp/idalib_manager.py) retries an ambiguous native status 4 once on an unchanged packed file. A second ambiguous rejection triggers an isolated idat probe within the startup budget. A successful probe never substitutes the disposable copy for the requested session. Native failures with evidence of a lock, working files or truncation do not trigger recovery.
 
@@ -161,3 +161,7 @@ The [incident suite](../tests/test_review_10_cases.py) ran on disposable copies 
 ## 1.16 - callback parameter names
 
 [declare_type](../src/ida_auto_mcp/ida_mcp/api_types.py) parses direct C function pointer members a second time as ordinary functions to recover their parameter names. The [binding check](../src/ida_auto_mcp/ida_mcp/callback_names.py) preserves the original pointer and function details, checks the complete record layout and reads the names back. Check callback_names for verified counts. This covers named structs and unions without inline nested definitions. [Tests](../tests/test_review_10_cases.py) reopen the 13-member table and check all 39 argument names. [Additional incident tests](../tests/test_report_sources.py) use disposable copies of the original report databases or surviving backups.
+
+## 1.17 — snapshot verification and startup evidence
+
+A separate backup now uses full verification by default. Saving in place does not run a full scan. Verification retains the failing metadata field and phase across a bounded retry. Repeated status 4 errors include observations from both launches and a separate probe when the input is unchanged and the remaining time allows it. A native status alone cannot identify the cause. The tests cover all 3,904 functions in the saved scan case, a change outside the eight-entry sample and injected read failures in both phases.

@@ -333,6 +333,10 @@ class IdbHooks(idaapi.IDB_Hooks):
         clear = getattr(self.plugin.mcp_server, "clear_python_contexts", None)
         if clear:
             clear()
+        sync = sys.modules.get("ida_auto_mcp.ida_mcp.sync")
+        clear_history = getattr(sync, "clear_integrity_history", None)
+        if clear_history:
+            clear_history()
         self.plugin.stop_server()
         return 0
 

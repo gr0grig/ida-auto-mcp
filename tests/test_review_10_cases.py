@@ -133,7 +133,7 @@ def test_idat_digest(copy_case, monkeypatch):
     sample = [dict(addr="0x180069d50", name="lnsrch"), dict(addr="0x18004d300", name="cpoly")]
     with live_session(path, load_exports=False) as c:
         assert c.call("idb_save")["ok"]
-        saved = c.call("idb_save", path=str(target), timeout_sec=240)
+        saved = c.call("idb_save", path=str(target), verify_decompilation="sample", timeout_sec=240)
         assert saved["ok"] and saved["verification"]["ok"] and saved["verification"]["stable_metadata"], saved
         assert saved["verification"]["decompilation"]["compared"] == 8
         # Both root reads are empty in the first process only. Keep real
@@ -215,7 +215,7 @@ def test_busy_scan_from_second_client(copy_case):
 
 def test_integrity_on_split_metadata(copy_case, tmp_path):
     with live_session(copy_case("rtti_items_split"), load_exports=False) as c:
-        saved = c.call("idb_save", path=str(tmp_path / "verified.i64"))
+        saved = c.call("idb_save", path=str(tmp_path / "verified.i64"), verify_decompilation="sample")
         assert saved["ok"] and saved["data_integrity"]["complete"], saved
         assert saved["data_integrity"]["mismatches"] >= 42, saved["data_integrity"]
 
@@ -427,7 +427,7 @@ print(v.name, bool(v.has_user_type))"""
         local = next(v for v in c.call("list_locals", addr=addr)["locals"] if v["name"] == "targetArray")
         assert local["type"] == "Gambit::Collections::Array *"
         target = path.with_name("backup.i64")
-        assert c.call("idb_save", path=str(target))["ok"]
+        assert c.call("idb_save", path=str(target), verify_decompilation="sample")["ok"]
         expected = [dict(addr=addr, prototype="void __fastcall(Gambit::Collections::Array *targetArray)",
                          locals=[dict(local_id=renamed["local_id"], type=local["type"], name="targetArray")])]
         verified = database.dispatch(c.server.router, "idb_verify", dict(
@@ -588,6 +588,8 @@ def test_truncated_snapshot_diagnostic(copy_case, persistent):
     if "instance_id" in result:
         manager.close_session(result["instance_id"])
     assert "returned 4" in result.get("error", "") and "truncated_section" in result["error"], result
+    assert result["native_status"] == 4 and result["attempts"] == 1
+    assert result["open_evidence"]["before"]["reason"] == "truncated_section"
 
 
 def test_sdk_initialize_and_call_on_report_database(copy_case, tmp_path):
@@ -696,7 +698,7 @@ def test_all_snapshot_decompilations(copy_case):
     path = copy_case("scan_nondet_pass3_vs_pass4")
     target = path.with_name("chk.i64")
     with live_session(path, load_exports=False) as c:
-        saved = c.call_result("idb_save", path=str(target), verify_decompilation="all", timeout_sec=900)
+        saved = c.call_result("idb_save", path=str(target), timeout_sec=900)
         assert saved["ok"], str(saved)[:1600]
         audit = saved["verification"]["decompilation"]
         assert audit["compared"] == audit["total"] == 3904 and not audit["mismatches"]
@@ -720,6 +722,8 @@ def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch
     monkeypatch.setattr(manager, "_spawn_worker", native)
     result = manager.spawn_session(str(path), timeout=120)
     assert native.call_count == 2 and result["reason"] == "packed_copy_opens", result
+    assert result["first_attempt"]["native_status"] == result["native_status"] == 4
+    assert result["attempts"] == 2 and "after" in result["first_attempt"]["open_evidence"]
     assert result["probe"]["ok"] and "instance_id" not in result
     assert snapshot_stamp(path) == before
 
@@ -918,7 +922,7 @@ def test_sibling_argument_overrides(copy_case, operation):
         signature = c.python(f"print(idc.get_type({addr}))")
         assert all(v["name"] in signature for v in before), signature
         target = path.with_name("backup.i64")
-        assert c.call("idb_save", path=str(target))["ok"]
+        assert c.call("idb_save", path=str(target), verify_decompilation="sample")["ok"]
         expected = [dict(addr=addr, prototype=signature, locals=[dict(local_id=key, name=name, type=ty)
                                           for key, name, ty in bindings(before)])]
         result = database.dispatch(c.server.router, "idb_verify", dict(
@@ -944,7 +948,7 @@ def test_preserve_stored_names_and_mixed_rename(copy_case):
         assert len(mixed) == 2 and all(r["ok"] and r["name_after"] == r["new"] for r in mixed), mixed
         assert mixed[0]["prototype_synced"]
         target = path.with_name("mixed.i64")
-        assert c.call("idb_save", path=str(target))["ok"]
+        assert c.call("idb_save", path=str(target), verify_decompilation="sample")["ok"]
         expected = [dict(addr=addr, locals=[dict(local_id=r["local_id"], name=r["new"]) for r in mixed])]
         result = database.dispatch(c.server.router, "idb_verify", dict(
             path=str(target), instance_id=c.instance, expected=expected, timeout=240))
@@ -1135,3 +1139,37 @@ def test_52_large_caller_budget(copy_case):
         assert "33126" in row["error"] and "caller" in row["error"]
         assert before == c.python("print(idc.get_type(0x1801bdbb0))")
         assert not c.call("operation_status")["operations"]
+
+
+@pytest.mark.parametrize("stage", ["initial", "final", "algorithm"])
+def test_verify_root_fault(copy_case, monkeypatch, stage):
+    from ida_auto_mcp.tools import database
+
+    path = copy_case("ad_verify_nodigest")
+    with live_session(path, load_exports=False) as c:
+        target = path.with_name("backup.i64")
+        assert c.call("idb_save", path=str(target), verify_decompilation="sample")["ok"]
+        marker = path.with_name("one-fault")
+        fault = f"""
+from pathlib import Path
+marker = Path({str(marker)!r})
+if not marker.exists():
+    marker.touch()
+    if {stage!r} == "algorithm":
+        read_input_fingerprint = lambda: dict(algorithm="md5",digest="11"*16)
+    else:
+        def fail():
+            raise OSError("read failed")
+        ida_nalt.get_root_filename = fail
+"""
+        where = 'stage = "final"' if stage == "final" else 'stage = "initial"'
+        monkeypatch.setattr(database, "_VERIFY_SCRIPT", database._VERIFY_SCRIPT.replace(where, where + fault))
+        result = database.dispatch(c.server.router, "idb_verify", dict(
+            path=str(target), instance_id=c.instance, timeout=120))
+        assert result["ok"] and result["attempts"] == 2 and result["functions"] == 4232, result
+        first = result["first_attempt"]
+        if stage == "algorithm":
+            assert first["reason"] == "digest_algorithm_changed"
+        else:
+            assert first["reason"] == "metadata_read_failed" and first["field"] == "module"
+            assert first["stage"] == stage and first["segments"] == 5

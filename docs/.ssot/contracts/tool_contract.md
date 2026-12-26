@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.16
+Version: v1.17
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -19,7 +19,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - [Local names](../../../src/ida_auto_mcp/ida_mcp/local_names.py) distinguish explicit storage from inferred hints and default names. Use the argument flag for the role. The optional rename selector with position and expected_type requires an exact current type and rejects parameters and saved names. A vN string never authorizes positional fallback. [Prototype synchronization](../../../src/ida_auto_mcp/ida_mcp/api_types.py) verifies sibling overrides and mixed local renames after reapplying a function type.
 - [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Renaming or clearing an argument preserves its explicit type and verifies the stored signature and fresh bindings. Pending type propagation runs under the same record protection even when earlier analysis is queued. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
 
-- [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. Snapshot decompilation uses a bounded sample by default. The all mode requires matching fresh decompilations for every entry. Metadata mode omits this step. Inspect decompilation.status for skipped or partial sample coverage. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
+- [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. Snapshot decompilation requires matching fresh decompilations for every entry by default. Sample mode checks up to eight entries. Metadata mode omits this step. Inspect decompilation.status for skipped or partial sample coverage. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
 
 ## Worker SDK selection
 
