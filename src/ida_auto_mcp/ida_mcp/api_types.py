@@ -101,12 +101,47 @@ def _parser_diagnostics(text):
 
 _QUALIFIED = re.compile(
     r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x60[^\x60]*\x60|'
-    r"'(?:\\.|[^'\\])*'|(?P<name>\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+\b)", re.S)
+    r"'(?:\\.|[^'\\])*'|(?P<name>\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\b"
+    r"(?:<(?:[^<>{};]|<[^<>{};]*>)*>)?)", re.S)
 
 
 def _quote_qualified(text):
-    """Use IDA's quoted type grammar without changing comments or literals."""
-    return _QUALIFIED.sub(lambda m: chr(96) + m[0] + chr(96) if m["name"] else m[0], text)
+    """Use IDA quoted identifiers without changing comments or literals."""
+    def quote(m):
+        name = m["name"]
+        if name and ("::" in name or "<" in name or
+                     (name == "this" and re.match(r"\s*[,)]", text[m.end():]))):
+            return chr(96) + name + chr(96)
+        return m[0]
+    return _QUALIFIED.sub(quote, text)
+
+
+def _declaration_hint(text):
+    words = [m for m in _QUALIFIED.finditer(text) if m["name"]]
+    for m in words:
+        if m[0] == "this" and re.match(r"\s*[,)]", text[m.end():]):
+            return " Parameter name 'this' is reserved. Use 'self' or omit it."
+    for m in words:
+        if ("::" in m[0] or "<" in m[0]) and not re.match(r"\s*[{;]", text[m.end():]):
+            if not ida_typeinf.tinfo_t().get_named_type(None, m[0]):
+                return (f" Unresolved referenced type {m[0]} at line {text.count(chr(10), 0, m.start())+1}, "
+                        f"column {m.start()-text.rfind(chr(10), 0, m.start())}.")
+    for m in words:
+        if "<" in m[0]:
+            return f" Check template type {m[0]} and its exact spelling in Local Types."
+    return ""
+
+
+def _skip_existing_forwards(text):
+    lines = []
+    skipped = []
+    for line in text.splitlines(keepends=True):
+        m = re.fullmatch(r"\s*(?:struct|union|class)\s+(\w+(?:::\w+)+)\s*;\s*", line)
+        if m and ida_typeinf.tinfo_t().get_named_type(None, m[1]):
+            skipped.append(m[1])
+            line = "\n"
+        lines.append(line)
+    return "".join(lines), skipped
 
 
 @tool
@@ -151,7 +186,11 @@ def declare_type(
                             any(ida_typeinf.tinfo_t().get_named_type(name + suffix)
                                 for suffix in ("_vtbl", "_vftable", "_vtable", "_vtbl_t"))):
                         raise IDAError(f"Protected {name} and its existing vtable. Use preserve_vtables or explicitly pass replace_cppobj.")
-            quoted = _quote_qualified(decl)
+            source, skipped = _skip_existing_forwards(decl)
+            quoted = _quote_qualified(source)
+            if skipped and not source.strip():
+                results.append(dict(decl=decl, ok=True, skipped_forwards=skipped))
+                continue
             if language in ("c", "c++") and quoted != decl and hasattr(ida_typeinf, "HTI_QUOTED_NAMES"):
                 errors = ida_typeinf.parse_decls(None, quoted, None,
                     ida_typeinf.HTI_DCL | ida_typeinf.HTI_QUOTED_NAMES |
@@ -184,11 +223,7 @@ def declare_type(
                     {"decl": decl, "ok": False, "error_count": errors, "block": len(results),
                      "error": f"Failed to parse block {len(results)} (error count: {errors}). Earlier declarations may have been installed."}
                 )
-                if quoted != decl:
-                    match = next(m for m in _QUALIFIED.finditer(decl) if m["name"])
-                    results[-1]["error"] += (f" Qualified name {match[0]} at line {decl.count(chr(10), 0, match.start())+1}, "
-                                             f"column {match.start()-decl.rfind(chr(10), 0, match.start())}. "
-                                             "Check that referenced types exist and the parser supports qualified names.")
+                results[-1]["error"] += _declaration_hint(decl)
                 if language == "c":
                     try:
                         results[-1]["suspect_declarations"] = _parser_diagnostics(decl)
@@ -199,6 +234,8 @@ def declare_type(
                         results[-1]["diagnostic_error"] = str(exc)
             else:
                 results.append({"decl": decl, "ok": True})
+            if skipped:
+                results[-1]["skipped_forwards"] = skipped
         except Exception as e:
             results.append({"decl": decl, "error": str(e)})
 
@@ -206,12 +243,12 @@ def declare_type(
         _invalidate_type_users()
     for i, check in enumerate(checks or []):
         row = results[i]
-        if check and row.get("ok"):
-            row.update(block=i, parsed=True)
+        if check and (row.get("ok") or row.get("error_count")):
+            row.update(block=i, parsed=bool(row.get("ok")))
             try:
                 row["layout"] = layout = _verify_layout(check)
                 if layout["mismatches"]:
-                    row.update(ok=False, error=". ".join(layout["mismatches"]))
+                    row.update(ok=False, error=" ".join(filter(None, [row.get("error"), ". ".join(layout["mismatches"])])))
             except (IDASyncError, CancelledError):
                 raise
             except Exception as exc:
@@ -481,9 +518,10 @@ def list_locals(
     vars_ = cf.get_lvars()
     end = min(len(vars_), offset + count)
     rows = []
+    visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == ida_hexrays.cot_var}
     for i in range(offset, end):
         var = vars_[i]
-        rows.append(dict(_local_row(cf.entry_ea, var), position=i))
+        rows.append(dict(_local_row(cf.entry_ea, var), position=i, visible=bool(var.is_arg_var or i in visible)))
     return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
             "next_offset": end if end < len(vars_) else None}
 
@@ -615,17 +653,17 @@ def split_stack_local(
     preview: Annotated[bool, "Return the verified result and restore the original settings"] = False,
     use_offset: Annotated[int, "First ctree occurrence on each preview page"] = 0,
     use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
-    boundary: Annotated[str, "assignment, constructor or argument_home"] = "assignment",
-    new_type: Annotated[str,"Optional second type for an argument home or constructor split"] = "",
+    boundary: Annotated[str, "assignment, constructor, first_store or argument_home"] = "assignment",
+    new_type: Annotated[str,"Second type for argument_home or constructor. Required aggregate type for first_store."] = "",
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
-    Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
+    Use first_store with new_type for a field-wise lifetime beginning at byte zero. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
     An unconfirmed split and a preview restore all prior local settings.
     """
-    if boundary in ("constructor", "argument_home"):
+    if boundary in ("constructor", "argument_home", "first_store"):
         from .api_workflow import _split_storage
 
         return _split_storage(addr, local, at, preview, boundary, new_type)
@@ -750,7 +788,7 @@ def _set_local_type(ea, edit):
                              f"Requested {tif} ({tif.get_size()} bytes). Observed {observed}.")
         return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
                 "local_id": local_id(ea, current[0]), "name_before": name_before,
-                "name_after": current[0].name}
+                "name_after": current[0].name, **_argument_status(fresh, current[0])}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)
@@ -1217,31 +1255,59 @@ def same_signature(current, wanted):
             and [(a.name,str(a.type)) for a in old] == [(a.name,str(a.type)) for a in new])
 
 
+def _argument_status(cf, var):
+    """Report differences without implicitly changing a caller-visible ABI."""
+    if not var.is_arg_var:
+        return {}
+    stored = ida_typeinf.tinfo_t()
+    args = ida_typeinf.func_type_data_t()
+    key = local_id(cf.entry_ea, var)
+    positions = [i for i, idx in enumerate(cf.argidx) if local_id(cf.entry_ea, cf.get_lvars()[idx]) == key]
+    if (len(positions) == 1 and ida_nalt.get_tinfo(stored, cf.entry_ea)
+            and stored.get_func_details(args) and len(args) == len(cf.argidx)):
+        arg = args[positions[0]]
+        if arg.name == var.name and arg.type.equals_to(var.type()):
+            return dict(prototype_synced=True)
+    return dict(prototype_synced=False, prototype_hint="Review this function edit and submit it to set_type to sync.",
+                prototype_edit=dict(kind="function", addr=hex(cf.entry_ea), signature=str(cf.type),
+                                    preserve_locals=True, verify_locals=True))
+
+
 def _carry_argument_names(ea, wanted, lost):
-    # Explicit names in the requested prototype win. Never copy by index
-    # across a changed argument layout or hidden-parameter boundary.
     old, new = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
-    if not (cf.type.get_func_details(old) and wanted.get_func_details(new)
-            and len(old) == len(new) == len(cf.argidx) and compat.SDK.calling_convention(old) == compat.SDK.calling_convention(new)):
-        return []
+    if not (cf.type.get_func_details(old) and wanted.get_func_details(new) and len(old) == len(cf.argidx)):
+        raise ValueError("Cannot verify current argument bindings")
+    stored, args = ida_typeinf.tinfo_t(), ida_typeinf.func_type_data_t()
+    has_stored = ida_nalt.get_tinfo(stored, ea) and stored.get_func_details(args) and len(args) == len(old)
     used = {a.name for a in new if a.name}
     carried = []
+    def meaningful(name):
+        return bool(name and not re.fullmatch(r"a[0-9]+", name))
+
+    compatible = (len(old) == len(new)
+                  and compat.SDK.calling_convention(old) == compat.SDK.calling_convention(new))
     for i, idx in enumerate(cf.argidx):
         var = cf.get_lvars()[idx]
-        explicit = new[i].name and not re.fullmatch(r"a[0-9]+", new[i].name)
-        if (explicit and var.has_user_name and var.name and var.name != new[i].name
-                and not re.fullmatch(r"a[0-9]+", var.name)):
-            lost.append(dict(index=i, before=var.name, after=new[i].name))
-        if (explicit or not var.has_user_name or not var.name or var.name in used
-                or not old[i].type.equals_to(new[i].type)
-                or (old[i].flags | new[i].flags) & ida_typeinf.FAI_HIDDEN
-                or any(old[j].type.get_size() != new[j].type.get_size() for j in range(i))):
+        name = var.name
+        if not var.has_user_name and has_stored and meaningful(args[i].name):
+            name = args[i].name
+        if not meaningful(name):
             continue
-        new[i].name = var.name
-        used.add(var.name)
-        carried.append(dict(index=i,name=var.name))
+        proposed = new[i].name if i < len(new) else ""
+        if name == proposed:
+            continue
+        if (not compatible or meaningful(proposed) or name in used
+                or (old[i].flags | new[i].flags) & ida_typeinf.FAI_HIDDEN
+                or any((old[j].flags ^ new[j].flags) & ida_typeinf.FAI_HIDDEN
+                       or old[j].type.get_size() != new[j].type.get_size() for j in range(i))
+                or old[i].argloc.compare(new[i].argloc) != 0):
+            lost.append(dict(index=i, before=name, after=proposed))
+            continue
+        new[i].name = name
+        used.add(name)
+        carried.append(dict(index=i, name=name))
     if carried and not wanted.create_func(new):
         raise ValueError("Failed to preserve prototype argument names")
     return carried
@@ -1258,7 +1324,7 @@ def _capture_local_names(entries, protected=None):
                 key = local_id(entry, var)
                 rows.setdefault(key, []).append([var.name, str(var.type())])
                 if protected is not None and not var.is_arg_var and var.has_user_name and var.name:
-                    protected.setdefault(entry, {}).setdefault(key, []).append((var.name, var.width))
+                    protected.setdefault(entry, {}).setdefault(key, []).append((var.name, var.width, str(var.type())))
             snapshots[entry] = rows
         except (CancelledError, IDASyncError):
             raise
@@ -1267,7 +1333,7 @@ def _capture_local_names(entries, protected=None):
     return snapshots
 
 
-def _restore_protected(protected):
+def _restore_protected(protected, target):
     from .api_modify import _rename_local
     results = []
     for entry, saved in protected.items():
@@ -1278,12 +1344,17 @@ def _restore_protected(protected):
                 cf = decompile_checked(entry, fresh=True)
                 cf.get_pseudocode()
                 matches = [v for v in cf.get_lvars() if local_id(entry, v) == key]
-                if len(names) != 1 or len(matches) != 1 or matches[0].is_arg_var or matches[0].width != names[0][1]:
+                promoted = [v for v in cf.get_lvars() if entry == target and v.is_arg_var and v.is_reg1()
+                            and (v.name, v.width, str(v.type())) == names[0]
+                            and local_id(entry, v).rsplit(":", 1)[1] == key.rsplit(":", 1)[1]]
+                if len(names) == len(promoted) == 1 and not any(not v.is_arg_var for v in matches):
+                    row.update(status="retained", promoted_to_argument=True)
+                elif len(names) != 1 or len(matches) != 1 or matches[0].is_arg_var or matches[0].width != names[0][1]:
                     row["status"] = "missing_or_changed"
                 elif matches[0].name == names[0][0]:
                     row["status"] = "retained"
                 elif matches[0].has_user_name:
-                    row["status"] = "conflict"
+                    row.update(status="conflict", observed=matches[0].name)
                 else:
                     _rename_local(entry, key, names[0][0], clear_stale=True)
                     row["status"] = "restored"
@@ -1324,7 +1395,10 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
-    Function edits accept named C declarations and prototypes from export_funcs.
+    Function edits accept anonymous prototypes and qualified constructor and destructor declarations.
+    With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.
+    Check rolled_back_by for the zero-based failing edit. Local argument edits report prototype_synced
+    and may return a suggested prototype_edit to review before submitting to set_type.
     To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
     type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
@@ -1348,15 +1422,20 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
         def checked():
             rows.extend(_edit_types(edits))
-            if any(not row.get("ok") for row in rows):
-                raise IDAError("Protected type edit failed")
+            for index, row in enumerate(rows):
+                if not row.get("ok"):
+                    raise IDAError(f"Protected batch failed at item {index}: {row.get('error') or 'verification failed'}")
 
         state = _undoable({}, checked)
         if not rows and edits:
             rows = [dict(edit=e, ok=False, error=state.get("reason", "Missing verification result")) for e in edits]
+        cause = next((i for i, r in enumerate(rows) if not r.get("ok")), None)
         for row in rows:
             if not state["applied"]:
+                row.pop("stored_signature", None)
                 row.update(ok=False, rolled_back=state.get("rolled_back",False), error=row.get("error") or state["reason"])
+                if state.get("rolled_back"):
+                    row.update(applied=False, rolled_back_by=cause)
             else:
                 row["undo_token"] = state["undo_token"]
         return rows
@@ -1509,13 +1588,24 @@ def _edit_types(edits):
                     if not row["stored_signature"] or not stored.equals_to(tif):
                         row.update(ok=False, error="Applied function signature differs on readback")
                     if protected is not None:
-                        row["preserved_locals"] = _restore_protected(protected)
+                        row["preserved_locals"] = _restore_protected(protected, func.start_ea)
                         row["preserved_arguments"] = carried
                         row["lost_names"] = lost
-                        if any(v["status"] not in ("retained","restored") for v in row["preserved_locals"]):
-                            row.update(ok=False,error="Could not preserve all caller local bindings")
-                        if carried and not same_signature(stored,tif):
-                            row.update(ok=False,error="Argument name readback failed")
+                        blocked = next((v for v in row["preserved_locals"]
+                                        if v["status"] not in ("retained", "restored")), None)
+                        if blocked:
+                            row.update(ok=False, error=f"Cannot preserve {blocked['expected']} at "
+                                       f"{blocked['local_id']}: {blocked['status']}")
+                        actual, expected = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
+                        if (not stored.get_func_details(actual) or not tif.get_func_details(expected)
+                                or len(actual) != len(expected)):
+                            row.update(ok=False, error="Cannot verify stored arguments")
+                        else:
+                            for i, arg in enumerate(expected):
+                                if arg.name and actual[i].name != arg.name:
+                                    row.update(ok=False, error=f"Argument {i} readback failed: expected "
+                                               f"{arg.name!r}, observed {actual[i].name!r}")
+                                    break
                     if baseline:
                         row.update(local_comparison=_compare_local_names(baseline), more_callers=more_callers)
                 results.append(row)
@@ -1543,7 +1633,11 @@ def _edit_types(edits):
                 if edit.get("preview"):
                     results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
                     continue
+                old_name = idc.get_name(ea) if ida_bytes.has_user_name(ida_bytes.get_flags(ea)) else ""
                 applied, reference_slot = _apply_global_tinfo(ea, tif)
+                if old_name and idc.get_name(ea) != old_name:
+                    from .api_modify import _set_symbol_name
+                    _set_symbol_name(ea, old_name)
                 saved_type = ida_typeinf.tinfo_t()
                 has_type = ida_nalt.get_tinfo(saved_type, ea)
                 physical = ida_bytes.get_item_size(ea)
@@ -1568,6 +1662,9 @@ def _edit_types(edits):
                     "ok": verified,
                     "error": None if verified else "Could not verify the requested global type",
                 }
+                if old_name and result["name"] != old_name:
+                    result.update(ok=False, name_changed={"from": old_name, "to": result["name"]},
+                                  error="Could not restore the user-defined global name")
                 if verified and reference_slot is not None:
                     result["preserved_reference_at"] = hex(reference_slot)
                     if size != physical:

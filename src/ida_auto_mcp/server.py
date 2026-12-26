@@ -186,7 +186,7 @@ def _write_summary(name, value, limit, cache_id):
         for i, row in enumerate(rows):
             edit = row.get("edit") or {}
             item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
-            for k in ("stored_signature", "error", "name", "rolled_back", "applied", "local_id", "name_after"):
+            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "name_after", "prototype_synced", "name_changed"):
                 if row.get(k) is not None:
                     item[k] = row[k]
             if "local_comparison" in row:
@@ -195,13 +195,20 @@ def _write_summary(name, value, limit, cache_id):
                     changed=sum(x.get("changes_total", 0) for x in changes), errors=sum("error" in x for x in changes))
             summary.append(item)
         if summary:
+            unsynced = sum(r.get("prototype_synced") is False for r in rows)
+            if unsynced:
+                meta["unsynced"] = unsynced
             summary[0].update(meta, total=len(rows))
             if len(_json_text(summary)) > limit:
-                summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}))
+                summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}),
+                                **({"error": str(v["error"])[:100]} if v.get("error") else {}),
+                                **({"prototype_synced": False} if v.get("prototype_synced") is False else {}),
+                                **({"rolled_back_by": v["rolled_back_by"]} if "rolled_back_by" in v else {}))
                            for i, v in enumerate(summary)]
                 if len(_json_text(summary)) > limit:
                     summary = [dict(meta, total=len(rows), succeeded=sum(v["ok"] for v in summary),
-                                    failed_indices=[v["index"] for v in summary if not v["ok"]][:20])]
+                                    failed_indices=[v["index"] for v in summary if not v["ok"]][:20],
+                                    first_error=next((v["error"] for v in summary if v.get("error")), None))]
         return {"result": summary} if isinstance(value, dict) else summary
     if not isinstance(value, dict):
         return None
@@ -210,8 +217,10 @@ def _write_summary(name, value, limit, cache_id):
     for k, rows in value.items():
         if isinstance(rows, list):
             summary[k + "_total"] = len(rows)
+            if k == "local":
+                summary["unsynced"] = sum(isinstance(r, dict) and r.get("prototype_synced") is False for r in rows)
             budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
-            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error")
+            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error", "prototype_synced")
                         if key in r} for r in rows if isinstance(r, dict)]
             if budget > 2:
                 page = _schema_preserving_preview(reduced, budget)
@@ -397,6 +406,7 @@ class IdaAutoMcpServer:
 
             # Management tools (local)
             if name == "list_instances":
+                cleanup_stale_instances(self.registry)
                 if not self.registry.list_instances():
                     rediscover_instances(self.registry)
                 result = management.list_instances()

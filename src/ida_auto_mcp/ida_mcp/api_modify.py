@@ -515,7 +515,11 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     cf.get_pseudocode()
     variables = {}
     names = {}
-    for var in cf.get_lvars():
+    visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == h.cot_var}
+    hidden = set()
+    for pos, var in enumerate(cf.get_lvars()):
+        if not var.is_arg_var and not var.name and pos not in visible:
+            hidden.add(local_id(ea, var))
         key = local_id(ea, var)
         variables[key] = var if key not in variables else None
         if var.name:
@@ -529,6 +533,9 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         if not old or var is None:
             row.update(error=f"Expected one current local for {old!r}. Refresh list_locals with a fresh ctree.",
                        candidates=[dict(name=n, local_id=k) for n, k in list(names.items())[:12] if k])
+            continue
+        if key in hidden and new:
+            row.update(error="Unnamed local is not visible in pseudocode. Use saved_local_names for storage only.")
             continue
         if not isinstance(new, str) or has_subscript_in_name(new):
             row.update(error="A local name cannot contain square brackets. Use set_type for an array.")
@@ -592,7 +599,28 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         failed = [key for key, name in wanted.items()
                   if actual.get(key) is None or (name and actual[key] != name)]
         if failed:
-            raise ValueError(f"Fresh pseudocode did not confirm {len(failed)} names including {failed[:3]}. Restored this function.")
+            # Retry only verified locators from the original vector. Never
+            # reinterpret a regenerated automatic name as a different local.
+            h.save_user_lvar_settings(ea, previous)
+            h.mark_cfunc_dirty(ea)
+            verified = True
+            retry = []
+            for row in rows:
+                key = row.get("local_id")
+                if key in failed:
+                    observed = actual.get(key)
+                    collision = next((k for k, n in actual.items() if n == wanted[key] and k != key), None)
+                    row.update(observed_name=observed, error=f"Fresh pseudocode did not confirm {wanted[key]!r} "
+                               f"at {key}. Observed {observed!r}. " +
+                               (f"Name used by {collision}" if collision else "Binding hidden or regenerated."))
+                elif key in wanted:
+                    retry.append(dict(old=key, new=row["new"], ok=False))
+            if retry:
+                _rename_local_group(ea, retry, suffix_conflicts, clear_stale)
+                for row, retried in zip((r for r in rows if r.get("local_id") in wanted
+                                         and r["local_id"] not in failed), retry):
+                    row.update(retried, old=row["old"])
+            return
         if "" in reserved:
             check = h.lvar_uservec_t()
             h.restore_user_lvar_settings(check, ea)
@@ -601,10 +629,12 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
                     s.name and s.ll.defea == variables[key].defea and
                     s.ll.location.compare(variables[key].location) == 0 for s in check.lvvec)):
                     raise ValueError(f"Hex-Rays still renders {actual[key]!r} after clearing the saved name")
-        verified = True
+        from .api_types import _argument_status
+        status = {local_id(ea, v): _argument_status(fresh, v) for v in fresh.get_lvars() if v.is_arg_var}
         for row in rows:
             if "local_id" in row:
-                row.update(ok=True, error=None, name_after=actual[row["local_id"]])
+                row.update(ok=True, error=None, name_after=actual[row["local_id"]], **status.get(row["local_id"], {}))
+        verified = True
     finally:
         if not verified:
             h.save_user_lvar_settings(ea, previous)
@@ -615,7 +645,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 @idasync
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale removes only colliding saved names with no live local."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -719,6 +749,17 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
         for ea, group in groups.items():
             try:
                 _rename_local_group(ea, group, suffix_conflicts, clear_stale)
+                if any("candidates" in r or "observed_name" in r for r in group):
+                    current = decompile_checked(ea, fresh=True)
+                    current.get_pseudocode()
+                    candidates = [dict(name=v.name, local_id=local_id(ea, v))
+                                  for v in current.get_lvars() if v.name][:12]
+                    final = {local_id(ea, v): v.name for v in current.get_lvars()}
+                    for row in group:
+                        if "observed_name" in row:
+                            row["name_after"] = final.get(row["local_id"])
+                        if "candidates" in row:
+                            row["candidates"] = candidates
             except (CancelledError, IDASyncError):
                 raise
             except Exception as exc:

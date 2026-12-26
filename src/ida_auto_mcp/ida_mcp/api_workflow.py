@@ -1433,6 +1433,25 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         ida_bytes.get_flags(site)
     ):
         raise IDAError("Expected an instruction in the selected function")
+    if mode == "first_store":
+        if not new_type or not var.type().is_udt():
+            raise IDAError("first_store requires a struct or union stack slot and new_type")
+        typ = get_type_by_name(new_type)
+        if not typ.is_udt() or not 0 < typ.get_size() <= var.width:
+            raise IDAError("new_type must be a fixed aggregate fitting the original slot")
+        hits = 0
+        for item in cf.treeitems:
+            if item.ea != site or item.op != hx.cot_asg:
+                continue
+            lhs = item.cexpr.x
+            width = lhs.type.get_size()
+            while lhs.op == hx.cot_memref and lhs.m == 0:
+                lhs = lhs.x
+            if (lhs.op == hx.cot_var and local_id(ea, cf.get_lvars()[lhs.v.idx]) == local
+                    and 0 < width <= typ.get_size() and site != var.defea):
+                hits += 1
+        if hits != 1:
+            raise IDAError("Expected one field store at byte zero of the selected aggregate")
     if mode == "argument_home" and not var.is_arg_var:
         import ida_frame
 

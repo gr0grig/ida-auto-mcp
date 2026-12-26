@@ -80,3 +80,22 @@ def test_busy_scan_reports_running_operation(tmp_registry):
         result = router.route_request("tools/call", dict(name="server_health", arguments=dict(instance_id=iid)))
     assert result["reason"] == "instance_busy" and result["operation_id"] == "abc"
     assert result["tool"] == "decomp_scan" and result["elapsed_sec"] == 12
+
+
+def test_compact_write_retains_cause_and_unsynced_flag():
+    rows = [dict(ok=False, rolled_back_by=1, error="item 1 requires allow_rename", stored_signature="a"*2000),
+            dict(ok=False, error="allow_rename", rolled_back_by=1)]
+    out = server._write_summary("set_type", rows, 400, "cached")
+    assert out[0]["rolled_back_by"] == 1 and "allow_rename" in out[0]["error"]
+    out = server._write_summary("rename", dict(local=[dict(ok=True, prototype_synced=False)]), 400, "cached")
+    assert out["unsynced"] == 1 and out["local"][0]["prototype_synced"] is False
+
+
+def test_lazy_discovery_after_dead_instance(tmp_registry):
+    tmp_registry.register(pid=234, port=13337, idb_path="file.i64")
+    s = server.IdaAutoMcpServer(tmp_registry.registry_path)
+    with patch("ida_auto_mcp.health.is_process_alive", return_value=False), \
+            patch("ida_auto_mcp.server.rediscover_instances", return_value=[]) as discover:
+        s.server.registry.methods["tools/call"](name="list_instances")
+        discover.assert_called_once()
+    assert not tmp_registry.list_instances()

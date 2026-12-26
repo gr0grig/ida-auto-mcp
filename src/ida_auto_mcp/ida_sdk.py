@@ -85,7 +85,36 @@ class SdkAdapter:
         text = signature.strip().removesuffix(";").rstrip()
         if re.match(r"^[^(]+\(\s*(?:__\w+\s*)?\*\s*\)\s*\(", text):
             raise ValueError("Expected a function declaration, got a function pointer")
-        return self._signature(text, signature)
+        # The declarator name is never applied to the IDB. Keep qualified
+        # return/parameter types intact, including for a ctor or destructor.
+        head, sep, tail = text.partition("(")
+        name = re.search(r"\b(?:[\w$]+::)+~?[\w$]+\s*$", head)
+        if sep and name and head[:name.start()].strip():
+            head = head[:name.start()] + "mcp_function"
+        elif sep and re.search(r"\b__(?:cdecl|fastcall|thiscall|stdcall|vectorcall|rust|pascal)\s*$", head):
+            head += " mcp_function"
+        else:
+            return self._signature(text, signature)
+        normalized = head + sep + tail
+        try:
+            candidate = self._signature(normalized, normalized)
+            # IDA may strip a leading underscore as a decoration, including
+            # from parameter names. Restore only unambiguous scalar declarators.
+            if re.search(r"\b_\w+\s*[,)]", tail) and not re.search(r"[<(]", tail):
+                args = self.types.func_type_data_t()
+                pieces = tail.rstrip(")").split(",")
+                if candidate.get_func_details(args) and len(pieces) == len(args):
+                    changed = False
+                    for i, piece in enumerate(pieces):
+                        if args[i].name and re.search(r"\b_" + re.escape(args[i].name) + r"\s*$", piece):
+                            args[i].name = "_" + args[i].name
+                            changed = True
+                    if changed and not candidate.create_func(args):
+                        raise ValueError("Cannot preserve parameter spelling")
+            return candidate
+        except (ValueError, TypeError, RuntimeError) as exc:
+            raise ValueError("Invalid prototype after replacing the function name. Check all referenced types "
+                             "and use a plain declarator such as int __cdecl f(int value).") from exc
 
     def _signature(self, text, original):
         # Prefer an exact round trip for abstract signatures on unknown builds.

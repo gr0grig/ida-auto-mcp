@@ -114,7 +114,7 @@ def check_instance_health(instance: dict) -> bool:
 def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int = 120) -> list[str]:
     """Remove dead instances from registry.
 
-    Called on MCP server startup and periodically.
+    Called on explicit list_instances, outside the stdio startup path.
 
     Only removes instances whose IDA process is no longer running.
     If the process is alive but not responding to ping (e.g. busy with
