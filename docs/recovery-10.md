@@ -28,6 +28,24 @@ These are development builds. Restart the central server and reopen IDA workers 
 - [Register evidence](../src/ida_auto_mcp/ida_mcp/recovery_evidence.py) distinguishes IMUL destinations from source and address operands. For remove_unused_arguments on x64, opt into trust_callee_types=true only after checking declarations. Review call_evidence. Unknown and variadic calls remain uncertain. A proven vector copy or fill cursor can be a remnant.
 - [Windows busy diagnostics](../src/ida_auto_mcp/identity.py) remain available during native calls that block Python. An operation_status result with partial=true is a local observation. Cancellation still requires a responsive control listener.
 
+## 1.4 - stack layouts and rollback
+
+- [merge_stack_locals](../src/ida_auto_mcp/ida_mcp/api_workflow.py) uses the byte offset from the start of the frame even with a nonzero frame pointer delta. Preview inspects intersecting members and saved overrides without editing the database. Applying the merge checks the offset, size and type in the frame and in fresh pseudocode. Inspect reason and rolled_back if either check fails.
+- [set_type](../src/ida_auto_mcp/ida_mcp/api_types.py) guards stack local edits with IDA undo. A protected batch uses a single transaction. If an aggregate begins with partial stores, the first definition can move. Use the returned local_id. The tool retries binding only at a unique matching stack location. When Hex-Rays widens a scalar to fill a gap, expect an error and check rolled_back before another edit. Restoring saved local settings alone would leave the altered frame behind.
+
 ## Verification
 
 Run [offline tests](../tests/test_review_10.py), [scan rule tests](../tests/test_recovery_scan_rules.py) and [disposable live tests](../tests/test_review_10_live.py). The [incident tests](../tests/test_review_10_cases.py) additionally require IDA_MCP_CASES pointing to the private fixture root with one matching file per pattern under */repro/. Tests copy each input before opening it. No proprietary database is distributed.
+
+### Windows verification scope, 2026-12-26
+
+| Environment | Coverage |
+| --- | --- |
+| Python 3.12 without IDA | 786 passed, 962 skipped. The offline selection excludes opt-in integration and fixture suites. Three new stdio processes completed initialize and tools/list with the registry writer lock held. |
+| IDA Professional 9.5 headless | All 25 report regression tests passed together on 1.4, comprising 19 checks using disposable copies of private fixtures and six synthetic tests. The stack follow-up also covered merging, splitting and restoring locals in existing regression tests. |
+| IDA Professional 9.5 GUI | 13 checks in the first run and 7 in the stack follow-up, including a repeated field-wise split. Both used isolated Windows desktops and disposable IDBs. No unexpected modal dialogs were observed. |
+| IDA Professional 9.2 headless | Six synthetic scenarios, including qualified declarations using the older SDK adapter. |
+| IDA Professional 9.1, 9.3 and 9.4 headless | Qualified declarations, template members, anonymous signatures and constructors on a synthetic fixture. |
+| IDA Professional 9.0 | The extra headless check stopped before opening the fixture. The loader used the shared profile for license selection despite an isolated test profile. The shared license was left unchanged. |
+
+These checks do not establish the root cause of historical item fragmentation or of every client disconnect. The integrity audit identifies surviving size mismatches. The stdio regression exercises the protocol directly and does not check the schema cache of any specific client.

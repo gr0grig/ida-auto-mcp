@@ -1275,7 +1275,7 @@ def merge_stack_locals(
     preview: bool = True,
     clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False,
 ) -> dict:
-    """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
+    """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview inspects ranges and saved overrides without writing. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
     import ida_frame
     import ida_undo
     import uuid
@@ -1350,21 +1350,28 @@ def merge_stack_locals(
             hx.save_user_lvar_settings(ea, cleaned)
         if affected and not ida_frame.delete_frame_members(func, offset, end):
             raise ValueError("Could not clear previous members")
-        if not ida_frame.define_stkvar(func, name, result["fp_offset"], typ):
+        # define_stkvar takes a displacement and can put the member at
+        # another offset on frames with a nonzero frame-pointer delta.
+        if not ida_frame.add_frame_member(func, name, offset, typ):
             raise ValueError("Could not define the replacement")
         if not ida_frame.get_func_frame(frame, func):
             raise ValueError("Cannot read back the frame")
         index, member = compat.tinfo_get_udm(frame, name)
-        if index < 0 or member.offset != offset * 8 or member.size != size * 8:
-            raise ValueError("Unexpected frame layout")
+        if (index < 0 or member is None or member.offset != offset * 8
+                or member.size != size * 8 or not member.type.equals_to(typ)):
+            actual = [f"{m.name} at {m.offset//8:#x}: {m.type} ({m.size//8} bytes)"
+                      for m in frame.iter_udt() if m.name == name or
+                      (m.offset < end * 8 and m.offset + m.size > offset * 8)]
+            raise ValueError(f"Expected {name} at {offset:#x}: {typ} ({size} bytes). "
+                             f"Observed {', '.join(actual) or 'no member'}.")
         fresh = _tree(ea)
-        observed = [
-            api_types._local_row(ea, v)
-            for v in fresh.get_lvars()
-            if v.is_stk_var() and offset <= v.get_stkoff() - fresh.get_stkoff_delta() < end
-        ]
-        if len(observed) != 1 or observed[0]["width"] != size:
-            raise ValueError(f"Hex-Rays did not confirm one {size}-byte local: {observed}")
+        delta = fresh.get_stkoff_delta()
+        matches = [v for v in fresh.get_lvars() if v.is_stk_var()
+                   and v.get_stkoff() - delta < end and v.get_stkoff() - delta + v.width > offset]
+        observed = [api_types._local_row(ea, v) for v in matches]
+        if (len(matches) != 1 or matches[0].get_stkoff() - delta != offset
+                or matches[0].width != size or not matches[0].type().equals_to(typ)):
+            raise ValueError(f"Expected one {size}-byte {typ} local at {offset:#x}. Observed {observed}")
         return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
     except BaseException as exc:
         rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)

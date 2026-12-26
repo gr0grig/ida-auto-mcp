@@ -743,11 +743,10 @@ def _resolve_local(ea, cf, edit):
     return matches[0]
 
 
-def _set_local_type(ea, edit):
+def _set_local_type(ea, edit, *, guard_frame=False, protected=False):
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     var = _resolve_local(ea, cf, edit)
-    name_before = var.name
     tif = ida_typeinf.tinfo_t()
     if not tif.get_named_type(None, edit["ty"]):
         array = re.fullmatch(r"([\w:]+)\s*\[([1-9]\d*)\]", edit["ty"])
@@ -759,14 +758,43 @@ def _set_local_type(ea, edit):
             tif = compat.SDK.type_info(edit["ty"])
     if not var.accepts_type(tif):
         raise ValueError("Hex-Rays cannot apply the requested type to this local")
+    if guard_frame and var.is_stk_var():
+        from .api_formats import _undoable
+        result = {}
+
+        def checked():
+            result.update(_apply_local_type(ea, edit, cf, var, tif, resize_allowed=True))
+
+        state = _undoable({}, checked)
+        if not state["applied"]:
+            return dict(edit=edit, ok=False, error=state["reason"], rolled_back=state["rolled_back"])
+        return dict(result, undo_token=state["undo_token"])
+    return _apply_local_type(ea, edit, cf, var, tif, resize_allowed=protected)
+
+
+def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
+    name_before = var.name
     saved = ida_hexrays.lvar_saved_info_t()
     saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
     saved.type = tif
+    single_slot = (var.is_stk_var() and not var.is_arg_var and not var.is_split_var()
+                   and sum(v.location.compare(var.location) == 0 for v in cf.get_lvars()) == 1)
+    resize = None
+    if resize_allowed and single_slot and 0 < tif.get_size() < var.width:
+        func = ida_funcs.get_func(ea)
+        off = var.get_stkoff() - cf.get_stkoff_delta()
+        frame = ida_typeinf.tinfo_t()
+        if (0 <= off and off + var.width <= func.frsize and ida_frame.get_func_frame(frame, func)
+                and any(m.offset == off * 8 and m.size == var.width * 8 for m in frame.iter_udt())
+                and not any(v.is_stk_var() and v.get_stkoff() != var.get_stkoff()
+                            and v.get_stkoff() < var.get_stkoff() + var.width
+                            and v.get_stkoff() + v.width > var.get_stkoff() for v in cf.get_lvars())):
+            resize = off
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
-    if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
-        raise ValueError("Could not save local type")
     try:
+        if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
+            raise ValueError("Could not save local type")
         if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
             updated = ida_hexrays.lvar_uservec_t()
             ida_hexrays.restore_user_lvar_settings(updated, ea)
@@ -777,15 +805,36 @@ def _set_local_type(ea, edit):
         ida_hexrays.mark_cfunc_dirty(ea)
         fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
-        current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
-                   and v.location.compare(saved.ll.location) == 0]
+        candidates = [v for v in fresh.get_lvars() if v.location.compare(saved.ll.location) == 0]
+        current = [v for v in candidates if v.defea == saved.ll.defea]
+        if (not current and single_slot and len(candidates) == 1 and not candidates[0].is_arg_var
+                and not candidates[0].is_split_var()):
+            current = candidates
+        # Hex-Rays can move the definition to the first partial store.
+        # Keep the original binding and confirm both stores form one record.
+        if (resize_allowed and single_slot and len(current) == 1
+                and current[0].defea != saved.ll.defea and not current[0].has_user_type
+                and current[0].width == tif.get_size() and tif.is_udt()):
+            saved.ll = ida_hexrays.lvar_locator_t(current[0].location, current[0].defea)
+            if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
+                raise ValueError("Could not save the type at the updated stack location")
+            ida_hexrays.mark_cfunc_dirty(ea)
+            fresh = decompile_checked(ea, fresh=True)
+            fresh.get_pseudocode()
+            candidates = [v for v in fresh.get_lvars() if v.location.compare(saved.ll.location) == 0]
+            current = candidates if len(candidates) == 1 and not candidates[0].is_arg_var else []
         if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
             observed = ", ".join(
                 f"{v.name}: {v.type()} ({v.type().get_size()} bytes, user type={bool(v.has_user_type)})"
-                for v in current
+                f" at {local_id(ea, v)}" for v in candidates
             ) or "no local at the saved location"
             raise ValueError(f"Fresh pseudocode did not confirm the requested local type for {name_before}. "
                              f"Requested {tif} ({tif.get_size()} bytes). Observed {observed}.")
+        if resize is not None:
+            if not ida_frame.get_func_frame(frame, func) or not any(
+                    m.offset == resize * 8 and m.size == tif.get_size() * 8 and m.type.equals_to(tif)
+                    for m in frame.iter_udt()):
+                raise ValueError(f"Frame member at {resize:#x} did not retain {tif} ({tif.get_size()} bytes)")
         return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
                 "local_id": local_id(ea, current[0]), "name_before": name_before,
                 "name_after": current[0].name, **_argument_status(fresh, current[0])}
@@ -1399,6 +1448,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.
     Check rolled_back_by for the zero-based failing edit. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
+    Stack local edits require undo support. Check rolled_back on failure and use the returned
+    local_id after success because the first definition can move when combining partial stores.
     To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
     type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
@@ -1421,7 +1472,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         rows = []
 
         def checked():
-            rows.extend(_edit_types(edits))
+            rows.extend(_edit_types(edits, in_transaction=True))
             for index, row in enumerate(rows):
                 if not row.get("ok"):
                     raise IDAError(f"Protected batch failed at item {index}: {row.get('error') or 'verification failed'}")
@@ -1479,7 +1530,7 @@ def _bind_local_edits(edits):
     return bound
 
 
-def _edit_types(edits):
+def _edit_types(edits, *, in_transaction=False):
     results = []
     bound = _bind_local_edits(edits)
     for i, edit in enumerate(edits):
@@ -1686,7 +1737,8 @@ def _edit_types(edits):
                 resolved = bound.get(i, edit)
                 if isinstance(resolved, str):
                     raise ValueError(resolved)
-                results.append(dict(_set_local_type(func.start_ea, resolved), edit=edit))
+                result = _set_local_type(func.start_ea, resolved, guard_frame=not in_transaction, protected=in_transaction)
+                results.append(dict(result, edit=edit))
 
             elif kind == "stack":
                 func = idaapi.get_func(parse_address(edit["addr"]))

@@ -160,3 +160,85 @@ def test_integrity_on_split_metadata(copy_case, tmp_path):
         saved = c.call("idb_save", path=str(tmp_path / "verified.i64"))
         assert saved["ok"] and saved["data_integrity"]["complete"], saved
         assert saved["data_integrity"]["mismatches"] >= 42, saved["data_integrity"]
+
+
+def _merge_checked(c, addr, offset, name, ty, size):
+    args = dict(addr=addr, offset=offset, name=name, ty=ty, clear_saved=True)
+    plan = c.call("merge_stack_locals", **args)
+    assert plan["size"] == size and plan["saved_overrides"] and not plan["applied"]
+    done = c.call("merge_stack_locals", **args, preview=False)
+    assert done["applied"], done.get("reason")
+    assert done["local"]["width"] == size and done["local"]["type"].removeprefix("struct ") == ty, done
+    assert c.call("undo_annotations", undo_token=done["undo_token"])["rolled_back"]
+    assert c.call("merge_stack_locals", **args)["before"] == plan["before"]
+
+
+def test_merge_frame_delta(copy_case):
+    with live_session(copy_case("merge_stack_frame_layout"), load_exports=False) as c:
+        _merge_checked(c, "0x1805d4ae0", 176, "parentNodeStack", "Gambit::Collections::Array", 48)
+
+
+def test_merge_packed_frame_delta(copy_case):
+    with live_session(copy_case("merge_ntheaders"), load_exports=False) as c:
+        _merge_checked(c, "0x180607e50", 384, "ntHeaders", "Gambit::PE::NT_Headers", 265)
+
+
+def _frame_slice(c, addr, off, end):
+    return c.python(f"""f=ida_funcs.get_func({addr})
+t=ida_typeinf.tinfo_t()
+assert ida_frame.get_func_frame(t,f)
+print([(m.name,m.offset//8,str(m.type),m.size//8) for m in t.iter_udt() if {off}<=m.offset//8<{end}])""")
+
+
+def _stack_rows(c, addr, off, end):
+    rows = c.call("list_locals", addr=addr, count=500, max_output_chars=0)["locals"]
+    return [(v["local_id"], v["name"], v["type"], v["width"], v["user_type"])
+            for v in rows if off <= v.get("stack_offset", -1) < end]
+
+
+def test_narrow_stack_scalar(copy_case):
+    # This earlier snapshot contains the pre-edit void pointer, before the
+    # decompiler inferred a 3-element array spanning an alignment gap.
+    with live_session(copy_case("merge_stack_frame_layout"), load_exports=False) as c:
+        addr = "0x1805d4ae0"
+        before = _frame_slice(c, addr, 84, 97)
+        locals_before = _stack_rows(c, addr, 84, 96)
+        assert locals_before[0][1:4] == ("cchName", "void *", 8)
+        edit = dict(addr=addr, kind="local", variable="cchName", ty="unsigned int")
+        result, = c.call("set_type", edits=edit)
+        assert not result["ok"] and result["rolled_back"], result
+        assert "unsigned int[3]" in result["error"] and "s54" in result["error"]
+        assert _frame_slice(c, addr, 84, 97) == before
+        assert _stack_rows(c, addr, 84, 96) == locals_before
+        rows = c.call("set_type", edits=[dict(edit, ty="__int64", preserve_locals=True),
+                                         dict(edit, variable="missingSlot")])
+        assert all(not row["ok"] and row["rolled_back_by"] == 1 for row in rows), rows
+        assert _frame_slice(c, addr, 84, 97) == before
+        assert _stack_rows(c, addr, 84, 96) == locals_before
+
+
+def test_moved_stack_definition(copy_case):
+    with live_session(copy_case("settype_local_nolocal"), load_exports=False) as c:
+        addr = "0x1807171b0"
+        ty = "GRul::Compiler::SourceRange"
+        old = _stack_rows(c, addr, 80, 92)
+        assert len(old) == 2 and old[0][1] == "v18"
+        edit = dict(addr=addr, kind="local", variable="v18", ty=ty)
+        result, = c.call("set_type", edits=edit)
+        assert result["ok"], result
+        new, = _stack_rows(c, addr, 80, 92)
+        assert new[0] == result["local_id"] != old[0][0]
+        assert new[2].removeprefix("struct ") == ty and new[3:] == (12, True), new
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert _stack_rows(c, addr, 80, 92) == old
+
+
+def test_widened_stack_array_rollback(copy_case):
+    with live_session(copy_case("settype_local_array3"), load_exports=False) as c:
+        addr = "0x1805d4ae0"
+        original = _frame_slice(c, addr, 84, 97)
+        assert "'unsigned int[3]', 12" in original
+        row, = c.call("set_type", edits=dict(addr=addr, kind="local", variable="tokenLength", ty="unsigned int"))
+        assert not row["ok"] and row["rolled_back"] and "0x54" in row["error"], row
+        assert _stack_rows(c, addr, 84, 96)[0][1:4] == ("tokenLength", "unsigned int[3]", 12)
+        assert _frame_slice(c, addr, 84, 97) == original
