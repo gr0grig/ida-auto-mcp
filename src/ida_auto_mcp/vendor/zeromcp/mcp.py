@@ -442,6 +442,7 @@ class McpServer:
         stdin: BinaryIO | None = None,
         stdout: BinaryIO | None = None,
         max_workers: int | None = None,
+        *, drain: bool = False,
     ):
         """Serve MCP over stdio, dispatching requests concurrently.
 
@@ -559,7 +560,7 @@ class McpServer:
             # takes to answer.
             with inflight_lock:
                 pending = [f for f in inflight if not f.done()]
-            executor.shutdown(wait=False, cancel_futures=True)
+            executor.shutdown(wait=drain, cancel_futures=not drain)
             if pending:
                 futures_wait(pending, timeout=self._STDIO_SHUTDOWN_GRACE_SEC)
 

@@ -54,3 +54,17 @@ schemas locally. Use refresh_tools explicitly for peer extensions. Restart
 the stdio process after changing packages. Set IDA_AUTO_MCP_DISABLE_DISCOVERY=1
 with a private IDA_AUTO_MCP_REGISTRY_PATH for isolated tests. File arguments
 such as data_file are available only with IDA_AUTO_MCP_SCRIPT_DIR configured.
+
+## Shared local host
+
+Use the [local bridge](../src/ida_auto_mcp/shared.py) to reuse one catalogue and worker manager across independent scripts. In PowerShell start the host in a terminal and keep its standard input open.
+
+```powershell
+ida-auto-mcp --shared "$env:LOCALAPPDATA\ida-work.json"
+```
+
+In each client use `ida-auto-mcp` as the command with arguments `--connect` and the absolute path to the same file. The bridge speaks ordinary MCP over stdio. Relative output paths, registry selection, the script directory and IDA Library settings belong to the host. Pass `--registry` and `--idalib-python` to the host only. Use separate IDBs for simultaneous work.
+
+The descriptor must be a new file inside a private user directory. It contains the authentication key for a local Windows named pipe or Unix socket. Anyone with the file can use this host. Do not share or commit it. The bridge retries initial connection for up to five seconds. It never replays requests. Check operation_status and read back changes after a lost connection.
+
+Close the clients first, then type `stop` in the host terminal. Normal shutdown removes the descriptor. After a crash confirm the host exited before deleting a stale descriptor. Use a new filename if in doubt.

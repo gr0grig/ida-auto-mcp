@@ -1282,18 +1282,22 @@ class IdaAutoMcpServer:
             if conn is not None:
                 conn.close()  # always release the socket, even on error
 
-    def run(self):
-        """Run the MCP server with stdio transport."""
+    def run(self, shared=None):
+        """Start the regular stdio transport or a shared local host."""
         # initialize and tools/list must work even with a locked registry or busy IDAs.
         self._refresh_tools(discover=False)
         print(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
               file=sys.stderr)
 
         # Run server with stdio transport (idalib cleanup via atexit in IdalibManager)
-        self.server.stdio()
+        if shared:
+            from .shared import host
+            host(self.server, shared)
+        else:
+            self.server.stdio()
 
 
-def serve(registry_path: str | None = None, idalib_python: str | None = None):
+def serve(registry_path: str | None = None, idalib_python: str | None = None, *, shared=None):
     """Start the ida-auto-mcp server.
 
     Args:
@@ -1301,8 +1305,17 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None):
         idalib_python: Python executable with idapro installed (for headless)
     """
     try:
-        server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
-        server.run()
+        from .filelock import FileLockTimeout
+        for delay in (.1, .3, None):
+            try:
+                server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
+                break
+            except (FileLockTimeout, OSError) as exc:
+                if delay is None:
+                    raise
+                print(f"[ida-auto-mcp] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
+                time.sleep(delay)
+        server.run(shared=shared)
     except Exception as exc:
         print(f"[ida-auto-mcp] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         raise

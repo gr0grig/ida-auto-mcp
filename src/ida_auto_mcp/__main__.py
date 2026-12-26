@@ -1266,7 +1266,16 @@ def main():
              "Defaults to the same Python running this server."
     )
 
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--shared", metavar="FILE", help="Host local MCP clients using a new private descriptor file")
+    transport.add_argument("--connect", metavar="FILE", help="Bridge stdio to an existing local shared host")
     args = parser.parse_args()
+    if args.connect and (args.registry or args.idalib_python):
+        parser.error("--registry and --idalib-python belong to the shared host")
+    if args.connect:
+        from .shared import bridge
+        bridge(args.connect)
+        return
 
     if args.install:
         sys.exit(cmd_install(args))
@@ -1281,7 +1290,7 @@ def main():
         sys.exit(cmd_config(args))
     else:
         # Default: start MCP server
-        serve(registry_path=args.registry, idalib_python=args.idalib_python)
+        serve(registry_path=args.registry, idalib_python=args.idalib_python, shared=args.shared)
 
 
 if __name__ == "__main__":
