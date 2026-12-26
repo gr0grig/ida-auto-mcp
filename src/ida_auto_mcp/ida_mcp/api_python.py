@@ -417,10 +417,10 @@ def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = Fals
     # Insert a cheap call per iteration rather than replacing IDAPython's trace.
     for node in ast.walk(tree):
         if isinstance(node, (ast.For, ast.While)):
-            tick = ast.Expr(ast.Call(ast.Name("__mcp_tick", ast.Load()), [], []))
+            tick = ast.Expr(ast.Call(ast.Name("__mcp_tick__", ast.Load()), [], []))
             node.body.insert(0, ast.copy_location(tick, node))
     ast.fix_missing_locations(tree)
-    exec_globals["__mcp_tick"] = lambda: None
+    exec_globals["__mcp_tick__"] = lambda: None
 
     def _eval_expr(expr_node: ast.expr):
         expr = ast.Expression(expr_node)
@@ -499,6 +499,7 @@ def py_eval(
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
+    Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
     Use sorted(__builtins__) for available builtins. After edits use
@@ -564,7 +565,7 @@ def py_eval(
             "list": list, "tuple": tuple, "dict": dict, "set": set, "frozenset": frozenset,
             # Utility functions
             "abs": abs, "all": all, "any": any, "bin": bin, "chr": chr, "ord": ord,
-            "divmod": divmod, "enumerate": enumerate, "filter": filter,
+            "dir": dir, "divmod": divmod, "enumerate": enumerate, "filter": filter,
             "format": format, "getattr": _safe_getattr, "hasattr": hasattr,
             "hash": hash, "hex": hex, "id": id, "isinstance": isinstance,
             "issubclass": issubclass, "iter": iter, "len": len, "map": map,
@@ -587,6 +588,9 @@ def py_eval(
             "__builtins__": _safe_builtins,
             "__name__": "__py_eval__",
             "mcp_data": data,
+            "re": _lazy_ida_import("re"),
+            "json": _lazy_ida_import("json"),
+            "time": _lazy_ida_import("time"),
             "idaapi": idaapi,
             "idc": idc,
             "idautils": _optional_ida_import("idautils"),

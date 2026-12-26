@@ -17,6 +17,14 @@ from .identity import normalize_fingerprint
 from .vendor.zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
 
+def _normalize_binary_name(name: str | None) -> str | None:
+    if not isinstance(name, str) or not name:
+        return None
+    # Normalize both Windows and POSIX-like paths, then compare case-insensitively.
+    normalized = os.path.basename(name.replace("\\", "/")).strip()
+    return normalized.casefold() if normalized else None
+
+
 class InstanceRouter:
     """Routes MCP tool requests to IDA instances.
 
@@ -115,11 +123,13 @@ class InstanceRouter:
                                              instance_info["port"], timeout=1, control=True)
             if (listener and listener.get("operations")
                     and listener.get("pid", instance_info.get("pid")) == instance_info.get("pid")
-                    and listener.get("idb_path", instance_info.get("idb_path")) == instance_info.get("idb_path")
-                    and listener.get("module") == instance_info.get("binary_name")
+                    and os.path.normcase(os.path.normpath(listener.get("idb_path", instance_info.get("idb_path")) or ""))
+                    == os.path.normcase(os.path.normpath(instance_info.get("idb_path") or ""))
+                    and _normalize_binary_name(listener.get("module")) == _normalize_binary_name(instance_info.get("binary_name"))
                     and normalize_fingerprint(listener.get("input_fingerprint"))
                     == normalize_fingerprint(instance_info.get("input_fingerprint"))):
-                active = listener["operations"][0]
+                active = next((op for op in listener["operations"] if op.get("state") == "running"),
+                              listener["operations"][0])
                 return dict(error="IDA is busy. The requested operation was not forwarded.",
                             reason="instance_busy", transient=True, operation_id=active.get("operation_id"),
                             tool=active.get("tool"), elapsed_sec=active.get("elapsed_sec"),
@@ -157,13 +167,6 @@ class InstanceRouter:
         if expected is None:
             return "registration_missing_identity"
         now = time.monotonic()
-
-        def _normalize_binary_name(name: str | None) -> str | None:
-            if not isinstance(name, str) or not name:
-                return None
-            # Normalize both Windows and POSIX-like paths, then compare case-insensitively.
-            normalized = os.path.basename(name.replace("\\", "/")).strip()
-            return normalized.casefold() if normalized else None
 
         signature = (
             instance_info.get("host", "127.0.0.1"), instance_info.get("port"),

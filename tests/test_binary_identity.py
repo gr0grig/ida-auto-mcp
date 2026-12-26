@@ -214,7 +214,8 @@ def test_gui_registration_captures_idb_digest(monkeypatch):
     assert registration.get_binary_metadata()["input_fingerprint"] == ORIGINAL
 
 
-def test_rediscovery_captures_identity(tmp_path):
+def test_rediscovery_captures_identity(tmp_path, monkeypatch):
+    monkeypatch.delenv("IDA_AUTO_MCP_DISABLE_DISCOVERY", raising=False)
     registry = InstanceRegistry(str(tmp_path / "instances.json"))
     with patch("ida_auto_mcp.health._find_ida_listening_ports", return_value=[(42, 12345)]), patch(
         "ida_auto_mcp.health.ping_instance", return_value=True,

@@ -192,10 +192,15 @@ class InstanceRegistry:
         cached = self._cache_get(self._file_signature())
         if cached is not None:
             return cached
-        with FileLock(self.lock_path):
-            return self._load()
+        # Writers publish a whole file with os.replace. Never quarantine a
+        # registry from an optimistic read, recheck under the writer lock.
+        try:
+            return self._load(read_only=True)
+        except (OSError, ValueError):
+            with FileLock(self.lock_path):
+                return self._load()
 
-    def _load(self) -> dict[str, Any]:
+    def _load(self, *, read_only=False) -> dict[str, Any]:
         """Load registry data from disk (assumes lock held)."""
         # Signature taken before reading: if the file changes mid-read we
         # cache under a stale signature and simply re-read next time.
@@ -210,7 +215,9 @@ class InstanceRegistry:
                 raise ValueError("Registry root must be an object")
         except FileNotFoundError:
             return {"instances": {}, "active_instance": None, "expired": {}}
-        except Exception:
+        except ValueError:
+            if read_only:
+                raise
             # Quarantine corrupted file and recover with empty registry.
             try:
                 # Use unpredictable suffix for quarantine name (prevents symlink attacks)
@@ -253,7 +260,15 @@ class InstanceRegistry:
                 json.dump(data, f, indent=2)
 
             # Atomic rename
-            os.replace(temp_path, self.registry_path)
+            # A Windows reader can briefly deny delete sharing during publication.
+            for attempt in range(6):
+                try:
+                    os.replace(temp_path, self.registry_path)
+                    break
+                except PermissionError as exc:
+                    if attempt == 5 or getattr(exc, "winerror", None) not in (5, 32):
+                        raise
+                    time.sleep(.005 * (2 ** attempt))
             temp_path = None  # Rename succeeded, don't clean up
 
             # Set restrictive file permissions on Unix

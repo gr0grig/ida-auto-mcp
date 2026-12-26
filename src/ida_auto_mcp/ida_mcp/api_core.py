@@ -34,6 +34,42 @@ _funcs_query_cache: list[dict] | None = None
 _globals_cache: list["Global"] | None = None
 
 
+_cache_times = {}
+
+
+def _observe_cache_changes():
+    """Install once per runtime on first use, including in an IDALib worker."""
+    base = getattr(idaapi, "IDB_Hooks", None)
+    if not isinstance(base, type):
+        return
+    from .rpc import MCP_SERVER
+    old = getattr(MCP_SERVER, "_metadata_watch", None)
+    if old is not None and getattr(old, "owner", None) is reset_caches:
+        return
+
+    def dirty(*args):
+        reset_caches()
+        return 0
+
+    events = ("renamed func_added func_deleted deleting_func func_updated set_func_start set_func_end "
+              "func_tail_appended func_tail_deleted ti_changed byte_patched destroyed_items make_code "
+              "make_data segm_added segm_deleted segm_moved allsegs_moved auto_empty_finally "
+              "ending_undo ending_redo closebase")
+    watch = type("MetadataWatch", (base,), dict.fromkeys(events.split(), dirty))()
+    watch.owner = reset_caches
+    if watch.hook():
+        if old is not None:
+            old.unhook()
+        MCP_SERVER._metadata_watch = watch
+
+
+def _cache_status():
+    now = time.monotonic()
+    return {key: dict(cache_dirty=value is None,
+                      cache_age_sec=None if value is None else round(now - _cache_times.get(key, now), 3))
+            for key, value in (("strings", _strings_cache), ("functions", _funcs_cache), ("globals", _globals_cache))}
+
+
 def reset_caches():
     """Discard metadata on database switches without scanning an unfinished IDB."""
     invalidate_funcs_cache()
@@ -48,6 +84,8 @@ def _get_strings_cache() -> list[tuple[int, str]]:
         rows = [(s.ea, str(s)) for s in idautils.Strings() if s is not None]
         if not ida_auto.auto_is_ok():
             return rows
+        _observe_cache_changes()
+        _cache_times["strings"] = time.monotonic()
         _strings_cache = rows
     return _strings_cache
 
@@ -65,6 +103,8 @@ def _get_funcs_cache() -> list["Function"]:
         rows = [get_function(addr) for addr in idautils.Functions()]
         if not ida_auto.auto_is_ok():
             return rows
+        _observe_cache_changes()
+        _cache_times["functions"] = time.monotonic()
         _funcs_cache = rows
     return _funcs_cache
 
@@ -114,6 +154,8 @@ def _get_globals_cache() -> list["Global"]:
                 rows.append(Global(addr=hex(addr), name=name))
         if not ida_auto.auto_is_ok():
             return rows
+        _observe_cache_changes()
+        _cache_times["globals"] = time.monotonic()
         _globals_cache = rows
     return _globals_cache
 
@@ -499,6 +541,7 @@ def _build_health_payload() -> dict:
         # truth in both directions and agents proceeded on a half-analysed IDB.
         "auto_analysis_ready": bool(ida_auto.auto_is_ok()),
         "hexrays_ready": bool(ida_hexrays.init_hexrays_plugin()),
+        "metadata_caches": _cache_status(),
         "strings_cache_ready": _strings_cache is not None,
         "strings_cache_size": len(_strings_cache) if _strings_cache else 0,
     }
@@ -873,8 +916,38 @@ def idb_save(
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
     open for subsequent edits and saves, including sparse data. Specify a
-    different path to write an independent snapshot."""
-    return _save_database(path, create_dirs=create_dirs)
+    different path to write an independent snapshot with size and SHA-256.
+    Reports physical size mismatches for typed data items in the IDB."""
+    result = _save_database(path, create_dirs=create_dirs)
+    if result["ok"]:
+        try:
+            result["data_integrity"] = _data_integrity()
+        except Exception as exc:
+            result["data_integrity"] = dict(complete=False, error=str(exc))
+    return result
+
+
+def _data_integrity():
+    import ida_bytes
+    rows, total, checked = [], 0, 0
+    for start in idautils.Segments():
+        seg = ida_segment.getseg(start)
+        for ea in idautils.Heads(start, seg.end_ea):
+            if not ida_bytes.is_data(ida_bytes.get_flags(ea)):
+                continue
+            tif = ida_typeinf.tinfo_t()
+            if not ida_nalt.get_tinfo(tif, ea) or tif.is_func():
+                continue
+            size = tif.get_size()
+            if not 0 < size < idaapi.BADADDR:
+                continue
+            checked += 1
+            actual = ida_bytes.get_item_size(ea)
+            if actual != size:
+                total += 1
+                if len(rows) < 20:
+                    rows.append(dict(addr=hex(ea), declared=size, physical=actual, type=str(tif)))
+    return dict(complete=True, checked=checked, mismatches=total, examples=rows)
 
 
 def _save_database(path: str, *, create_dirs=False) -> dict:
@@ -924,6 +997,17 @@ def _save_database(path: str, *, create_dirs=False) -> dict:
         }
         if not ok:
             result["error"] = "save_database returned false"
+        elif saving_copy:
+            import hashlib
+            from ..identity import snapshot_stamp
+            before = snapshot_stamp(save_path)
+            with open(save_path, "rb") as stream:
+                digest = hashlib.sha256()
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            if before != snapshot_stamp(save_path) or not before[2]:
+                raise ValueError("Snapshot empty or changed while computing checksum")
+            result.update(size_bytes=before[2], sha256=digest.hexdigest())
         return result
     except Exception as e:
         return {"ok": False, "path": path or None, "error": str(e)}

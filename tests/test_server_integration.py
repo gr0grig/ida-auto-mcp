@@ -340,7 +340,9 @@ def test_22_lock_timeout_is_actionable(server):
     InstanceRegistry(reg.registry_path).register(
         pid=2, port=9998, idb_path="/u.i64", binary_name="u.exe", host="127.0.0.1")
     with patch.object(server.router, "route_request", return_value={"structuredContent": {"code": "ok"}}) as route:
-        with FileLock(reg.lock_path), patch("ida_auto_mcp.registry.FileLock", lambda p: FileLock(p, timeout=.05)):
+        # A sharing error forces the locked fallback instead of a normal atomic snapshot.
+        with FileLock(reg.lock_path), patch.object(reg, "_load", side_effect=PermissionError), \
+                patch("ida_auto_mcp.registry.FileLock", lambda p: FileLock(p, timeout=.05)):
             result = _call(server, "tools/call", params)["result"]
         route.assert_not_called()
         assert result["isError"] and result["structuredContent"]["transient"]

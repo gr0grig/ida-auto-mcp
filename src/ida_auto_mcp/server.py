@@ -37,7 +37,10 @@ def _script_arguments(arguments, header=False, *, c_source=False):
     if not ({"script_file", "data_file"} & arguments.keys()):
         return arguments
     directory = os.getenv("IDA_AUTO_MCP_SCRIPT_DIR")
-    if not directory or not Path(directory).is_absolute():
+    if not directory:
+        key = "data_file" if "data_file" in arguments else "script_file"
+        raise ValueError(f"Unknown argument '{key}' (file inputs disabled)")
+    if not Path(directory).is_absolute():
         raise ValueError("Configure an absolute IDA_AUTO_MCP_SCRIPT_DIR on the MCP server")
     base = Path(directory).resolve(strict=True)
     args = arguments.copy()
@@ -379,7 +382,7 @@ class IdaAutoMcpServer:
             """List all available tools (management + IDA tools)."""
             # Ensure tool cache is fresh
             if not self._cache_valid:
-                self._refresh_tools()
+                self._refresh_tools(discover=False)
 
             # Return all cached tools (cursor ignored - no pagination needed)
             return {"tools": list(self._tool_cache.values())}
@@ -394,6 +397,8 @@ class IdaAutoMcpServer:
 
             # Management tools (local)
             if name == "list_instances":
+                if not self.registry.list_instances():
+                    rediscover_instances(self.registry)
                 result = management.list_instances()
                 return {
                     "content": [{"type": "text", "text": _json_text(result)}],
@@ -490,10 +495,6 @@ class IdaAutoMcpServer:
                 handler = getattr(idalib_tools, name)
                 result = handler(arguments)
                 is_error = "error" in result
-                # After idalib_open succeeds, refresh tools so the new instance's
-                # tools become available immediately.
-                if name == "idalib_open" and not is_error:
-                    self._refresh_tools()
                 return {
                     "content": [{"type": "text", "text": _json_text(result)}],
                     "structuredContent": result,
@@ -704,9 +705,16 @@ class IdaAutoMcpServer:
 
         Orchestrates list_funcs + decompile calls via IDA, writes to disk locally.
         """
+        allowed = {"instance_id", "output_dir", "mode", "addrs", "all", "compact",
+                   "allow_outside_cwd", "depth", "string", "selection_limit"}
+        unknown = arguments.keys() - allowed
+        if unknown:
+            return {"error": f"Unknown argument '{sorted(unknown)[0]}'. Use output_dir."}
+        if not isinstance(arguments.get("output_dir"), str) or not arguments["output_dir"].strip():
+            return {"error": "Missing required parameter 'output_dir'."}
         decompile_all = arguments.get("all", False)
         addrs = arguments.get("addrs", [])
-        output_dir = arguments.get("output_dir", ".")
+        output_dir = arguments["output_dir"]
         mode = arguments.get("mode", "single")
         allow_outside_cwd = arguments.get("allow_outside_cwd", False)
         instance_id = arguments.get("instance_id")
@@ -879,22 +887,12 @@ class IdaAutoMcpServer:
             "files_total": len(files_written),
         }
 
-    def _refresh_tools(self) -> int:
-        """Refresh tool cache from IDA instances.
-
-        Discovery does HTTP round-trips per instance and takes real time, so the
-        new cache is built into a local dict and swapped in at the end rather
-        than mutated in place. The lock keeps two concurrent refreshes (e.g. a
-        tools/list miss racing the one idalib_open triggers) from duplicating
-        that work.
-
-        Returns:
-            Number of tools discovered
-        """
+    def _refresh_tools(self, *, discover=True) -> int:
+        """Use the bundled catalogue unless explicitly refreshing peer extensions."""
         with self._refresh_lock:
-            return self._build_tool_cache()
+            return self._build_tool_cache(discover=discover)
 
-    def _build_tool_cache(self) -> int:
+    def _build_tool_cache(self, *, discover=True) -> int:
         cache = copy.deepcopy(database.SCHEMAS)
 
         # Add management tools
@@ -1145,8 +1143,8 @@ class IdaAutoMcpServer:
             cache[schema["name"]] = schema
 
         # Discover IDA tools from any available instance (rediscover if needed).
-        instances = self.registry.list_instances()
-        if not instances:
+        instances = self.registry.list_instances() if discover else {}
+        if discover and not instances:
             discovered = rediscover_instances(self.registry)
             if discovered:
                 print(
@@ -1276,24 +1274,8 @@ class IdaAutoMcpServer:
 
     def run(self):
         """Run the MCP server with stdio transport."""
-        # Clean up dead instances on startup
-        removed = cleanup_stale_instances(self.registry)
-        if removed:
-            print(f"[ida-auto-mcp] Cleaned up {len(removed)} dead instances on startup",
-                  file=sys.stderr)
-
-        # Auto-discover IDA instances if registry is empty
-        if not self.registry.list_instances():
-            discovered = rediscover_instances(self.registry)
-            if discovered:
-                print(f"[ida-auto-mcp] Auto-discovered {len(discovered)} IDA instance(s)",
-                      file=sys.stderr)
-            else:
-                print("[ida-auto-mcp] No IDA instances found (start IDA with MCP plugin first)",
-                      file=sys.stderr)
-
-        # Refresh tools
-        self._refresh_tools()
+        # initialize and tools/list must work even with a locked registry or busy IDAs.
+        self._refresh_tools(discover=False)
         print(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
               file=sys.stderr)
 
@@ -1308,5 +1290,9 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None):
         registry_path: Optional custom registry path
         idalib_python: Python executable with idapro installed (for headless)
     """
-    server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
-    server.run()
+    try:
+        server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
+        server.run()
+    except Exception as exc:
+        print(f"[ida-auto-mcp] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        raise

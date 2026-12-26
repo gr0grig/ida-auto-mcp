@@ -44,7 +44,10 @@ def _open_verified(idapro, path: Path) -> None:
     for attempt in range(1, attempts + 1):
         status = idapro.open_database(str(path), run_auto_analysis=True)
         if status:
-            raise RuntimeError(f"idapro.open_database returned {status} for {path}")
+            hint = (". Database initialization failed. Check whether another process owns the IDB, "
+                    "unpacked sidecars remain, or the snapshot is damaged. Retry on a fresh packed copy."
+                    if status == 4 else "")
+            raise RuntimeError(f"idapro.open_database returned {status} for {path}{hint}")
         try:
             ida_auto.auto_wait()
             module = ida_nalt.get_root_filename()

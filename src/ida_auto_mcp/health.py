@@ -351,6 +351,8 @@ def rediscover_instances(registry: "InstanceRegistry") -> list[str]:
     Returns:
         List of newly registered instance IDs
     """
+    if os.getenv("IDA_AUTO_MCP_DISABLE_DISCOVERY") == "1":
+        return []
     try:
         return _rediscover_instances(registry)
     except Exception as exc:

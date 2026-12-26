@@ -1,6 +1,6 @@
 # Command-line reference
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 [Documentation index](README.md) · [Installation](installation.md)
 
@@ -40,3 +40,17 @@ ida-auto-mcp --list
 ```
 
 The [registry implementation](../src/ida_auto_mcp/registry.py) reads that variable when the caller omits `--registry`. The uninstaller targets the default registry even when the server uses a custom registry.
+
+## Batch clients
+
+Keep a single stdio process open for a batch. With the Python MCP SDK, enter
+`stdio_client(StdioServerParameters(command="ida-auto-mcp"))` and
+`ClientSession(read, write)` once, await `session.initialize()`, then loop over
+`await session.call_tool(name, arguments)` inside that context. Choose a client
+timeout longer than the worker budget. Never retry a write on a lost reply.
+
+[Server startup](../src/ida_auto_mcp/server.py) and tools/list read the bundled
+schemas locally. Use refresh_tools explicitly for peer extensions. Restart
+the stdio process after changing packages. Set IDA_AUTO_MCP_DISABLE_DISCOVERY=1
+with a private IDA_AUTO_MCP_REGISTRY_PATH for isolated tests. File arguments
+such as data_file are available only with IDA_AUTO_MCP_SCRIPT_DIR configured.

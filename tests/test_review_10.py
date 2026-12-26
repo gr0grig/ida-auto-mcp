@@ -1,0 +1,82 @@
+"""Regressions reported by 1.0 stdio clients."""
+import os
+from unittest.mock import Mock, patch
+
+import pytest
+
+from ida_auto_mcp import server
+from ida_auto_mcp.filelock import FileLock
+from ida_auto_mcp.registry import InstanceRegistry
+from ida_auto_mcp.tools import database
+
+
+def test_catalogue_and_startup_do_not_contact_ida(tmp_registry, monkeypatch):
+    s = server.IdaAutoMcpServer(tmp_registry.registry_path)
+    monkeypatch.setattr(s.registry, "list_instances", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(s, "_discover_ida_tools", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(s.server, "stdio", Mock())
+    with FileLock(tmp_registry.lock_path):
+        s.run()
+        for _ in range(2):
+            tools = {t["name"]: t["inputSchema"]["properties"]
+                     for t in s.server.registry.methods["tools/list"]()["tools"]}
+            assert tools["review_batch"]["timeout_sec"]["type"] == "integer"
+            assert {"verbose", "partial"} <= tools["review_batch"].keys()
+            assert "900" in tools["decomp_scan"]["timeout_sec"]["description"]
+    s.server.stdio.assert_called_once()
+    s._discover_ida_tools.assert_not_called()
+
+
+def test_read_during_writer_lock_and_retry_windows_sharing(tmp_registry, monkeypatch):
+    replace = os.replace
+    def publish(*args):
+        if publish.first:
+            publish.first = False
+            err = PermissionError()
+            err.winerror = 32
+            raise err
+        replace(*args)
+    publish.first = True
+    monkeypatch.setattr(os, "replace", publish)
+    tmp_registry.register(pid=234, port=13337, idb_path="file.i64")
+    with FileLock(tmp_registry.lock_path):
+        assert InstanceRegistry(tmp_registry.registry_path).list_instances()
+
+
+def test_disabled_and_unknown_file_arguments(tmp_registry, monkeypatch):
+    monkeypatch.delenv("IDA_AUTO_MCP_SCRIPT_DIR", raising=False)
+    with pytest.raises(ValueError, match="Unknown argument .data_file"):
+        server._script_arguments(dict(code="1", data_file="bad.json"))
+    s = server.IdaAutoMcpServer(tmp_registry.registry_path)
+    with patch.object(s.router, "route_request") as route:
+        for args in ({}, {"path": "x"}, {"output_dir": "", "path": "x"}, {"output_dir": " "}):
+            result = s._handle_decompile_to_file(dict(args, instance_id="abcd", addrs=["0x1000"]))
+            assert "output_dir" in result["error"]
+        route.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["missing_digest", "missing_module", "no_segments", "timeout"])
+def test_verify_retries_only_empty_roots(tmp_path, monkeypatch, reason):
+    path = tmp_path / "copy.i64"
+    path.write_bytes(b"snapshot")
+    probe = Mock(side_effect=[dict(ok=False, reason=reason), dict(ok=True)])
+    monkeypatch.setattr(database, "_verify_once", probe)
+    monkeypatch.setattr(database, "EMPTY_SNAPSHOT_BACKOFF", 0)
+    out = database._verify(None, path, None, 10, None)
+    assert out["ok"] == (reason != "timeout")
+    assert out["attempts"] == probe.call_count == (1 if reason == "timeout" else 2)
+    assert probe.call_args_list[0].args[2] == probe.call_args_list[-1].args[2]
+
+
+def test_busy_scan_reports_running_operation(tmp_registry):
+    fingerprint = dict(algorithm="sha256", digest="ab"*32)
+    iid = tmp_registry.register(pid=234, port=13337, idb_path="file.i64",
+                                binary_name="sample.dll", input_fingerprint=fingerprint)
+    listener = dict(module="D:/sample.DLL", idb_path="file.i64", pid=234, input_fingerprint=fingerprint,
+                    operations=[dict(state="queued"), dict(tool="decomp_scan", operation_id="abc",
+                                                          state="running", elapsed_sec=12)])
+    router = server.InstanceRouter(tmp_registry)
+    with patch("ida_auto_mcp.router.query_binary_identity", side_effect=[None, listener]):
+        result = router.route_request("tools/call", dict(name="server_health", arguments=dict(instance_id=iid)))
+    assert result["reason"] == "instance_busy" and result["operation_id"] == "abc"
+    assert result["tool"] == "decomp_scan" and result["elapsed_sec"] == 12

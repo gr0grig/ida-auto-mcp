@@ -268,6 +268,23 @@ def _verify(router, path, exe, timeout, instance_id, sample=None):
         if count is None:
             raise ValueError("Cannot read the reference function count")
         expected = (normalize_fingerprint(info["input_fingerprint"]), count)
+    deadline = time.monotonic() + timeout
+    stamp = snapshot_stamp(path)
+    for attempt in (1, 2):
+        _check_cancel()
+        if snapshot_stamp(path) != stamp:
+            raise ValueError("IDB changed before verification. Retry after saving.")
+        data = _verify_once(path, exe, deadline, expected, sample)
+        data["attempts"] = attempt
+        if snapshot_stamp(path) != stamp:
+            raise ValueError("IDB changed during verification. Retry after saving.")
+        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments"}
+                or time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline):
+            return data
+        time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+
+
+def _verify_once(path, exe, deadline, expected, sample):
     with tempfile.TemporaryDirectory(prefix="ida-verify-") as directory:
         tmp = Path(directory)
         copied = tmp / ("verify" + path.suffix)
@@ -292,7 +309,6 @@ def _verify(router, path, exe, timeout, instance_id, sample=None):
                 [str(exe), "-A", "-L"+str(log), "-S"+str(script), str(copied)], cwd=tmp, env=env,
                 stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-            deadline = time.monotonic() + timeout
             try:
                 while proc.poll() is None:
                     _check_cancel()
@@ -315,8 +331,12 @@ def _verify(router, path, exe, timeout, instance_id, sample=None):
                         reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
                         exit_code=proc.returncode, log_tail=tail(log), console_tail=tail(console))
         data = json.loads(result.read_text(encoding="utf-8"))
-        if not data["segments"] or not normalize_fingerprint(data["input_fingerprint"]):
-            return dict(data, ok=False, error="No segments or stored input digest")
+        if not data.get("segments"):
+            return dict(data, ok=False, reason="no_segments", error="No segments in the reopened IDB")
+        if not normalize_fingerprint(data.get("input_fingerprint")):
+            return dict(data, ok=False, reason="missing_digest", error="No valid stored input digest in the reopened IDB")
+        if not (data.get("module") or "").strip():
+            return dict(data, ok=False, reason="missing_module", error="Empty root module name in the reopened IDB")
         if expected and (data["input_fingerprint"], data["functions"]) != expected:
             return dict(data, ok=False, error="Input identity or function count differs from reference")
         if sample and (data.get("sample_error") or data.get("mismatches") or data.get("checked")!=len(sample)):
