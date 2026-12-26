@@ -919,13 +919,15 @@ def imports_query(
 def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
     create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
+    timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..900)"] = 240,
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
     open for subsequent edits and saves, including sparse data. Specify a
     different path to write an independent snapshot with size and SHA-256.
+    Snapshots replace the destination only after a matching idat reopen check.
     Reports physical size mismatches for typed data items in the IDB."""
-    result = _save_database(path, create_dirs=create_dirs)
+    result = _save_database(path, create_dirs=create_dirs, timeout_sec=timeout_sec)
     if result["ok"]:
         try:
             result["data_integrity"] = _data_integrity()
@@ -957,7 +959,57 @@ def _data_integrity():
     return dict(complete=True, checked=checked, mismatches=total, examples=rows)
 
 
-def _save_database(path: str, *, create_dirs=False) -> dict:
+def _verified_copy(save_path, parent, deadline):
+    import hashlib
+    import tempfile
+    from pathlib import Path
+    from ..identity import read_input_fingerprint, snapshot_stamp
+    from ..tools.database import _verify, _executable
+
+    target = Path(save_path)
+    exe = _executable(".".join(map(str, compat.IDA_VERSION[:2])), False)
+    reference = (read_input_fingerprint(), ida_funcs.get_func_qty())
+    module = ida_nalt.get_root_filename()
+    if not reference[0] or not module:
+        raise ValueError("Missing source database identity. Snapshot was not written.")
+    result = dict(ok=False, path=save_path, mode="copy")
+    def check_destination():
+        if target.is_symlink() or any(target.with_suffix(s).exists() for s in (".id0", ".id1", ".id2", ".nam", ".til")):
+            raise ValueError("Snapshot destination has unpacked sidecars or is a link. Choose a separate packed file.")
+        return snapshot_stamp(target) if target.exists() else None
+
+    stamp = check_destination()
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".ida-save-") as directory:
+        packed = Path(directory) / ("snapshot" + target.suffix)
+        if not ida_loader.save_database(str(packed), getattr(ida_loader, "DBFL_COMP", 0)):
+            return dict(result, error="save_database returned false")
+        before = snapshot_stamp(packed)
+        with packed.open("rb") as stream:
+            digest = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return dict(result, error="Snapshot verification deadline expired")
+        check = _verify(None, packed, exe, remaining, None, reference=reference)
+        check.pop("path", None)
+        result["verification"] = check
+        if not check.get("ok") or check.get("module") != module:
+            return dict(result, error=check.get("error") or "Snapshot module differs from source")
+        if before != snapshot_stamp(packed) or not before[2]:
+            raise ValueError("Snapshot empty or changed during verification")
+        if (read_input_fingerprint(), ida_funcs.get_func_qty()) != reference or ida_nalt.get_root_filename() != module:
+            raise ValueError("Source database changed during snapshot verification")
+        if time.monotonic() >= deadline:
+            raise ValueError("Snapshot verification deadline expired")
+        if check_destination() != stamp:
+            raise ValueError("Snapshot destination changed during verification")
+        os.replace(packed, target)
+        return dict(result, ok=True, size_bytes=before[2], sha256=digest.hexdigest())
+
+
+def _save_database(path: str, *, create_dirs=False, timeout_sec=240) -> dict:
+    deadline = time.monotonic() + timeout_sec * .9
     try:
         requested = path.strip() if path else ""
         current = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
@@ -989,9 +1041,7 @@ def _save_database(path: str, *, create_dirs=False) -> dict:
                 return dict(ok=False, path=save_path, error=f"Snapshot parent directory does not exist: {parent}. Pass create_dirs=true.")
             if not os.access(parent, os.W_OK):
                 return dict(ok=False, path=save_path, error=f"Snapshot parent directory is not writable: {parent}")
-            # Collect garbage when writing a separate packed snapshot.
-            flags = getattr(ida_loader, "DBFL_COMP", 0)
-            ok = bool(ida_loader.save_database(save_path, flags))
+            return _verified_copy(save_path, parent, deadline)
         else:
             # Both GUI and idalib own open working files. DBFL_KILL unlinks
             # sparse .id2 storage that later snapshots still need to pack.
@@ -1004,17 +1054,6 @@ def _save_database(path: str, *, create_dirs=False) -> dict:
         }
         if not ok:
             result["error"] = "save_database returned false"
-        elif saving_copy:
-            import hashlib
-            from ..identity import snapshot_stamp
-            before = snapshot_stamp(save_path)
-            with open(save_path, "rb") as stream:
-                digest = hashlib.sha256()
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(block)
-            if before != snapshot_stamp(save_path) or not before[2]:
-                raise ValueError("Snapshot empty or changed while computing checksum")
-            result.update(size_bytes=before[2], sha256=digest.hexdigest())
         return result
     except Exception as e:
         return {"ok": False, "path": path or None, "error": str(e)}

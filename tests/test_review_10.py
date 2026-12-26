@@ -55,7 +55,7 @@ def test_disabled_and_unknown_file_arguments(tmp_registry, monkeypatch):
         route.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["missing_digest", "missing_module", "no_segments", "timeout"])
+@pytest.mark.parametrize("reason", ["missing_digest", "missing_module", "no_segments", "unstable_metadata", "initialization_failed", "timeout"])
 def test_verify_retries_only_empty_roots(tmp_path, monkeypatch, reason):
     path = tmp_path / "copy.i64"
     path.write_bytes(b"snapshot")
@@ -155,3 +155,60 @@ def test_native_busy_marker_cannot_authorize_dispatch(tmp_registry):
             assert request("cancel_operation")["reason"] == "identity_unavailable"
             forward.assert_not_called()
     assert busy_operation(info) is None
+
+
+def test_snapshot_diagnostics(tmp_path):
+    from ida_auto_mcp.identity import database_open_diagnostic as diagnose
+    path = tmp_path / "test.i64"
+    path.write_bytes(b"IDA2")
+    assert "truncated_header" in diagnose(path)
+    path.write_bytes(b"!" * 32)
+    assert "unexpected_header" in diagnose(path)
+    path.write_bytes(b"IDA2" + bytes(28))
+    assert "undetermined" in diagnose(path)
+    side = path.with_suffix(".id0")
+    side.write_bytes(b"test")
+    assert "unpacked sidecars" in diagnose(path)
+    if os.name == "nt":
+        with side.open("rb"):
+            assert "sharing_conflict" in diagnose(path)
+        with path.open("rb"):
+            assert "sharing_conflict" in diagnose(path)
+
+
+@pytest.mark.parametrize("reason", ["missing_digest", "source_changed", "deadline", "sidecar"])
+def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
+    import ast
+    import time
+    from pathlib import Path
+    from ida_auto_mcp import identity
+    # Exercise the actual publishing function with a controlled native save
+    # and failed subprocess report. No IDA installation is required here.
+    src = Path(server.__file__).parent / "ida_mcp" / "api_core.py"
+    tree = ast.parse(src.read_text("utf-8"))
+    tree.body = [f for f in tree.body if getattr(f, "name", "") == "_verified_copy"]
+    env = dict(__package__="ida_auto_mcp.ida_mcp", ida_loader=Mock(), compat=Mock(IDA_VERSION=(9, 5)),
+               ida_funcs=Mock(), ida_nalt=Mock(), os=os, time=time)
+    exec(compile(tree, str(src), "exec"), env)
+    env["ida_loader"].save_database.side_effect = lambda dest, flags: Path(dest).write_bytes(b"new")
+    env["ida_nalt"].get_root_filename.return_value = "sample"
+    env["ida_funcs"].get_func_qty.return_value = 10
+    monkeypatch.setattr(identity, "read_input_fingerprint", lambda: "source")
+    monkeypatch.setattr(database, "_executable", Mock())
+    target = tmp_path / "backup_sample.i64"
+    target.write_bytes(b"known good")
+    def reopen(*a, **kw):
+        if reason == "source_changed":
+            env["ida_funcs"].get_func_qty.return_value = 11
+        if reason == "sidecar":
+            target.with_suffix(".id1").touch()
+        return dict(ok=reason != "missing_digest", module="sample", error=reason)
+    monkeypatch.setattr(database, "_verify", reopen)
+    deadline = time.monotonic() + (30 if reason != "deadline" else -1)
+    if reason in ("source_changed", "sidecar"):
+        with pytest.raises(ValueError, match="changed|sidecars"):
+            env["_verified_copy"](str(target), tmp_path, deadline)
+    else:
+        assert not env["_verified_copy"](str(target), tmp_path, deadline)["ok"]
+    assert target.read_bytes() == b"known good"
+    assert not list(tmp_path.glob(".ida-save-*"))

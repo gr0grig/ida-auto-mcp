@@ -237,9 +237,11 @@ _VERIFY_SCRIPT = """
 import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
 from ida_auto_mcp.identity import read_input_fingerprint
 ida_auto.auto_wait()
-out = dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
-           functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
-           version=idaapi.get_kernel_version())
+def metadata():
+    return dict(input_fingerprint=read_input_fingerprint(), module=ida_nalt.get_root_filename(),
+                functions=ida_funcs.get_func_qty(), segments=ida_segment.get_segm_qty(),
+                version=idaapi.get_kernel_version())
+out = metadata()
 try:
     with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
         sample=json.load(f)
@@ -248,16 +250,18 @@ try:
         out.update(compare(sample))
 except Exception as exc:
     out["sample_error"]=str(exc)
+ida_auto.auto_wait()
+out["stable_metadata"] = metadata() == {k: out[k] for k in ("input_fingerprint", "module", "functions", "segments", "version")}
 with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
     json.dump(out, f)
 ida_pro.qexit(0)
 """
 
 
-def _verify(router, path, exe, timeout, instance_id, sample=None):
+def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=None):
     if sample is not None and (not isinstance(sample,list) or len(sample)>100):
         raise ValueError("Expected up to 100 sample rows")
-    expected = None
+    expected = reference
     if instance_id:
         info = router.registry.get_instance(instance_id)
         if not info or not normalize_fingerprint(info.get("input_fingerprint")):
@@ -278,7 +282,7 @@ def _verify(router, path, exe, timeout, instance_id, sample=None):
         data["attempts"] = attempt
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed during verification. Retry after saving.")
-        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments"}
+        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments", "unstable_metadata", "initialization_failed"}
                 or time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline):
             return data
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
@@ -327,10 +331,17 @@ def _verify_once(path, exe, deadline, expected, sample):
                 with file.open("rb") as stream:
                     stream.seek(max(0, file.stat().st_size - 3000))
                     return stream.read().decode("utf-8", "replace")
+            logs = dict(log_tail=tail(log), console_tail=tail(console))
+            if not timed_out and "initialization failed with error 4" in " ".join(logs.values()).lower():
+                from ..identity import database_open_diagnostic
+                return dict(ok=False, reason="initialization_failed", exit_code=proc.returncode,
+                            error="idat initialization error 4. " + database_open_diagnostic(path), **logs)
             return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
                         reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
-                        exit_code=proc.returncode, log_tail=tail(log), console_tail=tail(console))
+                        exit_code=proc.returncode, **logs)
         data = json.loads(result.read_text(encoding="utf-8"))
+        if data.get("stable_metadata") is not True:
+            return dict(data, ok=False, reason="unstable_metadata", error="IDB root or counts changed during verification")
         if not data.get("segments"):
             return dict(data, ok=False, reason="no_segments", error="No segments in the reopened IDB")
         if not normalize_fingerprint(data.get("input_fingerprint")):

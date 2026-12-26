@@ -165,7 +165,7 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
             "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache", "skip_failed",
-            "deduplicate_globals", "verify_stability"} == set(inputs)
+            "deduplicate_globals", "verify_stability", "stabilize"} == set(inputs)
     assert inputs["deduplicate_globals"]["type"] == "boolean" and "deduplicate_globals" not in schema["inputSchema"]["required"]
     assert "functions_skipped" in schema["outputSchema"]["properties"]
     assert inputs["include_reviewed"]["type"] == "boolean"

@@ -16,6 +16,7 @@ import idc
 
 from . import api_core, api_modify, api_types, compat
 from .rpc import tool
+from .sync import guard_records
 from .sync import CancelledError, IDAError, IDASyncError, idasync
 from .utils import parse_address, decompile_checked, get_type_by_name, local_id
 
@@ -180,6 +181,7 @@ def _annotation(item, dry_run, policy, reserved, protected_batch=False):
 
 @tool
 @idasync
+@guard_records
 def apply_annotations(
     items: Annotated[list[dict], "1..100 rows. Each takes addr and optional name, expected_name, signature (function), preserve_locals and caller_limit (0..500 for signature changes), ty (global), library, noreturn, comment (instruction), func_comment."],
     dry_run: Annotated[bool, "Defaults to true (preview only). Pass false to write."] = True, on_conflict: str = "skip", undo_on_error: bool = False,
@@ -373,6 +375,7 @@ def segments(action: str = "list", start: str = "", end: str = "", name: str = "
 
 @tool
 @idasync
+@guard_records
 def rename_field(struct: str, field: str, name: str, preview: Annotated[bool, "Defaults to true. Use false to write."] = True) -> dict:
     """Preview by default. Pass preview=false to rename one direct field of a named structure or union. Verify that every member retains its bit offset, size and type."""
     owner = get_type_by_name(struct)

@@ -41,6 +41,14 @@ assert idc.get_item_size({g}) < 32""")
         saved = c.call("idb_save", path=str(path))
         assert saved["size_bytes"] == path.stat().st_size
         assert saved["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert saved["verification"]["ok"] and saved["verification"]["stable_metadata"]
+        side = path.with_suffix(".id0")
+        side.write_bytes(b"working files")
+        refused = c.call_result("idb_save", path=str(path))
+        assert not refused["ok"] and "sidecars" in refused["error"]
+        assert saved["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert side.read_bytes() == b"working files"
+        side.unlink()
         audit = saved["data_integrity"]
         assert audit["complete"] and audit["mismatches"] >= 1, saved
         assert any(row["addr"] == g and row["declared"] == 32 for row in audit["examples"])

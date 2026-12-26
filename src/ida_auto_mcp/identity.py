@@ -150,3 +150,49 @@ def busy_operation(info):
             return dict(operation_id=operation_id, tool=tool, elapsed_sec=round(elapsed, 3), state="running")
     except (ValueError, TypeError, OSError, OverflowError):
         return None
+
+
+def _sharing_conflict(path):
+    if os.name != "nt":
+        return False
+    import ctypes as c
+    from ctypes import wintypes as w
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+    create.restype = w.HANDLE
+    handle = create(str(path), 0x80000000, 0, None, 3, 0, None)
+    if handle == w.HANDLE(-1).value:
+        return c.get_last_error() in (32, 33)
+    kernel.CloseHandle(w.HANDLE(handle))
+    return False
+
+
+def database_open_diagnostic(path):
+    """Report observable evidence for initialization status 4 without opening IDA."""
+    path = Path(path)
+    if path.suffix.lower() not in {".idb", ".i64"}:
+        return "Check input format, unpacked sidecars and loader availability. Retry on a fresh packed copy."
+    try:
+        if _sharing_conflict(path):
+            return "sharing_conflict: Windows reports an incompatible open handle. Check the owning process."
+        with path.open("rb") as stream:
+            header = stream.read(32)
+        if len(header) < 32:
+            return f"truncated_header: only {len(header)} header bytes. Use a fresh packed copy."
+        if header[:4] not in (b"IDA0", b"IDA1", b"IDA2"):
+            return "unexpected_header: unrecognized IDB signature. Check the selected file and IDA version."
+        if header[:4] == b"IDA2" and header[26:30] == b"\xdd\xcc\xbb\xaa":
+            size = path.stat().st_size
+            if any(int.from_bytes(header[i:i+8], "little") >= size for i in (6, 14)):
+                return "truncated_section: packed section starts outside the file. Use a fresh packed copy."
+        sides = [path.with_suffix(ext) for ext in (".id0", ".id1", ".id2", ".nam", ".til")]
+        existing = [p for p in sides if p.is_file()]
+        if existing:
+            locked = [p.name for p in existing if _sharing_conflict(p)]
+            if locked:
+                return "sharing_conflict: Windows reports open working files " + ", ".join(locked)
+            return "unpacked sidecars present: " + ", ".join(p.name for p in existing) + ". Retry on a fresh packed copy."
+    except OSError as exc:
+        return f"unreadable_file: {exc}"
+    return "undetermined: no header or sharing error detected. Check IDA compatibility and verify a fresh packed copy."

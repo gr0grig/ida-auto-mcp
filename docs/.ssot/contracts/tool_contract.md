@@ -15,6 +15,8 @@ This contract defines the central MCP server's tool schema federation and large-
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant.
 - [Protected type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report the failing index when rolled back. Local argument changes report whether the stored prototype agrees. Explicit argument edits synchronize matching ABI locations in one verified write. Review any fallback prototype_edit before applying it. Declaration blocks roll back on parse and layout errors. [Function flags](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) return a preview status and hint until preview=false.
 
+- [Backup publication](../../../src/ida_auto_mcp/ida_mcp/api_core.py) requires a verified reopen of a separate packed snapshot. [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports unresolved fragmentation as a partial operation. A previous edit may have persisted.
+
 ## Worker SDK selection
 
 - The [worker compatibility module](../../../src/ida_auto_mcp/ida_mcp/compat.py) selects an [SDK adapter](../../../src/ida_auto_mcp/ida_sdk.py) in its own IDA process. The central server never selects a version on behalf of a worker.

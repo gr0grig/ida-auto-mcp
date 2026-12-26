@@ -25,6 +25,7 @@ import ida_typeinf
 import ida_xref
 
 from .rpc import tool, unsafe
+from .sync import guard_records
 from .sync import idasync, CancelledError, IDASyncError
 from .utils import parse_address, get_function
 from ..identity import read_input_fingerprint
@@ -487,6 +488,7 @@ def _capture_print(*args, **kwargs):
 @tool
 @idasync
 @unsafe
+@guard_records
 def py_eval(
     code: Annotated[str, "Python code"],
     context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",

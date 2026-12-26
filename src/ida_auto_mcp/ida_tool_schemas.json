@@ -3272,7 +3272,7 @@
   },
   {
     "name": "idb_save",
-    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot with size and SHA-256.\n    Reports physical size mismatches for typed data items in the IDB.",
+    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot with size and SHA-256.\n    Snapshots replace the destination only after a matching idat reopen check.\n    Reports physical size mismatches for typed data items in the IDB.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3283,6 +3283,10 @@
         "create_dirs": {
           "type": "boolean",
           "description": "Create missing parent directories for a snapshot"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "Total save and verification budget in seconds (1..900)"
         }
       },
       "required": []

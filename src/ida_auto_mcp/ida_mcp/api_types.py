@@ -21,6 +21,7 @@ import idc
 from . import compat
 
 from .rpc import tool
+from .sync import guard_records
 from .sync import IDAError, idasync, CancelledError, IDASyncError
 from .utils import (
     normalize_list_input,
@@ -146,6 +147,7 @@ def _skip_existing_forwards(text):
 
 @tool
 @idasync
+@guard_records
 def declare_type(
     decls: Annotated[list[str] | str, "C type declarations"],
     language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
@@ -1546,6 +1548,7 @@ def _compare_local_names(before):
 
 @tool
 @idasync
+@guard_records
 def set_type(edits: list[TypeEdit] | TypeEdit,
              atomic_calls: Annotated[bool, "Apply all call-site types before verifying any caller; roll back the entire group on failure"] = False,
              timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> list[dict]:

@@ -263,7 +263,11 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 from ..identity import publish_operation
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
             sys.setprofile(profilefunc)
-            result = ff()
+            if getattr(ff, "__guard_records__", False):
+                from .data_guard import protect_records
+                result = protect_records(ff)
+            else:
+                result = ff()
             # Tool code can catch an exception raised by the profile hook
             # (py_eval does); cancellation must still win over that result.
             if cancel_event.is_set():
@@ -294,6 +298,12 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             _operations.pop(operation_id, None)
 
 
+def guard_records(f):
+    """Mark a mutation requiring physical data item postconditions."""
+    f.__guard_records__ = True
+    return f
+
+
 def idasync(f):
     """Run the function on the IDA main thread in write mode.
     
@@ -310,6 +320,7 @@ def idasync(f):
     def wrapper(*args, **kwargs):
         ff = functools.partial(f, *args, **kwargs)
         ff.__name__ = f.__name__
+        ff.__guard_records__ = getattr(f, "__guard_records__", False)
         timeout_override = _normalize_timeout(
             getattr(f, "__ida_mcp_timeout_sec__", None)
         )

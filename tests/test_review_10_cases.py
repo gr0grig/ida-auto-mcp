@@ -119,9 +119,18 @@ def test_idat_digest(copy_case):
     from ida_auto_mcp.tools import database
 
     path = copy_case("ad_verify_nodigest")
-    for _ in range(2):
-        result = database.dispatch(None, "idb_verify", dict(path=str(path), timeout=240))
-        assert result.get("ok") and result["functions"] == 4232 and result["segments"] > 0, result
+    target = path.with_name("backup_" + path.name)
+    sample = [dict(addr="0x180069d50", name="lnsrch"), dict(addr="0x18004d300", name="cpoly")]
+    with live_session(path, load_exports=False) as c:
+        assert c.call("idb_save")["ok"]
+        saved = c.call("idb_save", path=str(target), timeout_sec=240)
+        assert saved["ok"] and saved["verification"]["ok"] and saved["verification"]["stable_metadata"], saved
+        for _ in range(3):
+            result = database.dispatch(c.server.router, "idb_verify", dict(
+                path=str(target), instance_id=c.instance, expected=sample, timeout=240))
+            assert result.get("ok") and result["functions"] == 4232 and result["segments"] == 5, result
+            assert result["compared"] and result["checked"] == 2 and result["mismatches"] == []
+            assert result["stable_metadata"] and result["input_fingerprint"] == saved["verification"]["input_fingerprint"]
 
 
 def test_review_id_and_legacy_snapshot(copy_case):
@@ -413,3 +422,78 @@ print(' '.join(hex(e) for e in a))""").split()
         result = c.call("set_func_flags", preview=False, **args)
         assert len(result["result"]) == 19 and all(r["applied"] for r in result["result"])
         assert c.python(check) == "19"
+
+
+def test_prevent_fragmentation(copy_case):
+    import json
+    with live_session(copy_case("rtti_items_split"), load_exports=False) as c:
+        damaged = json.loads(c.python("""rows=[]
+for start in idautils.Segments():
+    seg=ida_segment.getseg(start)
+    for ea in idautils.Heads(start,seg.end_ea):
+        if not ida_bytes.is_data(ida_bytes.get_flags(ea)): continue
+        tif=ida_typeinf.tinfo_t()
+        if not ida_nalt.get_tinfo(tif,ea) or not tif.is_udt(): continue
+        sz=tif.get_size()
+        if 0 < sz < 4096 and sz!=ida_bytes.get_item_size(ea):
+            rows.append((ea,sz,str(tif),ida_bytes.get_item_size(ea)))
+print(json.dumps(rows))"""))
+        assert len(damaged) == 42
+        assert {0x180851D88, 0x180892898, 0x18089AFB0} <= {r[0] for r in damaged}
+        rows = repr(damaged)
+        c.python(f"""for ea,sz,name,actual in {rows}:
+    t=ida_typeinf.tinfo_t()
+    assert ida_nalt.get_tinfo(t,ea)
+    tid=ida_typeinf.get_named_type_tid('EH_ThrowInfo') if name=='const _ThrowInfo' else t.get_tid()
+    assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,sz)
+    assert ida_bytes.create_struct(ea,sz,tid), (ea,name,tid)
+    ida_nalt.set_tinfo(ea,t)""")
+        check = f"""for ea,sz,name,actual in {rows}:
+    t=ida_typeinf.tinfo_t()
+    assert ida_bytes.get_item_size(ea)==sz, (hex(ea),sz,ida_bytes.get_item_size(ea))
+    assert ida_nalt.get_tinfo(t,ea) and str(t)==name, (hex(ea),name,str(t))
+    if name=='const _ThrowInfo':
+        assert ida_nalt.get_strid(ea)==ida_typeinf.get_named_type_tid('EH_ThrowInfo')"""
+        c.python(check)
+        row, = c.call("set_type", edits=dict(kind="global", addr="0x180851df4", ty="unsigned int[2]"))
+        assert row["ok"], row
+        c.declare("union TestStackSlot { unsigned int size; void *ptr; };")
+        c.python("""for cc in ['__fastcall','__cdecl']:
+    assert idc.SetType(0x1802a52a4,'void '+cc+' f(void *pExceptionObject, _ThrowInfo *pThrowInfo);')""")
+        c.python(check)
+        # Reproduce the exact size/type conflict even when IDA does not
+        # spontaneously propagate the function edit into referenced records.
+        split = c.call_result("py_eval", code=f"""for ea,sz,name,actual in {rows}:
+    t=ida_typeinf.tinfo_t()
+    assert ida_nalt.get_tinfo(t,ea)
+    assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,sz)
+    assert ida_bytes.create_data(ea,ida_bytes.FF_DWORD if actual==4 else ida_bytes.FF_QWORD,actual,idaapi.BADADDR)
+    ida_nalt.set_tinfo(ea,t)
+    assert ida_bytes.get_item_size(ea)==actual""")
+        assert not split["stderr"] and split.get("data_integrity", {}).get("affected") == 42, str(split)[:1200]
+        assert split["data_integrity"]["mismatches"] == 0, str(split)[:1200]
+        c.python(check)
+        blocked = c.call_result("py_eval", code="""ea=0x180851D88
+t=ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(t,ea)
+assert ida_bytes.del_items(ea,ida_bytes.DELIT_SIMPLE,24)
+assert ida_bytes.create_data(ea,ida_bytes.FF_DWORD,4,idaapi.BADADDR)
+ida_nalt.set_tinfo(ea,t)
+assert idc.set_cmt(ea+12,'preserve this annotation',0)""")
+        assert blocked["data_integrity"]["mismatches"] == 1 and not blocked["ok"], blocked
+        assert c.python("print(idc.get_cmt(0x180851d94,0))") == "preserve this annotation"
+
+
+def test_truncated_snapshot_diagnostic(copy_case):
+    import pytest
+    from test_decomp_scan_gui import HEADLESS, IdalibManager, InstanceRegistry
+    if not HEADLESS:
+        pytest.skip("Requires a disposable idalib worker")
+    path = copy_case("ad_verify_nodigest")
+    with path.open("r+b") as f:
+        f.truncate(128)
+    manager = IdalibManager(InstanceRegistry())
+    result = manager.spawn_session(str(path), unsafe=True, timeout=30)
+    if "instance_id" in result:
+        manager.close_session(result["instance_id"])
+    assert "returned 4" in result.get("error", "") and "truncated_section" in result["error"], result
