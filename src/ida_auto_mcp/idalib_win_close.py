@@ -55,3 +55,19 @@ def watch_for_close(server):
             _winapi.CloseHandle(handle)
 
     threading.Thread(target=wait, name="idalib-close", daemon=True).start()
+
+
+def close_and_wait(namespace, pid, timeout_ms=30000):
+    """Wait on this exact process, retaining its exit status across PID reuse."""
+    import _winapi
+
+    # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    handle = _winapi.OpenProcess(0x00100000 | 0x1000, False, pid)
+    try:
+        if not request_close(namespace, pid):
+            raise OSError("Worker close event unavailable")
+        if _winapi.WaitForSingleObject(handle, timeout_ms) != _winapi.WAIT_OBJECT_0:
+            raise TimeoutError("Close pending. Check idalib_status before reopening.")
+        return _winapi.GetExitCodeProcess(handle)
+    finally:
+        _winapi.CloseHandle(handle)

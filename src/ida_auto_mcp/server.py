@@ -1404,7 +1404,7 @@ class IdaAutoMcpServer:
             self.server.stdio(drain=True)
 
 
-def serve(registry_path: str | None = None, idalib_python: str | None = None, *, shared=None):
+def serve(registry_path: str | None = None, idalib_python: str | None = None, *, shared=None, _startup_stage=None):
     """Start the ida-auto-mcp server.
 
     Args:
@@ -1417,7 +1417,11 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None, *,
         for delay in (.1, .3, None):
             try:
                 if server is None:
+                    if _startup_stage:
+                        _startup_stage("construct")
                     server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
+                if _startup_stage:
+                    _startup_stage("prepare")
                 server.prepare()
                 break
             except (FileLockTimeout, OSError) as exc:
@@ -1425,6 +1429,8 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None, *,
                     raise
                 _diagnostic(f"[ida-auto-mcp {os.getpid()}] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
                 time.sleep(delay)
+        if _startup_stage:
+            _startup_stage("transport")
         server.run(shared=shared, prepared=True)
     except Exception as exc:
         _diagnostic(f"[ida-auto-mcp {os.getpid()}] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

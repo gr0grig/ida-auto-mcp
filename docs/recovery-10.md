@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.25](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.26](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -227,3 +227,21 @@ A capped `decomp_scan` reply retains complete rows, totals, the page digest and 
 The secondary callback pass follows active object-like calling convention aliases. A macro that may redirect a record or member or a line-dependent condition produces `callback_names_warning`. Check the verified field count. A local rename batch accepts at most one edit for a storage binding. Duplicate selectors fail individually even when they use an alias or local ID. Confirmed argument edits are checked against the stored function prototype.
 
 Fresh function scans retain up to 150,000 recent comparisons in `<registry>.scans.sqlite3`. Keys include the normalized IDB path, stored input fingerprint, rules version and rule selection. Only hashes and function addresses are stored. No changes are made to the IDB by this history. Removing the file while workers are closed resets the baseline. A different path starts a separate history. `history_compared` counts previous observations, including after a worker restart. A history failure is reported separately from scan coverage. Page digests remain the portable check between copies. A legacy name review without a signature and with unverified global dependencies requests reconfirmation, even for an array. Direct callees already covered by the original signature do not trigger this warning.
+
+### Snapshot and startup diagnostics in 1.26
+
+Default [snapshot verification](../src/ida_auto_mcp/tools/database.py) now checks the same private copy in two consecutive idat processes. Both compare every decompilation to the active source. Inspect `verification.opens`, `first_decompilation` and `decompilation`. A second failure blocks publication. Set a sufficient `timeout_sec` for the extra pass. This does not affect an in-place save. After two native status-4 failures the [worker manager](../src/ida_auto_mcp/idalib_manager.py) selects the worker's major and minor version for the separate probe. A mismatched successful probe is inconclusive.
+
+A failed [stdio initialization](../src/ida_auto_mcp/stdio_startup.py) records the last worker stage (bootstrap, import, construct, prepare or transport), exception class if available, exit status, and whether the supervisor terminated it. The last failure is available in `<registry>.startup.json` even with stderr discarded. No request body or exception text is persisted there. Only initialization can be replayed. See [fault injection tests](../tests/test_stdio_startup.py) and [incident cases](../tests/test_audit_123.py).
+
+The deleted chk.i64 and c1.i64 cannot establish a historical cause. The tests use surviving copies, a second-open failure, a known damaged copy and healthy controls. The 60-session SDK test repeats the original py_eval arguments with stderr discarded. The pre-open retry test uses the surviving RCA copy because the reported s2.i64 was unavailable.
+
+On an isolated 9.5 RCA copy a raw idat process returned success with 14,110 functions and five segments but no module name or input SHA-256. After its ordinary saving exit, the next launch returned status 4 with “Database is empty”. This reproduces the failure sequence without establishing why IDA lost the root. A second raw sequence went through 40 opens without the fault. The [verification script](../src/ida_auto_mcp/tools/database.py) now requests discard on missing or unstable metadata. The [six-open test](../tests/test_review_10_cases.py) forces missing metadata on the fifth open, checks the packed hash and retries. The manager reports `empty_database` on explicit native evidence. Use a known good backup in that case. The plugin cannot prevent external scripts from saving an invalid view.
+
+To audit old name decisions, check `legacy_unverified` in both [scan and summary](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py). Exact old matches retain their visibility by default. Use `strict_legacy=true` to include unconfirmed global dependencies in the open findings. Keep the same mode for every page and resumed summary.
+
+A later [raw idat control](../tests/test_audit_123.py) reproduced the missing root on open 62 and status 4 on open 63. The isolated idat probe confirmed the specific empty database message. In guarded mode a missing root before an explicit headless close leaves the session open. A loss during exit blocks repacking and reports an unconfirmed save, including Windows persistent sessions closed by a different manager. The GUI checks the live root and digest again when dispatching a saving exit. A scheduled exit is still pending until the process has exited.
+
+### Verification on IDA 9.5
+
+The [paired scan](../tests/test_review_followup.py) compared all 98 pages from the isolated GUI and IDA Library. All 3,904 functions and 29,862 findings matched, including evidence and review fields. The [full backup check](../tests/test_review_10_cases.py) compared all 3,904 functions on both consecutive idat launches. The [raw control](../tests/test_audit_123.py) observed the same empty-root failure again on the sixteenth successful launch followed by status 4. The guarded version preserved the packed hash and reopened cleanly. The raw control is deliberately limited to a private fixture copy.

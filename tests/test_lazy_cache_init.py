@@ -143,6 +143,9 @@ def exit_session(ida_mcp_modules, monkeypatch, tmp_path):
     core.ida_loader.is_database_flag.return_value = False
     path = str(tmp_path / "test.i64")
     core.ida_loader.get_path.return_value = path
+    core.ida_nalt.get_root_filename.return_value = "test.exe"
+    core.ida_nalt.retrieve_input_file_sha256.return_value = bytes.fromhex("bc"*32)
+    core.ida_nalt.retrieve_input_file_md5.return_value = None
     return core, server, path, Future(), dbg, pro
 
 
@@ -161,7 +164,7 @@ def test_refused_exit_does_not_queue_ui_request(exit_session, reason):
     pro.qexit.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["cancel", "switch", "reopen", "debugger", "none"])
+@pytest.mark.parametrize("change", ["cancel", "switch", "reopen", "debugger", "lost_root", "other_digest", "none"])
 def test_exit_rechecks_session_after_save(exit_session, change):
     core, server, path, reply, dbg, pro = exit_session
     result = core._save_and_schedule_exit(path, server, reply)
@@ -172,6 +175,10 @@ def test_exit_rechecks_session_after_save(exit_session, change):
     pro.qexit.assert_not_called()
     if change == "switch":
         core.ida_loader.get_path.return_value = path + ".other"
+    if change == "lost_root":
+        core.ida_nalt.get_root_filename.return_value = None
+    if change == "other_digest":
+        core.ida_nalt.retrieve_input_file_sha256.return_value = bytes.fromhex("cd"*32)
     if change == "reopen":
         sys.modules["ida_auto_mcp.ida_mcp.rpc"].MCP_SERVER._http_server = object()
     dbg.is_debugger_on.return_value = change == "debugger"
@@ -460,3 +467,16 @@ def test_discard_after_reply_only(exit_session):
     pro.qexit.side_effect=lambda code: flags.remove(core.ida_loader.DBFL_KILL)
     assert not callback() and not flags
     pro.qexit.assert_called_once_with(0)
+
+@pytest.mark.parametrize("missing", ["module", "digest"])
+def test_missing_metadata_blocks_gui_close_before_save(exit_session, missing):
+    core, server, path, reply, dbg, pro = exit_session
+    if missing=="module":
+        core.ida_nalt.get_root_filename.return_value = None
+    else:
+        core.ida_nalt.retrieve_input_file_sha256.return_value = None
+    with pytest.raises(core.IDAError,match="Saving was blocked"):
+        core._save_and_schedule_exit(path,server,reply)
+    core.ida_loader.save_database.assert_not_called()
+    core.ida_kernwin.execute_ui_requests.assert_not_called()
+    pro.qexit.assert_not_called()

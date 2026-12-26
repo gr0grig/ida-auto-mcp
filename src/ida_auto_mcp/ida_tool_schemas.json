@@ -1613,6 +1613,10 @@
           "type": "boolean",
           "description": "Compare two fresh decompilations of each inspected function. Costs an extra decompilation."
         },
+        "strict_legacy": {
+          "type": "boolean",
+          "description": "Reopen exact legacy name reviews whose global dependencies were not recorded. Otherwise see legacy_unverified and include_reviewed. Changed evidence always requires confirmation for unverified dependencies."
+        },
         "expected_page_digest": {
           "type": "string",
           "description": "Optional previous function page digest. Reject changed results before combining pages or comparing sessions."
@@ -1699,6 +1703,9 @@
           "type": "integer"
         },
         "legacy_reopened": {
+          "type": "integer"
+        },
+        "legacy_unverified": {
           "type": "integer"
         },
         "rules_version": {
@@ -3345,7 +3352,7 @@
         },
         "verify_decompilation": {
           "type": "string",
-          "description": "Snapshot comparison: all (default, require every function), sample (up to 8 entries), or metadata (no Hex-Rays)."
+          "description": "Snapshot comparison: all (default, compare every function on two successive idat opens), sample (up to 8 entries), or metadata (no Hex-Rays)."
         }
       },
       "required": []
@@ -5081,6 +5088,10 @@
         "examples": {
           "type": "integer",
           "description": "Maximum distinct evidence addresses per rule (0..100)"
+        },
+        "strict_legacy": {
+          "type": "boolean",
+          "description": "Reopen legacy name reviews with unverified global dependencies. Keep this setting across continuations."
         }
       },
       "required": []

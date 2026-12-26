@@ -167,6 +167,7 @@ class ScanPage(TypedDict):
     cache_mode: NotRequired[str]
     reviewed_omitted: NotRequired[int]
     legacy_reopened: NotRequired[int]
+    legacy_unverified: NotRequired[int]
     rules_version: NotRequired[str]
     unreviewed_by_rule: NotRequired[dict[str, int]]
     code_spans_scanned: NotRequired[Annotated[int, "Executable segment spans inspected"]]
@@ -2805,6 +2806,7 @@ def decomp_scan(
     deduplicate_globals: Annotated[bool, "Exclude names already covered by the standalone globals pass. Used in whole summaries."] = False,
     stabilize: Annotated[bool | None, "All-rules scans prime inferred types once in IDB order, or a bounded neighborhood for selected addresses. True requests the whole IDB even for selected addresses. False skips priming. Resume at the same offset after partial priming."] = None,
     verify_stability: Annotated[bool, "Compare two fresh decompilations of each inspected function. Costs an extra decompilation."] = False,
+    strict_legacy: Annotated[bool, "Reopen exact legacy name reviews whose global dependencies were not recorded. Otherwise see legacy_unverified and include_reviewed. Changed evidence always requires confirmation for unverified dependencies."] = False,
     expected_page_digest: Annotated[str, "Optional previous function page digest. Reject changed results before combining pages or comparing sessions."] = "",
 ) -> ScanPage:
     """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. Check partial, errors and both cursors. On truncated responses use cache_id from offset 0 for all metadata or retry with max_output_chars=0. Fresh function scans compare hashes with prior runs on this database path and input, including prior sessions. history_compared counts persistent matches. Check history_warning if unavailable. changed_ctrees and changed_findings include edits. A changed entry is checked twice. unstable_functions indicates disagreement within the call. Use verify_stability to double-check every entry. Function pages report legacy_reopened and unreviewed_by_rule for rules expanded in 0.99. Verified switch bounds and unrolled 128-byte cursor advances are remnants. Check incoming values before dismissing a possible stale argument register. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument honors __unused parameters and follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. A byte store from AL after a TEST AL, AL / JNZ loop exit is a remnant when a single fallthrough path preserves zero through the length and bounds checks. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit function and function-pointer operand types at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Pointer equality and inequality casts, including comparison-only comma temporaries, do not imply an indirect call. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The standalone globals pass includes generated string names with code references. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. raw_fields also reports a possible prefix when code compares a value at a fixed negative byte offset from a generic pointer with a literal and passes that same address to a call. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
@@ -2827,6 +2829,7 @@ def decomp_scan(
         raise IDAError("Require nonnegative offsets, count 1..100 and limit 1..500")
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
+    reviews.strict_legacy = strict_legacy
     selectors = {s.strip() for s in (kinds.split(",") if isinstance(kinds, str) else kinds)}
     if expected_page_digest and (selectors & (DATA_AUDIT | {"unowned_code","raw_code_pointer","data_audit","hidden_function"})
                                  or (selectors == {"globals"} and addrs == "")):
@@ -2968,6 +2971,7 @@ def decomp_scan(
             pending = []
             omitted = reviews.omitted
             legacy = getattr(reviews, "legacy_reopened", 0)
+            unverified = getattr(reviews, "legacy_unverified", 0)
             unreviewed = getattr(reviews, "unreviewed_by_rule", {}).copy()
             try:
                 for row in scan.rows.values():
@@ -2979,6 +2983,7 @@ def decomp_scan(
                         pending.append(row)
             except Exception:
                 reviews.omitted, reviews.legacy_reopened, reviews.unreviewed_by_rule = omitted, legacy, unreviewed
+                reviews.legacy_unverified = unverified
                 raise
             finally:
                 reviews.cache.pop(("cf", func.start_ea), None)
@@ -3035,6 +3040,7 @@ def decomp_scan(
         "changed_findings": changed_findings,
         "reviewed_omitted": reviews.omitted,
         "legacy_reopened": getattr(reviews, "legacy_reopened", 0),
+        "legacy_unverified": getattr(reviews, "legacy_unverified", 0),
         "rules_version": _rules_version(),
         "partial": bool(end < total or finding_offset + limit < seen or errors or unstable),
         **({"coverage_warning": "More functions remain. Exhaust next_finding_offset first, then resume at next_offset."}
@@ -3181,6 +3187,7 @@ def recovery_stats(
     max_pages: Annotated[int, "Stop a whole scan after this many additional pages. Zero uses the time budget only."] = 0,
     skip_failed: Annotated[list[dict] | None, "Explicit previous errors with addr and error to skip. Skipped functions remain incomplete."] = None,
     examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
+    strict_legacy: Annotated[bool,"Reopen legacy name reviews with unverified global dependencies. Keep this setting across continuations."] = False,
 ) -> dict:
     """Summarize recovery coverage. Unstable functions prevent completion and remain in resumed results. Default is one page. whole=true reports per-scope totals, examples and a continuation when incomplete. Function pages separate legacy_reopened from unreviewed_by_rule for expanded warning, call_signature and type_conflict checks. These are current counts, not a historical diff. Do not count reviewed findings as open defects."""
     if not 0 <= examples <= 100:
@@ -3188,12 +3195,12 @@ def recovery_stats(
     if max_pages < 0 or (max_pages and not whole) or not 1 <= timeout_sec <= 900:
         raise IDAError("Expected timeout_sec 1..900 and nonnegative max_pages for whole scans")
     if whole:
-        return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start, extended, max_pages, skip_failed)
+        return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start, extended, max_pages, skip_failed, strict_legacy)
     if resume:
         raise IDAError("Use resume with whole=true")
     result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=500 if examples else 1,
                                      global_start=global_start, code_start=code_start, timeout_sec=timeout_sec,
-                                     use_cache=use_cache, skip_failed=skip_failed)
+                                     use_cache=use_cache, skip_failed=skip_failed, strict_legacy=strict_legacy)
     if examples:
         collected = {}
         _collect_examples(collected, result, examples)
@@ -3218,7 +3225,7 @@ def _collect_examples(dest, page, cap):
             addresses.append(addr)
 
 
-def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start, extended=True, max_pages=0, skip_failed=None):
+def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start, extended=True, max_pages=0, skip_failed=None, strict_legacy=False):
     import hashlib
     import json
     from ..identity import read_input_digest
@@ -3230,7 +3237,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
         if extended:
             scopes.extend(["audit", "data_audit", "hidden_function", "raw_code_pointer"])
     stamp = hashlib.sha256(json.dumps([read_input_digest("sha256"), ida_funcs.get_func_qty(), scopes,
-                                       addrs, use_cache, cap]).encode()).hexdigest()
+                                       addrs, use_cache, cap, strict_legacy]).encode()).hexdigest()
     if resume and resume.get("selection") != stamp:
         raise IDAError("Selection or database changed. Restart the summary.")
     state = json.loads(json.dumps(resume or {}))
@@ -3270,7 +3277,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
             try:
                 page = decomp_scan.__wrapped__(kinds=scope, addrs=addrs, count=count, limit=500 if cap else 1,
                                                use_cache=use_cache, timeout_sec=remaining, skip_failed=excluded,
-                                               deduplicate_globals=len(scopes)>1, **cursor)
+                                               deduplicate_globals=len(scopes)>1, strict_legacy=strict_legacy, **cursor)
             except IDASyncError as exc:
                 errors.append({"cursor": cursor, "error": str(exc)})
                 break
@@ -3292,7 +3299,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
                     affected[rule] = affected.get(rule, 0) + n
             record["reviewed_omitted"] += page.get("reviewed_omitted", 0)
             record["legacy_reopened"] = record.get("legacy_reopened", 0) + page.get("legacy_reopened", 0)
-            for key in ("functions_scanned", "functions_skipped", "code_spans_scanned", "data_items_scanned"):
+            for key in ("functions_scanned", "functions_skipped", "code_spans_scanned", "data_items_scanned", "legacy_unverified"):
                 if key in page:
                     record[key] = record.get(key, 0) + page[key]
             if "data_items_scanned" not in page and "code_spans_scanned" not in page:
@@ -3318,6 +3325,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
     warnings = list(dict.fromkeys(r["history_warning"] for r in coverage if r.get("history_warning")))
     return dict(coverage=coverage, pages=pages, errors=errors, resume=continuation,
                 history_compared=sum(r.get("history_compared", 0) for r in coverage),
+                legacy_unverified=sum(r.get("legacy_unverified", 0) for r in coverage),
                 **({"history_warning": " ".join(warnings)} if warnings else {}),
                 unstable_functions=unstable, changed_ctrees=changes,
                 changed_findings=[ea for scope in coverage for ea in scope.get("changed_findings", [])],

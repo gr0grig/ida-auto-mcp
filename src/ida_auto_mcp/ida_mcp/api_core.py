@@ -935,7 +935,7 @@ def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
     create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
     timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..86400). Increase explicitly for large databases."] = 240,
-    verify_decompilation: Annotated[str, "Snapshot comparison: all (default, require every function), sample (up to 8 entries), or metadata (no Hex-Rays)."] = "all",
+    verify_decompilation: Annotated[str, "Snapshot comparison: all (default, compare every function on two successive idat opens), sample (up to 8 entries), or metadata (no Hex-Rays)."] = "all",
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
     or commenting to persist changes. In-place saves keep IDA's working files
@@ -989,7 +989,8 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
     from ..tools.database import _verify, _executable
 
     target = Path(save_path)
-    exe = _executable(".".join(map(str, compat.IDA_VERSION[:2])), False)
+    version = ".".join(map(str, compat.IDA_VERSION[:2]))
+    exe = _executable(version, False)
     reference = (read_input_fingerprint(), ida_funcs.get_func_qty())
     module = ida_nalt.get_root_filename()
     if not reference[0] or not module:
@@ -1022,6 +1023,10 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
         result["verification"] = check
         if not check.get("ok") or check.get("module") != module:
             return dict(result, error=check.get("error") or "Snapshot module differs from source")
+        from ..ida_sdk import parse_kernel_version
+        if parse_kernel_version(check.get("version"))[:2] != tuple(compat.IDA_VERSION[:2]):
+            check.update(ok=False, reason="version_mismatch", expected_version=version)
+            return dict(result, error="Snapshot verifier did not match the source IDA version")
         if before != snapshot_stamp(packed) or not before[2]:
             raise ValueError("Snapshot empty or changed during verification")
         if (read_input_fingerprint(), ida_funcs.get_func_qty()) != reference or ida_nalt.get_root_filename() != module:
@@ -1071,6 +1076,10 @@ def _save_database(path: str, *, create_dirs=False, timeout_sec=240, verify_deco
         else:
             # Both GUI and idalib own open working files. DBFL_KILL unlinks
             # sparse .id2 storage that later snapshots still need to pack.
+            from ..identity import read_input_fingerprint
+            if not ida_nalt.get_root_filename() or not read_input_fingerprint():
+                return dict(ok=False, path=save_path, reason="empty_root",
+                            error="Root module or stored input digest is missing. Saving was blocked.")
             ok = bool(ida_loader.save_database(None, 0))
 
         result: dict = {
@@ -1162,7 +1171,11 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
 
     if type(save) is not bool or expected_pid and expected_pid != os.getpid():
         raise IDAError("Invalid save option or process ID")
-    identity = None if save else _discard_target(expected_path, expected_pid)
+    from ..identity import read_input_fingerprint
+    def current_identity():
+        return ida_nalt.get_root_filename(), read_input_fingerprint()
+
+    identity = current_identity() if save else _discard_target(expected_path, expected_pid)
     saved = _save_database("") if save else dict(ok=True,path=expected_path,mode="discard")
     if not saved["ok"]:
         raise IDAError(f"Save failed. IDA remains open. {saved['error']}")
@@ -1177,9 +1190,13 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
         if not reply.done():
             return True
         if not reply.cancelled() and same_database() and not ida_dbg.is_debugger_on():
-            if save or (not ida_loader.is_database_flag(ida_loader.DBFL_TEMP)
-                        and _discard_target(expected_path, expected_pid)==identity):
-                _exit_process(not save)
+            if ida_loader.is_database_flag(ida_loader.DBFL_TEMP):
+                return False
+            if save:
+                if all(identity) and current_identity() == identity:
+                    _exit_process(False)
+            elif _discard_target(expected_path, expected_pid) == identity:
+                _exit_process(True)
         return False
 
     if save and not ida_auto.is_auto_enabled():

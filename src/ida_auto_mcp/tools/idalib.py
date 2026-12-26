@@ -127,7 +127,7 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
     {
         "name": "idalib_close",
         "description": (
-            "Close an owned or explicitly persistent headless session. Normal shutdown saves the IDB. "
+            "Close an owned or explicitly persistent headless session. Requires matching live root metadata before requesting a saving shutdown. "
             "An unresponsive worker can be terminated after a timeout. The manager removes the instance after it exits."
         ),
         "inputSchema": {

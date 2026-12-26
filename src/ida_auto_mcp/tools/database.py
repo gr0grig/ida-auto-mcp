@@ -57,7 +57,7 @@ def _executable(version, gui):
     if sys.platform == "win32":
         name += ".exe"
     paths = []
-    if version and sys.platform == "win32":
+    if version and sys.platform == "win32" and os.environ.get("ProgramFiles"):
         parent = Path(os.environ["ProgramFiles"])
         paths.extend(parent / f"IDA {edition} {version}" for edition in ("Professional", "Pro"))
     configured = _resolve_ida_dir()
@@ -237,6 +237,12 @@ _VERIFY_SCRIPT = """
 import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
 from ida_auto_mcp.identity import read_input_fingerprint
 def finish(out):
+    # qexit normally repacks even a partially loaded database. Never
+    # preserve a bad root or leave it as input to a second verification.
+    if not out.get("module") or not out.get("input_fingerprint") or not out.get("stable_metadata"):
+        import ida_loader
+        ida_loader.set_database_flag(ida_loader.DBFL_KILL)
+        out["discard_requested"] = bool(ida_loader.is_database_flag(ida_loader.DBFL_KILL))
     try:
         with open(os.environ["IDA_VERIFY_RESULT"], "w", encoding="utf-8") as f:
             json.dump(out, f)
@@ -312,22 +318,30 @@ def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=N
             return data
         previous = {k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
                                          "segments", "checked", "mismatches", "stable_metadata",
-                                         "stage", "field", "open_evidence", "exit_code") if k in data}
+                                         "stage", "field", "open_evidence", "exit_code", "native_detail", "discard_requested") if k in data}
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
 
 
-def _status_four(file):
+def _log_signals(file):
     if not file.exists():
-        return False
+        return False, False
     previous = b""
+    pattern = re.compile(rb"(?:initialization failed with error 4\b|failed to initialize IDA as library \(error code 4\))", re.I)
+    empty = status = False
     with file.open("rb") as stream:
         for chunk in iter(lambda: stream.read(65536), b""):
             text = previous + chunk
-            match = re.search(rb"initialization failed with error 4\b", text, re.I)
+            match = pattern.search(text)
             if match and match.end() < len(text):
-                return True
+                status = True
+            if b"database is empty" in text.lower():
+                empty = True
             previous = text[-64:]
-    return previous.lower().endswith(b"initialization failed with error 4")
+    return status or bool(pattern.search(previous)), empty
+
+
+def _status_four(file):
+    return _log_signals(file)[0]
 
 
 def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
@@ -357,61 +371,97 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
         # idat may have a different Python search path from the invoking server.
         script.write_text("import sys\nsys.path.insert(0, " + repr(str(Path(__file__).resolve().parents[2]))
                           + ")\n" + _VERIFY_SCRIPT, encoding="utf-8")
-        timed_out = False
-        with console.open("wb") as stream, subprocess.Popen(
-                [str(exe), "-A", "-L"+str(log), "-S"+str(script), str(copied)], cwd=tmp, env=env,
-                stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-            try:
-                while proc.poll() is None:
-                    _check_cancel()
-                    if time.monotonic() > deadline:
-                        timed_out = True
-                        break
-                    time.sleep(.1)
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait()
-        if timed_out or proc.returncode or not result.exists():
-            def tail(file):
-                if not file.exists():
-                    return ""
-                with file.open("rb") as stream:
-                    stream.seek(max(0, file.stat().st_size - 3000))
-                    return stream.read().decode("utf-8", "replace")
-            logs = dict(log_tail=tail(log), console_tail=tail(console))
-            if not timed_out and any(_status_four(f) for f in (log, console)):
-                evidence = dict(source=source_evidence, packed_copy=copy_evidence,
-                                after_attempt=open_evidence(copied))
-                return dict(ok=False, reason="initialization_failed", exit_code=proc.returncode,
-                            open_evidence=evidence, error="idat initialization error 4. "
-                            + copy_evidence["detail"], **logs)
-            return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
-                        reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
-                        exit_code=proc.returncode, **logs)
-        data = json.loads(result.read_text(encoding="utf-8"))
-        if data.get("reason") in {"analysis_interrupted", "metadata_read_failed"}:
-            return dict(data, ok=False)
-        if data.get("stable_metadata") is not True:
-            return dict(data, ok=False, reason="unstable_metadata", error="IDB root or counts changed during verification")
-        if not data.get("segments"):
-            return dict(data, ok=False, reason="no_segments", error="No segments in the reopened IDB")
-        if not normalize_fingerprint(data.get("input_fingerprint")):
-            return dict(data, ok=False, reason="missing_digest", error="No valid stored input digest in the reopened IDB")
-        if not (data.get("module") or "").strip():
-            return dict(data, ok=False, reason="missing_module", error="Empty root module name in the reopened IDB")
-        if expected and expected[0]["algorithm"] != data["input_fingerprint"]["algorithm"]:
-            return dict(data, ok=False, reason="digest_algorithm_changed",
-                        error="Stored digest algorithm differs from reference. Cannot compare identities.")
-        if expected and (data["input_fingerprint"], data["functions"]) != expected:
-            return dict(data, ok=False, error="Input identity or function count differs from reference")
-        if decompilation and not data.get("decompilation", {}).get("ok"):
-            return dict(data, ok=False, reason="decompilation_mismatch",
-                        error=data.get("sample_error") or "Snapshot decompilation differs or is incomplete")
-        if sample and (data.get("sample_error") or data.get("mismatches") or data.get("checked")!=len(sample)):
-            return dict(data,ok=False,compared=True,error="Snapshot sample differs or could not be checked")
-        return dict(data, ok=True, compared=bool(expected or sample), path=str(path))
+        opens = 0
+
+        def check():
+            nonlocal opens
+            _check_cancel()
+            if time.monotonic() >= deadline:
+                return dict(ok=False, reason="timeout", error="Verification timed out")
+            timed_out = False
+            with console.open("wb") as stream, subprocess.Popen(
+                    [str(exe), "-A", "-L"+str(log), "-S"+str(script), str(copied)], cwd=tmp, env=env,
+                    stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+                opens += 1
+                try:
+                    while proc.poll() is None:
+                        _check_cancel()
+                        if time.monotonic() > deadline:
+                            timed_out = True
+                            break
+                        time.sleep(.1)
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait()
+            if timed_out or proc.returncode or not result.exists():
+                def tail(file):
+                    if not file.exists():
+                        return ""
+                    with file.open("rb") as stream:
+                        stream.seek(max(0, file.stat().st_size - 3000))
+                        return stream.read().decode("utf-8", "replace")
+                logs = dict(log_tail=tail(log), console_tail=tail(console))
+                signals = [_log_signals(f) for f in (log, console)]
+                empty = any(row[1] for row in signals)
+                if not timed_out and (any(row[0] for row in signals) or (proc.returncode == 4 and empty)):
+                    evidence = dict(source=source_evidence, packed_copy=copy_evidence,
+                                    after_attempt=open_evidence(copied))
+                    detail = next((line.strip()[-256:] for line in reversed(logs["log_tail"].splitlines())
+                                   if re.search(r"database is empty|wrong IDB header|sharing violation|access denied|"
+                                                r"already open|not a valid database|corrupt|cannot open",
+                                                line, re.I)), "")
+                    if empty:
+                        detail = "Database is empty"
+                    return dict(ok=False, reason="initialization_failed", exit_code=proc.returncode,
+                                open_evidence=evidence, native_detail=detail, error="idat initialization error 4. "
+                                + copy_evidence["detail"] + (" " + detail if detail else ""), **logs)
+                return dict(ok=False, error="Verification timed out" if timed_out else "idat did not reopen the copy",
+                            reason="timeout" if timed_out else "idat_exit" if proc.returncode else "missing_report",
+                            exit_code=proc.returncode, **logs)
+            data = json.loads(result.read_text(encoding="utf-8"))
+            if data.get("reason") in {"analysis_interrupted", "metadata_read_failed"}:
+                return dict(data, ok=False)
+            if data.get("stable_metadata") is not True:
+                return dict(data, ok=False, reason="unstable_metadata", error="IDB root or counts changed during verification")
+            if not data.get("segments"):
+                return dict(data, ok=False, reason="no_segments", error="No segments in the reopened IDB")
+            if not normalize_fingerprint(data.get("input_fingerprint")):
+                return dict(data, ok=False, reason="missing_digest", error="No valid stored input digest in the reopened IDB")
+            if not (data.get("module") or "").strip():
+                return dict(data, ok=False, reason="missing_module", error="Empty root module name in the reopened IDB")
+            if expected and expected[0]["algorithm"] != data["input_fingerprint"]["algorithm"]:
+                return dict(data, ok=False, reason="digest_algorithm_changed",
+                            error="Stored digest algorithm differs from reference. Cannot compare identities.")
+            if expected and (data["input_fingerprint"], data["functions"]) != expected:
+                return dict(data, ok=False, error="Input identity or function count differs from reference")
+            if decompilation and not data.get("decompilation", {}).get("ok"):
+                return dict(data, ok=False, reason="decompilation_mismatch",
+                            error=data.get("sample_error") or "Snapshot decompilation differs or is incomplete")
+            if sample and (data.get("sample_error") or data.get("mismatches") or data.get("checked")!=len(sample)):
+                return dict(data,ok=False,compared=True,error="Snapshot sample differs or could not be checked")
+            return dict(data, ok=True, compared=bool(expected or sample), path=str(path))
+
+        first = check()
+        if not first["ok"] or not decompilation or decompilation.get("mode") != "all":
+            return first
+        # The first idat may have repacked the IDB on exit. Verify its
+        # actual output in a second process under the original deadline.
+        for artifact in (result, log, console):
+            artifact.unlink(missing_ok=True)
+        if not copied.is_file() or any(copied.with_suffix(s).exists() for s in (".id0", ".id1", ".id2", ".nam", ".til")):
+            return dict(ok=False, reason="unpacked_after_close", error="First idat left no closed packed IDB")
+        second = check()
+        if not second.get("ok"):
+            return dict(second, ok=False, reason="second_open_failed", second_reason=second.get("reason"),
+                        opens=opens, error="Second idat verification failed: " + second["error"])
+        for field in ("version", "input_fingerprint", "module", "segments", "functions"):
+            if second[field] != first[field]:
+                return dict(ok=False, reason="second_open_changed", opens=2, field=field,
+                            error="Metadata changed between idat launches: " + field)
+        second.update(opens=2, first_decompilation=first["decompilation"])
+        return second
 
 
 def _register(registry, args):

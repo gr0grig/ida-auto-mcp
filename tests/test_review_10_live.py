@@ -244,3 +244,52 @@ if not idc.set_name({addr}, "test_changed_only_in_verifier"):
         assert result["functions"] == baseline["functions"]
         assert result["input_fingerprint"] == baseline["input_fingerprint"]
         assert hashlib.sha256(target.read_bytes()).hexdigest() == saved["sha256"]
+
+
+def test_12_second_idat_failure_does_not_replace_backup(build, tmp_path):
+    target = tmp_path / "chk.i64"
+    with live_session(build("decomp_callsite")) as c:
+        target.write_bytes(b"previous backup")
+        # A marker in the idat working directory only survives when the
+        # exact same disposable copy is used for both opens.
+        c.python("""from ida_auto_mcp.tools import database
+hook = '''from pathlib import Path
+marker = Path(os.environ["IDA_VERIFY_RESULT"]).with_name("first_open")
+if marker.exists():
+    ida_pro.qexit(74)
+marker.touch()
+out = metadata()'''
+assert "out = metadata()" in database._VERIFY_SCRIPT
+database._VERIFY_SCRIPT = database._VERIFY_SCRIPT.replace("out = metadata()", hook)""")
+        saved = c.call_result("idb_save", path=str(target), timeout_sec=240)
+        assert (
+            not saved["ok"] and saved["verification"]["reason"] == "second_open_failed"
+        ), saved
+        assert (
+            saved["verification"]["exit_code"] == 74
+            and saved["verification"]["opens"] == 2
+        )
+        assert target.read_bytes() == b"previous backup" and not list(
+            tmp_path.glob(".ida-save-*")
+        )
+
+def test_save_refuses_empty_root_before_packing(build):
+    with live_session(build("decomp_callsite")) as c:
+        # Exercise the actual save implementation in the isolated worker
+        # without touching the root or intercepting the transport identity.
+        c.python("""from ida_auto_mcp.ida_mcp import api_core
+import ida_loader
+def reject_save(*args):
+    raise AssertionError('Invalid native save')
+old_root=ida_nalt.get_root_filename
+old_save=ida_loader.save_database
+try:
+    ida_nalt.get_root_filename=lambda: None
+    ida_loader.save_database=reject_save
+    assert ida_funcs.get_func_qty()>0
+    saved=api_core._save_database("")
+    assert not saved['ok'] and saved['reason']=='empty_root',saved
+finally:
+    ida_nalt.get_root_filename=old_root
+    ida_loader.save_database=old_save""")
+        assert c.call("idb_save")["ok"]

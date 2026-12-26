@@ -156,6 +156,7 @@ out = metadata()""")
             if i == 0:
                 first = result["first_attempt"]
                 assert result["attempts"] == 2 and first["reason"] == "missing_digest"
+                assert first["discard_requested"]
                 assert first["checked"] == 2 and first["mismatches"] == []
                 assert first["functions"] == 4232 and first["segments"] == 5
                 assert first["module"] is first["input_fingerprint"] is None
@@ -370,7 +371,7 @@ def test_two_complete_fresh_scans(copy_case):
     from collections import Counter
     from time import monotonic
 
-    def scan(c):
+    def scan(c, repeat=False):
         rows, digests = Counter(), {}
         offset = 0
         start = monotonic()
@@ -383,6 +384,9 @@ def test_two_complete_fresh_scans(copy_case):
                 assert page["functions_total"] == 3904 and not page["errors"], page["errors"]
                 assert not page["timed_out"] and not page["functions_skipped"]
                 assert not page["unstable_functions"] and not page["changed_ctrees"]
+                assert not page["changed_findings"] and not page.get("history_warning")
+                if repeat:
+                    assert page["history_compared"] == page["functions_scanned"]
                 if first is None:
                     first = page["ctree_digests"]
                     assert len(first) == page["functions_scanned"]
@@ -410,7 +414,7 @@ def test_two_complete_fresh_scans(copy_case):
 
     with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
         before, first = scan(c)
-        after, second = scan(c)
+        after, second = scan(c, repeat=True)
         changed = [a for a in first if first[a] != second.get(a)]
         assert before == after, (len(changed), changed[:20], list((before-after).items())[:4],
                                   list((after-before).items())[:4])
@@ -693,16 +697,50 @@ def test_six_idat_opens_then_idalib(copy_case, tmp_path, damaged):
         pytest.skip("Checks headless startup")
     path = copy_case("stdio_init_connection_closed")
     script = tmp_path / "inspect.py"
-    script.write_text("import ida_auto, ida_funcs, ida_pro\n"
-                      "ida_pro.qexit(0 if ida_auto.auto_wait() and ida_funcs.get_func_qty() else 1)\n", encoding="utf-8")
+    import json
+    import hashlib
+    import time
+    from ida_auto_mcp.identity import open_evidence, snapshot_stamp, EMPTY_SNAPSHOT_BACKOFF
+    from pathlib import Path
+    code = "import sys\nsys.path.insert(0, " + repr(str(Path(database.__file__).resolve().parents[2])) + ")\n" + database._VERIFY_SCRIPT
+    request = tmp_path / "request.json"
+    request.write_text('{"sample": [], "decompilation": null}', encoding="utf-8")
     exe = database._executable("", False)
     profile = tmp_path / "isolated"
     profile.mkdir()
-    for _ in range(5 if damaged else 6):
-        result = subprocess.run([str(exe), "-A", "-S" + str(script), str(path)], cwd=tmp_path,
-                                env=database._child_environment(exe, IDAUSR=str(profile)),
-                                capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        assert not result.returncode, result.stderr[-500:]
+    for i in range(5 if damaged else 6):
+        for attempt in range(3):
+            log = tmp_path / f"open-{i+1}-{attempt}.log"
+            report = log.with_suffix(".json")
+            before = snapshot_stamp(path)
+            digest = hashlib.sha256(path.read_bytes()).digest()
+            env = database._child_environment(exe, IDAUSR=str(profile), IDA_VERIFY_RESULT=str(report),
+                                              IDA_VERIFY_SAMPLE=str(request))
+            injected = i == 4 and attempt == 0
+            if injected:
+                # Override only root reads in the fifth disposable idat. Keep
+                # native function and segment enumeration, packing and exit.
+                failed_reads = 'stage = "initial"\nida_nalt.get_root_filename=lambda: None\nread_input_fingerprint=lambda: None'
+                script.write_text(code.replace('stage = "initial"', failed_reads), encoding="utf-8")
+            else:
+                script.write_text(code, encoding="utf-8")
+            result = subprocess.run([str(exe), "-A", "-L"+str(log), "-S" + str(script), str(path)], cwd=tmp_path,
+                                    env=env, capture_output=True, timeout=120,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            assert not result.returncode, dict(open_number=i+1, status=result.returncode, stdout=result.stdout[-500:],
+                stderr=result.stderr[-500:], log=log.read_text(errors="replace")[-1200:] if log.exists() else None,
+                evidence=open_evidence(path), unchanged=path.exists() and before==snapshot_stamp(path))
+            data = json.loads(report.read_text(encoding="utf-8"))
+            if injected:
+                assert not data["module"] and not data["input_fingerprint"]
+                assert data["functions"] == 14110 and data["segments"] == 5
+            if data.get("module") and data.get("input_fingerprint") and data.get("stable_metadata"):
+                assert data["functions"] and data["segments"]
+                break
+            assert data["discard_requested"] and hashlib.sha256(path.read_bytes()).digest()==digest, data
+            time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+        else:
+            pytest.fail(f"Missing root after retries on open {i+1}: {data}")
     if damaged:
         # The actual c1.i64 was deleted. Inject known damage between opens
         # five and six and require matching evidence from both native tools.
@@ -729,6 +767,8 @@ def test_all_snapshot_decompilations(copy_case):
     with live_session(path, load_exports=False) as c:
         saved = c.call_result("idb_save", path=str(target), timeout_sec=3600)
         assert saved["ok"], str(saved)[:1600]
+        assert saved["verification"]["opens"] == 2
+        assert saved["verification"]["first_decompilation"]["compared"] == 3904
         audit = saved["verification"]["decompilation"]
         assert audit["compared"] == audit["total"] == 3904 and not audit["mismatches"]
         second = database.dispatch(c.server.router, "idb_verify", dict(
@@ -737,6 +777,7 @@ def test_all_snapshot_decompilations(copy_case):
 
 
 def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch):
+    import os
     from test_decomp_scan_gui import HEADLESS, IdalibManager, InstanceRegistry
     from ida_auto_mcp import idalib_manager
     from ida_auto_mcp.identity import snapshot_stamp
@@ -747,13 +788,15 @@ def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch
     manager = IdalibManager(InstanceRegistry())
     before = snapshot_stamp(path)
     monkeypatch.setattr(idalib_manager, "EMPTY_SNAPSHOT_BACKOFF", 0)
-    native = Mock(side_effect=lambda *a: dict(error="native status 4", _packed_open=True))
+    version = os.path.basename(os.environ["IDADIR"].rstrip("/\\")).split()[-1]
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    native = Mock(side_effect=lambda *a: dict(error="native status 4", _packed_open=True, native_open=dict(version=version+".260101")))
     monkeypatch.setattr(manager, "_spawn_worker", native)
     result = manager.spawn_session(str(path), timeout=120)
     assert native.call_count == 2 and result["reason"] == "packed_copy_opens", result
     assert result["first_attempt"]["native_status"] == result["native_status"] == 4
     assert result["attempts"] == 2 and "after" in result["first_attempt"]["open_evidence"]
-    assert result["probe"]["ok"] and "instance_id" not in result
+    assert result["probe"]["ok"] and result["probe"]["version"].startswith(version) and "instance_id" not in result
     assert snapshot_stamp(path) == before
 
 
@@ -1248,4 +1291,8 @@ def test_null_pointer_context_does_not_reopen_layout_reviews(copy_case):
         assert not page["partial"] and set(page["ctree_digests"]) == set(expected)
         counts = Counter(r["function"] for r in page["findings"])
         assert counts == Counter(expected), counts
+        assert page["legacy_unverified"] > 0
+        strict = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300,strict_legacy=True)
+        assert strict["findings_total"] == page["findings_total"] + page["legacy_unverified"]
+        assert not strict["legacy_unverified"] and any(r.get("requires_reconfirmation") for r in strict["findings"])
         assert all(r["changed_components"] == ["legacy review needs verification"] for r in page["findings"])

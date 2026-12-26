@@ -283,7 +283,7 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
         changed = [] if last else ["0x40"]
         return dict(counts={"local_name": 1}, functions_scanned=1, functions_total=2,
                     next_offset=None if last else 1, errors=[], findings=[], next_finding_offset=None,
-                    history_compared=int(last),history_warning=None if last else 'read failure',
+                    legacy_unverified=1,history_compared=int(last),history_warning=None if last else 'read failure',
                     changed_ctrees=changed, unstable_functions=changed)
     monkeypatch.setitem(sys.modules, "fixture.identity", Obj(read_input_digest=lambda alg: "hash"))
     env = dict(__package__="fixture.ida_mcp", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
@@ -298,6 +298,10 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
     assert last["unstable_functions"] == last["changed_ctrees"] == ["0x40"]
     assert last["coverage"][0]["functions_scanned"] == 2
     assert last["history_compared"] == 1 and last["history_warning"] == "read failure"
+    assert last["legacy_unverified"] == 2
+    env["IDAError"] = ValueError
+    with pytest.raises(ValueError,match="Selection"):
+        stats(kinds="names", whole=True, resume=first["resume"], strict_legacy=True)
 
 
 def test_identical_ctree_with_different_findings_rechecks_and_rejects_stale_cursor(scanner):

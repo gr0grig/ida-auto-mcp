@@ -212,13 +212,31 @@ class IdalibManager:
         try:
             if snapshot_stamp(path) != stamp:
                 raise ValueError("Packed database changed during startup")
-            exe = _executable("", False)
+            from .ida_sdk import parse_kernel_version
+            versions = {parse_kernel_version(attempt.get("native_open", {}).get("version"))[:2]
+                        for attempt in (result, result.get("first_attempt", {}))}
+            versions.discard((0, 0))
+            if len(versions) != 1:
+                result.update(reason="probe_inconclusive")
+                result["error"] += " Missing or contradictory native IDA version. No idat probe run."
+                return
+            version = ".".join(map(str, next(iter(versions))))
+            exe = _executable(version, False)
             probe = _verify(None, Path(path), exe, max(0, deadline - time.monotonic()), None)
             if snapshot_stamp(path) != stamp:
                 raise ValueError("Packed database changed during diagnosis")
+            observed = parse_kernel_version(probe.get("version"))[:2]
+            if (probe.get("ok") or probe.get("version")) and observed not in versions:
+                result.update(reason="probe_inconclusive", probe=probe, requested_version=version)
+                result["error"] += " Cannot confirm that idat matched the native worker version."
+                return
             reason = ("packed_copy_opens" if probe.get("ok") else
                       "packed_copy_rejected" if probe.get("reason") == "initialization_failed"
                       else "probe_inconclusive")
+            if (reason == "packed_copy_rejected"
+                    and "database is empty" in probe.get("native_detail", "").lower()):
+                reason = "empty_database"
+                result["recovery"] = "Open a known good packed backup. Do not save this view."
             result.update(reason=reason, probe=probe)
             result["error"] += " " + reason + ": " + (
                 "idat opened an isolated copy. Check ownership, original path and worker version."
@@ -361,30 +379,38 @@ class IdalibManager:
         Returns ``{"ok": True}`` on success or ``{"error": ...}`` on failure.
         """
         proc = self._processes.get(instance_id)
+        session = self.registry.get_instance(instance_id) if proc else self._persistent(instance_id)
+        if proc is not None and proc.poll() is not None:
+            self._processes.pop(instance_id, None)
+            self.registry.unregister(instance_id)
+            return {"error": "Worker already exited. Save status unknown."}
+        if session:
+            # The control endpoint caches identity from startup. Read live
+            # root metadata on the IDA thread before requesting a saving exit.
+            expected = normalize_fingerprint(session.get("input_fingerprint"))
+            actual = query_binary_identity(session["host"], session["port"], timeout=5)
+            if (not expected or not actual or normalize_fingerprint(actual.get("input_fingerprint")) != expected
+                    or not actual.get("module") or actual["module"] != session.get("binary_name")):
+                return {"error": "Live worker identity is not confirmed. No close request sent."}
+        elif proc is not None:
+            return {"error": "Worker registration missing. No close request sent."}
         if proc is None:
-            session = self._persistent(instance_id)
             if session:
-                from .idalib_win_close import request_close
-                pid = session["pid"]
-                expected = normalize_fingerprint(session.get("input_fingerprint"))
-                actual = query_binary_identity(session["host"], session["port"], timeout=2, control=True)
-                if (not expected or not actual or normalize_fingerprint(actual.get("input_fingerprint")) != expected
-                        or actual.get("module") != session.get("binary_name")):
-                    return {"error": "Persistent worker identity is not confirmed. No close request sent."}
-                if not request_close(session["close_namespace"], pid):
-                    return {"error": "Worker close event unavailable"}
-                deadline = time.monotonic() + 30
-                while is_process_alive(pid):
-                    if time.monotonic() > deadline:
-                        return {"error": "Close pending. Check idalib_status before reopening."}
-                    time.sleep(.1)
+                from .idalib_win_close import close_and_wait
+                try:
+                    code = close_and_wait(session["close_namespace"], session["pid"])
+                except OSError as exc:
+                    return {"error": f"Could not confirm persistent worker exit: {exc}"}
                 self.registry.unregister(instance_id)
+                if code:
+                    return {"error": f"Worker exited with status {code}. Save not confirmed."}
                 return {"ok": True}
             # The registry is shared; another manager may own this live process.
             return {"error": f"Instance '{instance_id}' is not a managed idalib session"}
 
-        # Terminate the subprocess, preferring a graceful shutdown so the
-        # worker can close its IDB cleanly.
+        return self._close_owned(instance_id, proc)
+
+    def _close_owned(self, instance_id, proc):
         try:
             self._terminate_gracefully(proc, self._close_namespace)
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -392,6 +418,8 @@ class IdalibManager:
 
         self._processes.pop(instance_id, None)
         self.registry.unregister(instance_id)
+        if isinstance(proc.returncode, int) and proc.returncode:
+            return {"error": f"Worker exited with status {proc.returncode}. Save not confirmed."}
         return {"ok": True}
 
     @staticmethod
@@ -447,10 +475,9 @@ class IdalibManager:
 
     def close_all_sessions(self) -> int:
         """Terminate all managed idalib workers. Returns count closed."""
-        ids = list(self._processes.keys())
-        for iid in ids:
-            self.close_session(iid)
-        return len(ids)
+        # Process teardown must also release unavailable owned workers.
+        return sum(bool(self._close_owned(iid, proc).get("ok"))
+                   for iid, proc in list(self._processes.items()))
 
     def list_sessions(self) -> list[dict]:
         """Return info about all managed idalib sessions."""

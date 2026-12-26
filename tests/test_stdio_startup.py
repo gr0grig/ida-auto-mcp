@@ -197,4 +197,37 @@ def test_lost_stderr_still_has_startup_evidence(tmp_path):
     diagnostic = json.loads((tmp_path / "registry.startup.json").read_text())
     assert json.loads(run.stdout)["error"]["data"] == diagnostic
     assert diagnostic["exit_code"] == 41 and diagnostic["attempt"] == 3 and not diagnostic["retry"]
+    assert diagnostic["worker_stage"]=="bootstrap" and not diagnostic["supervisor_terminated"]
     assert "clientInfo" not in str(diagnostic) and diagnostic["stage"] == "handshake"
+
+
+@pytest.mark.parametrize("stage",["import","construct","prepare","transport"])
+def test_worker_stage_survives_suppressed_stderr(tmp_path,stage):
+    hook=tmp_path/"fault"
+    hook.mkdir()
+    (hook/"sitecustomize.py").write_text("""
+import sys
+if sys.argv[0]=='-c' and len(sys.argv)==3:
+    phase="""+repr(stage)+"""
+    def fail(*args,**kwargs):
+        raise RuntimeError("sensitive exception details")
+    if phase=='import':
+        class Block:
+            def find_spec(self,name,*rest):
+                if name=='ida_auto_mcp.server':
+                    fail()
+        sys.meta_path.insert(0,Block())
+    else:
+        from ida_auto_mcp.server import IdaAutoMcpServer
+        setattr(IdaAutoMcpServer,dict(construct="__init__",prepare="prepare",transport="run")[phase],fail)
+""", encoding="utf-8")
+    src=str(Path(server.__file__).resolve().parents[1])
+    env=dict(os.environ,PYTHONPATH=os.pathsep.join((str(hook),src)),TEMP=str(tmp_path),TMP=str(tmp_path))
+    run=subprocess.run([sys.executable,"-B","-m","ida_auto_mcp","--registry",str(tmp_path/"registry")],
+                       input=json.dumps(init()).encode()+b"\n",stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                       env=env,timeout=25)
+    diag=json.loads((tmp_path/"registry.startup.json").read_text())
+    assert diag == json.loads(run.stdout)["error"]["data"]
+    assert diag["attempt"] == 3 and diag["worker_stage"]==stage and diag["worker_error"]=="RuntimeError"
+    assert not diag["supervisor_terminated"] and diag["exit_code"]==1
+    assert b"sensitive" not in run.stdout and not list(tmp_path.glob("ida-handshake-*"))

@@ -185,7 +185,7 @@ def test_snapshot_diagnostics(tmp_path):
             assert "sharing_conflict" in diagnose(path)
 
 
-@pytest.mark.parametrize("reason", ["missing_digest", "decompilation_mismatch", "source_changed", "deadline", "sidecar"])
+@pytest.mark.parametrize("reason", ["missing_digest", "decompilation_mismatch", "source_changed", "deadline", "sidecar", "version"])
 def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
     import ast
     import time
@@ -211,7 +211,7 @@ def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
             env["ida_funcs"].get_func_qty.return_value = 11
         if reason == "sidecar":
             target.with_suffix(".id1").touch()
-        return dict(ok=reason not in {"missing_digest", "decompilation_mismatch"}, module="sample", error=reason)
+        return dict(ok=reason not in {"missing_digest", "decompilation_mismatch"}, module="sample", version="9.2" if reason=="version" else "9.5", error=reason)
     monkeypatch.setattr(database, "_verify", reopen)
     deadline = time.monotonic() + (30 if reason != "deadline" else -1)
     if reason in ("source_changed", "sidecar"):
@@ -512,6 +512,10 @@ def test_idat_status_four_before_log_tail(tmp_path):
     assert database._status_four(log)
     log.write_bytes(b"Database initialization failed with error 40")
     assert not database._status_four(log)
+    log.write_bytes(b"Failed to initialize IDA as library (error code 4)\nCheck ida.log!")
+    assert database._status_four(log)
+    log.write_bytes(b"Failed to initialize IDA as library (error code 40)")
+    assert not database._status_four(log)
     token = b"initialization failed with error 4"
     log.write_bytes(token.rjust(65536, b"_"))
     assert database._status_four(log)
@@ -731,6 +735,7 @@ def test_legacy_scalar_review_requires_unambiguous_storage(dependency, old_type,
     row = dict(function="0x10",ea="0x10",subject="lvar 0",rule="local_name",status="candidate")
     review.records={"review":dict(components={"entity:0x10":"old"}, finding=row.copy(),related=[],note="")}
     review.include_reviewed = True
+    review.strict_legacy = True
     obj=Obj(is_expr=lambda:True,cexpr=Obj(op=7, obj_ea=0x5080))
     review.cache={("cf",16): Obj(treeitems=[obj] if dependency else []),
                   ("variant",16):("old",{"other":"v1: " + old_type})}

@@ -35,6 +35,16 @@ def test_19(copy_case):
             assert page["partial"] and page["truncated"] and page["cache_id"]
             assert json.loads(reply["content"][0]["text"]) == page
             assert page["page_digest"] == full["page_digest"]
+            cached = c.server.server.registry.methods["tools/call"](
+                name="get_cached_output",
+                arguments=dict(cache_id=page["cache_id"], offset=0, size=0),
+            )
+            recovered = json.loads(cached["structuredContent"]["chunk"])
+            assert (
+                recovered["findings"] == full["findings"]
+                and recovered["ctree_digests"] == full["ctree_digests"]
+            )
+            assert not recovered["partial"]
             if page["findings"]:
                 assert page["next_finding_offset"] == len(page["findings"])
                 args.update(
@@ -294,3 +304,265 @@ def test_6_11_compare_after_restart_without_client_digest(copy_case):
     with live_session(other, load_exports=False) as c:
         unrelated = c.call("decomp_scan", **args)
         assert not unrelated["history_compared"] and not unrelated["changed_findings"]
+
+
+def test_32_sixty_stock_sdk_sessions(copy_case):
+    import os
+    import sys
+    import asyncio
+
+    mcp = pytest.importorskip("mcp")
+    from mcp.client.stdio import stdio_client
+
+    with live_session(
+        copy_case("stdio_init_connection_closed"), load_exports=False
+    ) as c:
+        config = str(c.server.registry.registry_path)
+        env = {
+            k: os.environ[k]
+            for k in (
+                "PYTHONPATH",
+                "APPDATA",
+                "TEMP",
+                "TMP",
+                "IDA_AUTO_MCP_DISABLE_DISCOVERY",
+            )
+            if k in os.environ
+        }
+        opts = mcp.StdioServerParameters(
+            command=sys.executable,
+            args=["-B", "-m", "ida_auto_mcp", "--registry", config],
+            env=env,
+        )
+
+        async def execute():
+            with open(os.devnull, "w") as log:
+                for i in range(60):
+                    async with stdio_client(opts, errlog=log) as (read, write):
+                        async with mcp.ClientSession(read, write) as session:
+                            assert (
+                                await session.initialize()
+                            ).serverInfo.name == "ida-auto-mcp"
+                            out = await session.call_tool(
+                                "py_eval",
+                                dict(
+                                    instance_id=c.instance,
+                                    code="print(mcp_data[0], mcp_data[1])",
+                                    data=[1, "?ReinitializeObjectFrom@"],
+                                    timeout_sec=300,
+                                    max_output_chars=0,
+                                ),
+                            )
+                            assert (
+                                not out.isError
+                                and out.structuredContent["stdout"].strip()
+                                == "1 ?ReinitializeObjectFrom@"
+                            ), (i, out)
+
+        asyncio.run(asyncio.wait_for(execute(), timeout=300))
+
+
+@pytest.mark.parametrize("stage", ["before_close", "during_exit"])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_44_missing_root_on_owned_close(
+    copy_case, tmp_path, monkeypatch, stage, persistent
+):
+    import os
+    from pathlib import Path
+    import shutil
+    import ida_auto_mcp
+    from test_decomp_scan_gui import HEADLESS, IdalibManager, InstanceRegistry, Client
+
+    if not HEADLESS:
+        pytest.skip("IDA Library process test")
+    root = tmp_path / "fault"
+    package = shutil.copytree(
+        Path(ida_auto_mcp.__file__).parent,
+        root / "ida_auto_mcp",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    marker = tmp_path / "missing_root"
+    if stage == "before_close":
+        module = package / "ida_mcp" / "api_resources.py"
+        key = '   result = {"module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint()}'
+        hook = f"   import os\n   if os.path.exists({str(marker)!r}):\n       return dict(module=None,input_fingerprint=None)\n"
+    else:
+        module = package / "idalib_worker.py"
+        key = "        save = bool(ida_nalt.get_root_filename() and read_input_fingerprint())"
+        hook = f'        if Path({str(marker)!r}).exists():\n            raise OSError("test root lost at shutdown")\n'
+    code = module.read_text(encoding="utf-8")
+    assert code.count(key) == 1
+    module.write_text(code.replace(key, hook + key), encoding="utf-8")
+    monkeypatch.setenv(
+        "PYTHONPATH", str(root) + os.pathsep + os.environ.get("PYTHONPATH", "")
+    )
+    manager = IdalibManager(InstanceRegistry())
+    source = copy_case("derived_names")
+    before = source.read_bytes()
+    if persistent and os.name != "nt":
+        pytest.skip("Windows persistent session events")
+    session = manager.spawn_session(str(source), unsafe=True, persistent=persistent)
+    if persistent:
+        manager = IdalibManager(InstanceRegistry())
+    iid = session["instance_id"]
+    try:
+        c = Client(iid)
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
+        c.python("assert idc.set_cmt(0x180014980,'test pending change',0)")
+        marker.touch()
+        result = manager.close_session(iid)
+        assert "error" in result and not result.get("ok"), result
+        marker.unlink()
+        if stage == "before_close":
+            assert manager.registry.get_instance(iid)
+            assert (
+                c.python("print(idc.get_cmt(0x180014980,0))") == "test pending change"
+            )
+            assert manager.close_session(iid)["ok"]
+        else:
+            assert "77" in result["error"] and source.read_bytes() == before
+        with live_session(source, load_exports=False) as again:
+            assert (
+                again.python("print(idc.get_cmt(0x180014980,0))")
+                == "test pending change"
+            ) == (stage == "before_close")
+    finally:
+        marker.unlink(missing_ok=True)
+        if persistent and manager.registry.get_instance(iid):
+            manager.close_session(iid)
+        manager.close_all_sessions()
+
+
+def test_19_summary_cache_and_legacy_resume(copy_case):
+    with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
+        args = dict(
+            instance_id=c.instance,
+            kinds="local_name,argument_name",
+            whole=True,
+            count=2,
+            addrs=["0x180059560", "0x18005f530", "0x180061bb0", "0x1800678b0"],
+            timeout_sec=120,
+        )
+        call = c.server.server.registry.methods["tools/call"]
+        brief = call(
+            name="recovery_stats",
+            arguments=dict(args, max_pages=1, max_output_chars=128),
+        )["structuredContent"]
+        assert not brief["complete"] and brief["partial"] and brief["truncated"]
+        assert "resume" not in brief
+        cached = call(
+            name="get_cached_output",
+            arguments=dict(cache_id=brief["cache_id"], offset=0, size=0),
+        )
+        first = json.loads(cached["structuredContent"]["chunk"])
+        assert (
+            first["pages"] == 1
+            and first["page_limit"]
+            and first["resume"]["cursor"] == {"offset": 2}
+        )
+        continuation = dict(args, resume=first["resume"], max_output_chars=0)
+        assert call(
+            name="recovery_stats", arguments=dict(continuation, strict_legacy=True)
+        )["isError"]
+        last = call(name="recovery_stats", arguments=continuation)["structuredContent"]
+        assert last["complete"] and last["pages"] == 2 and last["legacy_unverified"] > 0
+        strict = call(
+            name="recovery_stats",
+            arguments=dict(args, strict_legacy=True, max_output_chars=0),
+        )["structuredContent"]
+        assert (
+            strict["complete"]
+            and strict["history_compared"] == 4
+            and not strict["legacy_unverified"]
+        )
+        count = lambda result: sum(result["coverage"][0]["counts"].values())
+        assert count(strict) == count(last) + last["legacy_unverified"]
+
+
+def test_44_raw_idat_repack_control(copy_case, tmp_path):
+    """Reproduce a native save without the guard, exclusively on the fixture copy."""
+    import subprocess, hashlib
+    from test_decomp_scan_gui import HEADLESS
+
+    if not HEADLESS:
+        pytest.skip("IDA Library process test")
+    from ida_auto_mcp.tools import database
+    from ida_auto_mcp.identity import open_evidence
+    from test_decomp_scan_gui import IdalibManager, InstanceRegistry
+
+    path = copy_case("stdio_init_connection_closed")
+    script = tmp_path / "inspect.py"
+    script.write_text(
+        """import json, os, ida_auto, ida_funcs, ida_pro, ida_nalt, ida_segment
+def root():
+    return [ida_nalt.get_root_filename(),bool(ida_nalt.retrieve_input_file_sha256()),ida_funcs.get_func_qty(),ida_segment.get_segm_qty()]
+before=root()
+ok=ida_auto.auto_wait()
+with open(os.environ["REPORT"],"w") as f:json.dump([before,root()],f)
+ida_pro.qexit(0 if ok and ida_funcs.get_func_qty() else 1)
+""",
+        encoding="utf-8",
+    )
+    exe = database._executable("", False)
+    profile = tmp_path / "isolated"
+    profile.mkdir()
+    lost = False
+    assert path.parent == tmp_path
+    for i in range(65):
+        if i == 64 and not lost:
+            break
+        before = open_evidence(path)
+        h = hashlib.sha256(path.read_bytes()).hexdigest()
+        log = tmp_path / f"{i}.log"
+        report = tmp_path / f"{i}.json"
+        result = subprocess.run(
+            [str(exe), "-A", "-L" + str(log), "-S" + str(script), str(path)],
+            cwd=tmp_path,
+            env=database._child_environment(
+                exe, IDAUSR=str(profile), REPORT=str(report)
+            ),
+            capture_output=True,
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        state = report.read_text() if report.exists() else ""
+        if not result.returncode:
+            initial, final = json.loads(state)
+            assert final[2:] == [14110, 5]
+            lost = not final[0] and not final[1]
+            if lost:
+                print(
+                    "Missing native root on successful open",
+                    i + 1,
+                    initial,
+                    final,
+                    flush=True,
+                )
+            continue
+        if result.returncode:
+            print(
+                log.read_text(errors="replace")[-260:] if log.exists() else "no log",
+                flush=True,
+            )
+            assert (
+                lost and result.returncode == 4 and before["reason"] == "undetermined"
+            )
+            assert h == hashlib.sha256(path.read_bytes()).hexdigest()
+            manager = IdalibManager(InstanceRegistry())
+            r = manager.spawn_session(str(path), persistent=True, timeout=60)
+            if "instance_id" in r:
+                manager.close_session(r["instance_id"])
+            print(
+                "manager",
+                r.get("reason"),
+                str(r.get("error"))[:660],
+                r.get("probe", {}).get("native_detail"),
+                flush=True,
+            )
+            assert (
+                r["reason"] == "empty_database"
+                and "backup" in r["recovery"]
+                and "Database is empty" in r["probe"]["native_detail"]
+            ), str(r)[:500]
+            return
+    print("No persistent native loss in 64 raw opens", flush=True)

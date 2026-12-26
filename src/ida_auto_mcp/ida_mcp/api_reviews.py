@@ -298,6 +298,8 @@ class ReviewFilter:
         self.cache = {}
         self.omitted = 0
         self.legacy_reopened = 0
+        self.legacy_unverified = 0
+        self.strict_legacy = False
         self.unreviewed_by_rule = {}
         self._by_scope = None
         for record in self.records.values():
@@ -371,12 +373,17 @@ class ReviewFilter:
                         expr = item.cexpr
                         if expr.op == hx.cot_obj:
                             objects.add(expr.obj_ea)
-                        elif expr.op == hx.cot_call and expr.x.op == hx.cot_obj and ida_funcs.get_func(expr.x.obj_ea):
+                        elif expr.op == hx.cot_call and expr.x.op == hx.cot_obj:
                             callees.add(expr.x.obj_ea)
                     dependencies = sorted(hex(ea) for ea in objects - callees)
                     self.cache["legacy_objects", entry] = dependencies
                 if dependencies is None or dependencies:
-                    accepted = False
+                    # Do not silently drop old decisions whose full original
+                    # evidence still matches. Surface the missing coverage
+                    # separately. Strict callers can request reconfirmation.
+                    accepted = current == previous and not getattr(self, "strict_legacy", False)
+                    if accepted:
+                        self.legacy_unverified += 1
                     row["requires_reconfirmation"] = True
                     row["unverified_dependencies"] = (dependencies or [])[:16]
                     row["decompiler_variation"] = "Legacy review lacks confirmed global dependencies. Reconfirm this review."

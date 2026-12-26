@@ -424,11 +424,11 @@ def test_status4_only_retries_same_clean_snapshot(tmp_path, tmp_registry, monkey
             path.write_bytes(b"IDA2" + bytes(64))
         if case == "recovery" and launch.call_count > 1:
             return dict(instance_id="abcd")
-        return dict(error="native status 4", _packed_open=True)
+        return dict(error="native status 4", _packed_open=True, native_open=dict(version="9.5"))
     launch = MagicMock(side_effect=worker)
     monkeypatch.setattr(manager, "_spawn_worker", launch)
     monkeypatch.setattr(database, "_executable", MagicMock())
-    check = MagicMock(return_value=dict(ok=case == "opens", reason="initialization_failed"))
+    check = MagicMock(return_value=dict(ok=case == "opens", version="9.5", reason="initialization_failed"))
     monkeypatch.setattr(database, "_verify", check)
     result = manager.spawn_session(str(path), timeout=0 if case == "timeout" else 60)
     assert launch.call_count == (1 if case in {"changed", "sidecar", "timeout"} else 2)
@@ -451,3 +451,18 @@ def test_status4_after_empty_root_retains_both_attempts(tmp_registry, tmp_path):
     assert result["first_attempt"] == {"error": "missing root"}
     assert result["attempts"] == 2 and result["native_status"] == 4
     diagnose.assert_called_once()
+
+@pytest.mark.parametrize("response", [None, dict(module=None), dict(module="test.exe",input_fingerprint=None)])
+def test_missing_live_identity_keeps_owned_session_open(tmp_registry, response):
+    mgr=IdalibManager(tmp_registry)
+    iid=tmp_registry.register(pid=99999,port=12345,idb_path="test.i64",binary_name="test.exe",type="idalib",
+                             input_fingerprint=dict(algorithm="sha256",digest="ab"*32))
+    proc=MagicMock()
+    proc.poll.return_value=None
+    mgr._processes[iid]=proc
+    with patch("ida_auto_mcp.idalib_manager.query_binary_identity",return_value=response) as read, \
+            patch.object(mgr,"_terminate_gracefully") as terminate:
+        assert "No close request" in mgr.close_session(iid)["error"]
+        assert not read.call_args.kwargs.get("control")
+        terminate.assert_not_called()
+        assert tmp_registry.get_instance(iid) and mgr._processes[iid] is proc

@@ -5,6 +5,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -13,11 +14,31 @@ from .vendor.zeromcp.mcp import McpServer, write_all
 
 _STARTUP_TIMEOUT = 10
 _WORKER = """
-import json, sys
+import json, os, sys
 sys.path.insert(0, sys.argv[1])
-from ida_auto_mcp.server import serve
-serve(**json.loads(sys.argv[2]))
+path = os.environ.pop("IDA_AUTO_MCP_HANDSHAKE_FILE", "")
+stage = "import"
+def mark(phase, error=None):
+    global stage
+    stage = phase
+    if path:
+        try:
+            # The supervisor removes the file once initialize succeeds.
+            # Never recreate it if a later request raises.
+            with open(path, "r+", encoding="utf-8") as out:
+                json.dump(dict(worker_stage=stage, worker_error=error), out)
+                out.truncate()
+        except OSError:
+            pass
+try:
+    mark("import")
+    from ida_auto_mcp.server import serve
+    serve(**json.loads(sys.argv[2]), _startup_stage=mark)
+except BaseException as exc:
+    mark(stage, type(exc).__name__[:80])
+    raise
 """
+
 
 
 def _log(message):
@@ -36,7 +57,6 @@ class _StartupFailure(RuntimeError):
 def _record_failure(options, diagnostic):
     """Keep only the latest failure, even for clients discarding stderr."""
     from pathlib import Path
-    import tempfile
     from .registry import get_default_registry_path
     target = Path(str(options.get("registry_path") or get_default_registry_path()) + ".startup.json")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -104,16 +124,31 @@ def _start(options, first, limit):
     cmd = [sys.executable, "-B", "-c", _WORKER, str(BASE_PACKAGE.parent), json.dumps(options)]
     for attempt, delay in enumerate((.1, .3, None), 1):
         proc = None
+        evidence = None
+        env = os.environ.copy()
+        env.pop("IDA_AUTO_MCP_HANDSHAKE_FILE", None)
+        if initializing:
+            with suppress(OSError):
+                with tempfile.NamedTemporaryFile(prefix="ida-handshake-", delete=False) as f:
+                    evidence = f.name
+                env["IDA_AUTO_MCP_HANDSHAKE_FILE"] = evidence
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if not initializing:
                 return proc, None, True
             return proc, *_handshake(proc, first, msg["id"], limit)
         except BaseException as exc:
+            terminated = False
             if proc:
+                if isinstance(exc, (EOFError, BrokenPipeError)):
+                    # The child's stdio handles may close just before its
+                    # exit status becomes available, especially on Windows.
+                    with suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=.15)
                 if proc.poll() is None:
                     proc.kill()
+                    terminated = True
                 proc.wait()
                 # A dead worker can fail a second time on the buffered flush
                 # inside close(). Keep the original error and retry boundary.
@@ -130,11 +165,22 @@ def _start(options, first, limit):
                               worker_pid=getattr(proc, "pid", None), exit_code=getattr(proc, "returncode", None),
                               stage="handshake" if proc else "spawn", failure=type(exc).__name__,
                               errno=getattr(exc, "errno", None), retry=retry)
+            diagnostic.update(supervisor_terminated=terminated, worker_stage="bootstrap" if proc else None)
+            if evidence:
+                with suppress(OSError, ValueError):
+                    with open(evidence, encoding="utf-8") as f:
+                        info = json.load(f)
+                    if isinstance(info, dict):
+                        diagnostic.update(worker_stage=info.get("worker_stage"), worker_error=info.get("worker_error"))
             with suppress(Exception):
                 _record_failure(options, diagnostic)
             if not retry:
                 raise _StartupFailure(msg["id"], diagnostic) from exc
             time.sleep(delay)
+        finally:
+            if evidence:
+                with suppress(OSError):
+                    os.unlink(evidence)
 
 
 def _forward(stream, worker, first):

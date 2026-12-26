@@ -85,6 +85,23 @@ def _open_verified(idapro, path: Path) -> None:
     raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
 
 
+def _close_verified(idapro):
+    """Do not repack a view that lost the identity validated on open."""
+    save = False
+    try:
+        import ida_nalt
+        from .identity import read_input_fingerprint
+        save = bool(ida_nalt.get_root_filename() and read_input_fingerprint())
+    except Exception:
+        logger.exception("Could not verify the root at shutdown")
+    if not save:
+        logger.error("Missing root metadata at shutdown. Leaving the packed database untouched.")
+        idapro.close_database(save=False)
+        return False
+    idapro.close_database()
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Headless idalib MCP worker (one binary per process)"
@@ -193,9 +210,11 @@ def main() -> None:
             return
         _closed = True
         try:
-            idapro.close_database()
+            if _close_verified(idapro):
+                return
         except Exception:
-            pass
+            logger.exception("Could not close the IDB cleanly")
+        raise SystemExit(77)
 
     atexit.register(_close_db_once)
 
