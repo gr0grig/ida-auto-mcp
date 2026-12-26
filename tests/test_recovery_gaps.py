@@ -222,6 +222,17 @@ def test_16_cumulative_summary(build):
             if not result["resume"]:
                 break
             result = c.call("recovery_stats", resume=result["resume"], max_pages=5, **options)
+        # The uninterrupted scan creates the history used by the resumed
+        # scan. Check both baselines before comparing all remaining fields.
+        assert expected.pop("history_compared") == 0
+        total = 0
+        for before, after in zip(expected["coverage"], result["coverage"]):
+            if "history_compared" in before:
+                assert before.pop("history_compared") == 0
+                n = before["functions_scanned"]
+                assert after.pop("history_compared") == n
+                total += n
+        assert total > 0 and result.pop("history_compared") == total
         assert result == expected and result["complete"], result
         data, code = result["coverage"][1:3]
         assert data["data_items_scanned"] and code["code_spans_scanned"]

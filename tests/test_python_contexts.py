@@ -119,3 +119,15 @@ def test_saved_result_is_bounded_and_keeps_native_value(api):
     assert api.py_eval("1", save_as="rows")["stderr"]
     assert api.py_eval("rows = 0", ctx, save_as="idaapi")["stderr"]
     assert api.py_eval("rows", ctx)["result"] == "7"
+
+
+def test_loop_check_does_not_replace_user_names(api):
+    token = create(api)
+    code = """__mcp_tick__=41
+def add_one(__mcp_tick__):
+    for i in range(1):
+        __mcp_tick__ += 1
+    return __mcp_tick__
+add_one(__mcp_tick__)"""
+    assert api.py_eval(code,context_id=token)["result"] == "42"
+    assert api.py_eval("__mcp_tick__",context_id=token)["result"] == "41"

@@ -7,10 +7,10 @@ from .compat import parse_type
 
 # Only rewrite ordinary, directly declared function pointers. The C parser
 # validates the complete record first and remains authoritative for all types.
-_RECORD = re.compile(r"\b(?:struct|union)\b\s*([\w$:]+)?\s*\{")
+_RECORD = re.compile(r"\b(?:struct|union)\b\s*(\x60[^\x60]+\x60|[\w$:]+)?\s*\{")
 _POINTER = re.compile(
     r"([^(){};]+?)\(\s*((?:__\w+\s*)?)\*\s*"
-    r"(?:(?:const|volatile|restrict|__restrict|__ptr32|__ptr64|__unaligned)\s+)*"
+    r"(?:(?:const|volatile|restrict|__restrict|__ptr32|__ptr64|__unaligned)\s+|\*\s*)*"
     r"([\w$]+)\s*(?:\[[^\[\];{}]*\]\s*)*\)\s*(\(.*\))", re.S)
 _IGNORED = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
 
@@ -20,8 +20,8 @@ def _members(tif):
 
 
 def _pointer(field):
-    while field.is_array():
-        field = field.get_array_element()
+    while field.is_array() or (field.is_ptr() and not field.is_funcptr()):
+        field = field.get_array_element() if field.is_array() else field.get_pointed_object()
     return field
 
 
@@ -39,7 +39,7 @@ def _with_names(field, fn):
         metadata = ti.ptr_type_data_t()
         if not field.get_ptr_details(metadata):
             raise ValueError("Cannot read callback pointer")
-        metadata.obj_type = fn
+        metadata.obj_type = fn if field.is_funcptr() else _with_names(metadata.obj_type, fn)
         if not result.create_ptr(metadata):
             raise ValueError("Cannot rebuild callback pointer")
     result.set_modifiers(field.get_modifiers())
@@ -135,8 +135,8 @@ def _records(source, parent=None):
             return
         body = source[match.end():end-1]
         cursor = end
-        record = match[1]
-        tail = re.match(r"\s*([\w$]+)\s*;", source[end:])
+        record = (match[1] or "").strip(chr(96))
+        tail = re.match(r"\s*(\x60[^\x60]+\x60|[\w$]+)\s*;", source[end:])
         if parent:
             if not tail:
                 continue
@@ -145,7 +145,7 @@ def _records(source, parent=None):
                 continue
             record = field.type.get_type_name()
         elif not record and tail and re.search(r"\btypedef\s*$", source[:match.start()]):
-            record = tail[1]
+            record = tail[1].strip(chr(96))
         if not record:
             continue
         if "{" in body:
@@ -160,6 +160,40 @@ def _records(source, parent=None):
         yield record, body
 
 
+def _callback_fields(body):
+    """Split grouped pointer members only at top-level declarator commas."""
+    for field in body.split(";"):
+        if "*" not in field:
+            continue
+        start = depth = 0
+        quoted = False
+        ret = ""
+        for pos, char in enumerate(field + ","):
+            if char == chr(96):
+                quoted = not quoted
+            elif not quoted:
+                if char in "([":
+                    depth += 1
+                elif char in ")]":
+                    depth -= 1
+                elif char == "," and depth == 0:
+                    part = field[start:pos].strip()
+                    if ret:
+                        part = ret + " " + part
+                    match = _POINTER.fullmatch(part)
+                    if not start and pos < len(field):
+                        if match:
+                            ret = match[1]
+                        else:
+                            # A scalar can share a type with a callback, e.g.
+                            # int version, (*read)(int key).
+                            scalar = re.fullmatch(r"([^(){};*]+?)\s+[\w$]+", part)
+                            if scalar:
+                                ret = scalar[1]
+                    yield part, match
+                    start = pos + 1
+
+
 def preserve_names(source, quote, warnings=None):
     if "*" not in source:
         return []
@@ -167,10 +201,9 @@ def preserve_names(source, quote, warnings=None):
     active = _active_source(source)
     if not active and warnings is not None:
         warnings["callback_names_warning"] = "Could not safely resolve preprocessor output. Verify callback names."
-    for record, body in _records(active):
+    for record, body in _records(quote(active)):
         declarations = {}
-        for field in body.split(";"):
-            match = _POINTER.fullmatch(field.strip())
+        for field, match in _callback_fields(body):
             if not match and warnings is not None and re.search(r"\([^()]*\*[^()]*\)\s*\(", field):
                 warnings["callback_names_warning"] = "Unsupported callback declarator. Verify parameter names."
             if match:
@@ -180,10 +213,13 @@ def preserve_names(source, quote, warnings=None):
             continue
         tif, udt = ti.tinfo_t(), ti.udt_type_data_t()
         if not tif.get_named_type(None, record) or not tif.get_udt_details(udt):
+            if warnings is not None:
+                warnings["callback_names_warning"] = "Could not read the declared record. Verify callback names."
             continue
         layout = _members(tif)
         size = tif.get_size()
         changed = False
+        no_names = set()
         expected = {}
         for member in udt:
             decl = declarations.get(member.name)
@@ -201,6 +237,8 @@ def preserve_names(source, quote, warnings=None):
                 continue
             wanted = [n.name or a.name for a, n in zip(actual, names)]
             if not any(wanted):
+                if not len(actual):
+                    no_names.add(member.name)
                 continue
             expected[member.name] = wanted
             if [a.name for a in actual] == wanted:
@@ -211,7 +249,7 @@ def preserve_names(source, quote, warnings=None):
                 raise ValueError(f"Cannot bind callback names for {record}.{member.name}")
             member.type = _with_names(member.type, fn)
             changed = True
-        if warnings is not None and declarations.keys() - expected.keys():
+        if warnings is not None and declarations.keys() - expected.keys() - no_names:
             warnings["callback_names_warning"] = "Some callback names could not be verified. Check callback_names."
         if not expected:
             continue

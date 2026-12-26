@@ -107,12 +107,15 @@ _QUALIFIED = re.compile(
     r"(?:<(?:[^<>{};]|<[^<>{};]*>)*>)?)", re.S)
 
 
+_PARAM_END = re.compile(r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*(?:\n|$))*[,)]")
+
+
 def _quote_qualified(text):
     """Use IDA quoted identifiers without changing comments or literals."""
     def quote(m):
         name = m["name"]
         if name and ("::" in name or "<" in name or
-                     (name == "this" and re.match(r"\s*[,)]", text[m.end():]))):
+                     (name == "this" and _PARAM_END.match(text, m.end()))):
             return chr(96) + name + chr(96)
         return m[0]
     return _QUALIFIED.sub(quote, text)
@@ -121,13 +124,13 @@ def _quote_qualified(text):
 def _declaration_hint(text):
     words = [m for m in _QUALIFIED.finditer(text) if m["name"]]
     for m in words:
-        if m[0] == "this" and re.match(r"\s*[,)]", text[m.end():]):
-            return " Parameter name 'this' is reserved. Use 'self' or omit it."
-    for m in words:
         if ("::" in m[0] or "<" in m[0]) and not re.match(r"\s*[{;]", text[m.end():]):
             if not ida_typeinf.tinfo_t().get_named_type(None, m[0]):
                 return (f" Unresolved referenced type {m[0]} at line {text.count(chr(10), 0, m.start())+1}, "
                         f"column {m.start()-text.rfind(chr(10), 0, m.start())}.")
+    if not hasattr(ida_typeinf, "HTI_QUOTED_NAMES") and any(
+            m[0] == "this" and _PARAM_END.match(text, m.end()) for m in words):
+        return " Parameter name 'this' is reserved. Use 'self' or omit it."
     for m in words:
         if "<" in m[0]:
             return f" Check template type {m[0]} and its exact spelling in Local Types."
@@ -161,7 +164,7 @@ def declare_type(
 
     Qualified record names and references such as A::B::C use IDA quoted identifiers when supported.
     quoted_this_lines reports escaped identifiers. callback_names lists verified callback parameter names by record and count.
-    This includes nested record members and conditional C branches. Macro-generated declarations,
+    This includes nested records, qualified callback pointers, arrays and grouped fields. The name pass runs for C declarations and quoted IDA C++ declarations. Macro-generated declarations,
     includes and unrecognized directives skip the secondary name pass. Verify those names separately.
     Pass one C declaration block as a string, or a list of blocks for a batch.
     Commas in parameter lists, enums and C++ base declarations are preserved.
@@ -270,10 +273,11 @@ def _parse_declarations(decls, language, expected_layouts, replace_cppobj, prese
                 results.append({"decl": decl, "ok": True})
             if quoted != source and hasattr(ida_typeinf, "HTI_QUOTED_NAMES"):
                 lines = [decl.count("\n", 0, m.start()) + 1 for m in _QUALIFIED.finditer(decl)
-                         if m["name"] == "this" and re.match(r"\s*[,)]", decl[m.end():])]
+                         if m["name"] == "this" and _PARAM_END.match(decl, m.end())]
                 if lines:
                     results[-1]["quoted_this_lines"] = lines
-            if not errors and language == "c" and "*" in source:
+            if not errors and "*" in source and (language == "c" or
+                    (quoted != decl and hasattr(ida_typeinf, "HTI_QUOTED_NAMES"))):
                 from .callback_names import preserve_names
                 try:
                     callbacks = preserve_names(source, _quote_qualified, results[-1])

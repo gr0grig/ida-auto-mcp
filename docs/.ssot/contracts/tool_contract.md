@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.27
+Version: v1.28
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -88,3 +88,10 @@ In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_m
 - [Type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) bind local selectors before editing. A second selection of the same storage ID in a function fails at that row. Normal atomic rollback rules still apply. Global readback includes `stored_type`. [Callback binding](../../../src/ida_auto_mcp/ida_mcp/callback_names.py) checks pointer modifiers and array dimensions against the parsed layout before reporting verified parameter names.
 - [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) captures existing structure metadata before type replacement. A verified global resize applies only at the selected head with the observed declaration. A failed integrity postcondition also triggers undo for a protected type batch. [Saving](../../../src/ida_auto_mcp/ida_mcp/api_core.py) reports `integrity_warning` when the data audit is incomplete or detects mismatches. The save flag describes persistence. It cannot certify every layout.
 - [Snapshot checks](../../../src/ida_auto_mcp/tools/database.py) discard an invalid view before exit when segments, module, stored fingerprint or stable metadata are missing. [Live identity](../../../src/ida_auto_mcp/ida_mcp/api_resources.py) includes the segment count. Owned saving exits require a matching identity with segments.
+
+## Regression guards in 1.28
+
+- [Whole summaries](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) check the entire returned `resume` object, including cursor, totals, errors and exclusions. The [database key](../../../src/ida_auto_mcp/scan_history.py) includes the normalized IDB path, stored input fingerprint, rules version and selection. Restart after a version or path change. A checksum catches accidental mixing of pages. It provides no authentication or guarantee that the database has remained unchanged. New exclusions belong in the top-level `skip_failed` argument.
+- [Declarations](../../../src/ida_auto_mcp/ida_mcp/api_types.py) recognize comments after a parameter named `this` and report unresolved qualified dependencies. [Callback readback](../../../src/ida_auto_mcp/ida_mcp/callback_names.py) covers quoted tags, qualified typedefs, grouped pointer fields and additional indirection. The parsed ABI and physical layout remain authoritative. No-argument callbacks require no parameter names.
+- [Record integrity](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) observes the loss of an established structure declaration even when the head was created during the same monitored operation. A failed integrity check in `py_eval` reports the damage. Arbitrary Python writes have no automatic rollback.
+- [Python loop checkpoints](../../../src/ida_auto_mcp/ida_mcp/api_python.py) use no named global binding. Script arguments and persistent variables named `__mcp_tick__` remain available across calls.

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.27](.ssot/contracts/tool_contract.md) / [Routing v2.7](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.28](.ssot/contracts/tool_contract.md) / [Routing v2.7](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -262,3 +262,11 @@ See the [tool contract](.ssot/contracts/tool_contract.md#follow-up-verification-
 On 2026-12-26 the offline suite passed 948 tests and skipped 1,062 environment-dependent cases. Separate incident runs passed 76 distinct headless scenarios and 12 distinct scenarios using an isolated Windows desktop. These totals count cases once per mode across the development runs. The installed 1.0 runtime was left in place.
 
 Two full fresh passes over the same copy each returned 32,414 findings for 3,904 functions under the new review defaults. The [cross-backend test](../tests/test_review_followup.py) compared all 98 pages on separate GUI and IDA Library copies. The [snapshot test](../tests/test_review_10_cases.py) verified every decompilation on both consecutive idat launches. The [SDK startup run](../tests/test_audit_123.py) completed 60 sessions. The bundled tool catalogue matched the live worker.
+
+## 1.28 incident verification
+
+The [regression index](incident-verification-128.md) links the 53 original entries to individual tests. See [Tool Federation v1.28](.ssot/contracts/tool_contract.md#regression-guards-in-128) for the applicable guarantees.
+
+The [new reproductions](../tests/test_audit_128.py) check nine callback declaration variants after a save and reopen, a missing dependency in a callback that also uses `this`, a visitor whose argument shadows the old loop checkpoint, and a 24-byte RTTI declaration cleared within the same call that created it. The scan test modifies a cursor, clears accumulated counts and submits a valid continuation to another copy of the same input. A separate [multi-scope check](../tests/test_recovery_gaps.py) compares resumed and uninterrupted summaries after accounting for the new history available to the second run.
+
+On 2026-12-26 the indexed regression selections passed in batches on Windows with IDA Professional 9.5. The 70 test functions expand to 99 cases, including the offline checks and GUI handoff. The full offline invocation passed 949 tests and skipped 1,067 environment-dependent cases. Separate GUI runs passed 13 distinct cases on an isolated desktop without unexpected dialogs. These sets overlap. The live tool catalogue matched the bundled schemas.

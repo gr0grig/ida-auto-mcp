@@ -418,10 +418,12 @@ def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = Fals
     # Insert a cheap call per iteration rather than replacing IDAPython's trace.
     for node in ast.walk(tree):
         if isinstance(node, (ast.For, ast.While)):
-            tick = ast.Expr(ast.Call(ast.Name("__mcp_tick__", ast.Load()), [], []))
+            # A global helper can shadow script bindings and break a saved
+            # visitor long after the call that defined its methods.
+            args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
+            tick = ast.Expr(ast.Call(ast.Lambda(args, ast.Constant(None)), [], []))
             node.body.insert(0, ast.copy_location(tick, node))
     ast.fix_missing_locations(tree)
-    exec_globals["__mcp_tick__"] = lambda: None
 
     def _eval_expr(expr_node: ast.expr):
         expr = ast.Expression(expr_node)

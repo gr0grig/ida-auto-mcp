@@ -285,8 +285,8 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
                     next_offset=None if last else 1, errors=[], findings=[], next_finding_offset=None,
                     legacy_unverified=1,history_compared=int(last),history_warning=None if last else 'read failure',
                     changed_ctrees=changed, unstable_functions=changed)
-    monkeypatch.setitem(sys.modules, "fixture.identity", Obj(read_input_digest=lambda alg: "hash"))
-    env = dict(__package__="fixture.ida_mcp", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
+    monkeypatch.setitem(sys.modules, "fixture.scan_history", Obj(database_key=lambda selection, v: repr((selection, v))))
+    env = dict(__package__="fixture.ida_mcp", _rules_version=lambda: "test", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
                ida_funcs=Obj(get_func_qty=lambda: 2), decomp_scan=Obj(__wrapped__=scan), time=Obj(monotonic=lambda: 0))
     exec(compile(tree, str(path), "exec"), env)
     stats = env["recovery_stats"]
@@ -300,6 +300,8 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
     assert last["history_compared"] == 1 and last["history_warning"] == "read failure"
     assert last["legacy_unverified"] == 2
     env["IDAError"] = ValueError
+    with pytest.raises(ValueError,match="continuation"):
+        stats(kinds="names", whole=True, resume=dict(first["resume"], cursor={"offset": 0}))
     with pytest.raises(ValueError,match="Selection"):
         stats(kinds="names", whole=True, resume=first["resume"], strict_legacy=False)
 

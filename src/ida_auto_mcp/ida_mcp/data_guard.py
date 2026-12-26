@@ -32,8 +32,16 @@ class _Created(ida_idp.IDB_Hooks):
     def changing_ti(self, ea, new_type, new_fnames):
         # set_tinfo can replace the semantic UDT before ev_undefine.
         # Save the original metadata while it is still available.
-        if ea not in self.records:
+        # A newly created head may acquire a semantic declaration, then
+        # lose it again in the very same call. Skip only its initial binding.
+        try:
+            if ea in self.records:
+                current = ti.tinfo_t()
+                if not ida_nalt.get_tinfo(current, ea) or not current.is_udt():
+                    return
             self.watch.ev_undefine(ea)
+        except Exception as exc:
+            self.record_error(f"changing_ti {ea:#x}", exc)
 
     def make_data(self, ea, flags, tid, length):
         try:

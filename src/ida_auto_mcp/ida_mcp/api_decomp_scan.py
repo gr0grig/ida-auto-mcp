@@ -3201,7 +3201,7 @@ def recovery_stats(
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120, use_cache: bool = False,
     whole: Annotated[bool, "Accumulate pages until completion or timeout. With all, include globals and unowned code. Set extended=false to omit the extra audit passes."] = False,
     extended: Annotated[bool, "Include audit, data_audit, hidden_function and raw_code_pointer in a whole database summary"] = True,
-    resume: Annotated[dict | None, "Pass the entire previous resume object unchanged. Counts, examples, errors and page totals are cumulative."] = None,
+    resume: Annotated[dict | None, "Pass the entire previous resume object unchanged on the same IDB path and rules version. Cursor and totals are checked together."] = None,
     max_pages: Annotated[int, "Stop a whole scan after this many additional pages. Zero uses the time budget only."] = 0,
     skip_failed: Annotated[list[dict] | None, "Explicit previous errors with addr and error to skip. Skipped functions remain incomplete."] = None,
     examples: Annotated[int, "Maximum distinct evidence addresses per rule (0..100)"] = 0,
@@ -3214,7 +3214,7 @@ def recovery_stats(
         raise IDAError("Expected timeout_sec 1..900 and nonnegative max_pages for whole scans")
     if whole:
         return _whole_stats(kinds, addrs, count, timeout_sec, use_cache, examples, resume, offset, global_start, code_start, extended, max_pages, skip_failed, strict_legacy)
-    if resume:
+    if resume is not None:
         raise IDAError("Use resume with whole=true")
     result = decomp_scan.__wrapped__(kinds=kinds, addrs=addrs, offset=offset, count=count, limit=500 if examples else 1,
                                      global_start=global_start, code_start=code_start, timeout_sec=timeout_sec,
@@ -3246,7 +3246,7 @@ def _collect_examples(dest, page, cap):
 def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, global_start, code_start, extended=True, max_pages=0, skip_failed=None, strict_legacy=True):
     import hashlib
     import json
-    from ..identity import read_input_digest
+    from ..scan_history import database_key
     if offset or global_start or code_start:
         raise IDAError("Use resume for a whole scan")
     scopes = [kinds]
@@ -3254,11 +3254,21 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
         scopes.extend(["globals", "unowned_code"])
         if extended:
             scopes.extend(["audit", "data_audit", "hidden_function", "raw_code_pointer"])
-    stamp = hashlib.sha256(json.dumps([read_input_digest("sha256"), ida_funcs.get_func_qty(), scopes,
-                                       addrs, use_cache, cap, strict_legacy]).encode()).hexdigest()
-    if resume and resume.get("selection") != stamp:
-        raise IDAError("Selection or database changed. Restart the summary.")
+    stamp = database_key([ida_funcs.get_func_qty(), scopes, addrs, use_cache, cap, strict_legacy],
+                         _rules_version())
+
+    def checksum(state):
+        # Catch stale or mixed cursors, counts and exclusions before reading
+        # another page. This is a consistency check on a client-held object.
+        return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
     state = json.loads(json.dumps(resume or {}))
+    if resume is not None:
+        if not isinstance(state, dict) or state.get("selection") != stamp:
+            raise IDAError("Selection or database changed. Restart the summary.")
+        previous = state.pop("checksum", None)
+        if previous != checksum(state):
+            raise IDAError("Invalid continuation. Pass the entire resume object unchanged or restart the summary.")
     stage, cursor = state.get("stage", 0), state.get("cursor", {})
     coverage = state.get("coverage", [])
     pages = state.get("pages", 0)
@@ -3338,6 +3348,8 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
             break
     continuation = dict(stage=stage, cursor=cursor, selection=stamp, coverage=coverage, pages=pages,
                         errors=errors, skip_failed=excluded) if stage < len(scopes) else None
+    if continuation is not None:
+        continuation["checksum"] = checksum(continuation)
     unstable = [ea for scope in coverage for ea in scope.get("unstable_functions", [])]
     changes = [ea for scope in coverage for ea in scope.get("changed_ctrees", [])]
     warnings = list(dict.fromkeys(r["history_warning"] for r in coverage if r.get("history_warning")))
