@@ -317,6 +317,10 @@ def test_pending_types_never_report_success_when_analysis_cannot_finish(enabled)
     ("unsigned char[1023]", 1024, False, False),
     ("unsigned char[1024]", 1024, True, False),
     ("Widget[128]", 1024, False, False),
+    ("_QWORD", 8, False, True),
+    ("void *", 8, False, True),
+    ("void *", 8, True, False),
+    ("_DWORD", 8, False, False),
     ("void *[128]", 1024, False, False),
     ("_OWORD[64]", 512, False, False),
 ])
@@ -341,7 +345,8 @@ def test_review_reconstructs_entire_entity(monkeypatch, old, width, explicit, ac
     array_bytes = _worker_function("api_reviews.py", "_array_bytes", env)
     env["_array_bytes"] = array_bytes
     reconstruct = _worker_function("api_reviews.py", "_previous_array_view", env)
-    var = Obj(name="v6", has_user_type=explicit, type=lambda: "_QWORD[128]", width=width)
+    monkeypatch.setitem(sys.modules, "ida_ida", Obj(inf_is_64bit=lambda: True))
+    var = Obj(name="v6", has_user_type=explicit, type=lambda: "Entry *" if width == 8 else "_QWORD[128]", width=width)
     cf = Obj(entry_ea=123, get_lvars=lambda: [var])
     locals_ = {"slot": [dict(type=var.type(), name="v6", user_type=explicit, definition="0x1")]}
     records = [dict(finding=dict(subject="lvar 0", evidence="v6: " + old))]
@@ -705,3 +710,20 @@ def test_alignment_requires_the_saved_base():
     for mask, bias in ((-31,39),(-32,31),(0,7)):
         expr.y.y.numval.return_value, add.y.numval.return_value = mask,bias
         assert not match(found,8)
+
+
+@pytest.mark.parametrize("dependency", [True,False])
+def test_legacy_scalar_review_requires_unambiguous_storage(dependency):
+    from types import SimpleNamespace as Obj
+    env = dict(_key=lambda r:"review", _extended=lambda *a:False,
+               _components=lambda *a:{"entity:0x10":"now"}, _variation=lambda *a:None, hx=Obj(cot_obj=7))
+    cls = _worker_function("api_reviews.py","ReviewFilter",env)
+    review = cls.__new__(cls)
+    row = dict(function="0x10",ea="0x10",subject="lvar 0",rule="local_name",status="candidate")
+    review.records={"review":dict(components={"entity:0x10":"old"}, finding=row.copy(),related=[],note="")}
+    review.include_reviewed = True
+    obj=Obj(is_expr=lambda:True,cexpr=Obj(op=7))
+    review.cache={("cf",16): Obj(treeitems=[obj] if dependency else []),
+                  ("variant",16):("old",{"other":"v1: void *"})}
+    assert review.visible(row)
+    assert row["review_state"] == ("reopened" if dependency else "reviewed")

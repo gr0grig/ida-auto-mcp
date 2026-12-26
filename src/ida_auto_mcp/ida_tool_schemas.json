@@ -1612,6 +1612,10 @@
         "verify_stability": {
           "type": "boolean",
           "description": "Compare two fresh decompilations of each inspected function. Costs an extra decompilation."
+        },
+        "expected_page_digest": {
+          "type": "string",
+          "description": "Optional previous function page digest. Reject changed results before combining pages or comparing sessions."
         }
       },
       "required": []
@@ -1645,6 +1649,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "changed_findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "page_digest": {
+          "type": "string"
         },
         "primed_functions": {
           "type": "integer"
@@ -3292,7 +3305,7 @@
         },
         "timeout_sec": {
           "type": "integer",
-          "description": "Total save and verification budget in seconds (1..900)"
+          "description": "Total save and verification budget in seconds (1..86400). Increase explicitly for large databases."
         },
         "verify_decompilation": {
           "type": "string",

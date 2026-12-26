@@ -421,8 +421,9 @@ def idasync(f):
             # One bound argument controls both the watchdog and cooperative checkpoints.
             bound = signature.bind_partial(*args, **kwargs)
             value = bound.arguments.get("timeout_sec", signature.parameters["timeout_sec"].default)
-            if type(value) is not int or not 1 <= value <= 900:
-                raise IDAError("timeout_sec must be an integer from 1 to 900")
+            maximum = 86400 if f.__name__ == "idb_save" else 900
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise IDAError(f"timeout_sec must be an integer from 1 to {maximum}")
             timeout_override = value
         return sync_wrapper(ff, timeout_override)
 

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.21
+Version: v1.22
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -69,3 +69,5 @@ Implementation and verification: `src/ida_auto_mcp/ida_mcp/api_python.py`, `src/
 - Tool cache/federation: `src/ida_auto_mcp/server.py`
 - Served English descriptions: API tool docstrings plus `src/ida_auto_mcp/ida_tool_schemas.json`; verified by `tests/test_static_tool_schemas.py`.
 - Cache model: `src/ida_auto_mcp/cache.py`
+
+For function scans, `expected_page_digest` pins a complete function page across continuations. Changes to raw findings trigger fresh verification independently of ctree changes. A different visible selection, including review changes, can invalidate the page digest. `idb_save.timeout_sec` accepts 1 through 86400 for full verification. Other worker budgets retain their documented limits.

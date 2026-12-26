@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.21](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.22](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -193,3 +193,11 @@ The [original-case tests](../tests/test_report_sources.py) use disposable inputs
 ### Follow-up checks in 1.21
 
 The aligned allocation at 0x18001033F is a remnant only when the alignment mask, bias, pointer width and store of the original base all agree. A failed structure check survives cleanup exceptions, client cancellation and short output limits. Inspect `data_integrity.complete`, `guard_errors` and the first mismatch. A minimal failure summary can exceed a tiny character limit. Query `operation_status.last_integrity_failure` after a lost response. Context tests also cover the failed registry read while another caller holds the lock.
+
+### Follow-up checks in 1.22
+
+- Compare function pages with `page_digest`. Pass it back as `expected_page_digest` on continuation or when checking a second instance. A mismatch rejects that page without advancing the baseline. Reset the finding offset and compare the page again. `changed_findings` tracks raw rows before review filtering for each function's default and most recent custom selection. A change triggers a fresh inspection even if the ctree did not change.
+- Legacy scalar and pointer name evidence can reconstruct the exact old entity for equal-width views. Reconfirm if global dependencies were not recorded. Hash-only reviews without sufficient evidence stay visible.
+- `idb_save` accepts an explicit verification budget up to 86,400 seconds. The default remains 240 seconds. The full 3,904-function snapshot matched the independent idat pass.
+- A failed CLI handshake writes the last failure beside the registry with suffix `.startup.json`. This replaces the previous diagnostic and excludes request data. Exhausting retries returns a JSON-RPC error to clients without stderr. A failing IDA Library process reports its PID, IDA version and observed reason for status 4 even in persistent mode.
+- IDA 9.5 returned identical findings and ctree digests on 98 pages in one paired run on separate GUI and IDA Library copies, covering 3,904 functions and 29,862 findings. The paired test also compares page digests.

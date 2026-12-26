@@ -271,7 +271,8 @@ class InstanceRouter:
             })
             phase = "connect"
             seconds = params.get("arguments", {}).get("timeout_sec")
-            transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= 900 else 300
+            maximum = 86400 if params.get("name") == "idb_save" else 900
+            transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= maximum else 300
             conn = http.client.HTTPConnection(host, port, timeout=transport)
             conn.connect()
             phase = "send"

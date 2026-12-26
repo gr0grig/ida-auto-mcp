@@ -184,6 +184,8 @@ class IdalibManager:
                 unchanged = snapshot_stamp(resolved_path) == stamp
             except OSError:
                 unchanged = False
+            if not unchanged:
+                result.update(reason="source_changed", retryable=False)
             remaining = deadline - time.monotonic()
             if unchanged and remaining > 0:
                 from .tools.database import _check_cancel
@@ -226,6 +228,13 @@ class IdalibManager:
             result["error"] += " " + str(exc)
 
     def _spawn_worker(self, resolved_path, host, timeout, unsafe, persistent):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix="ida-open-") as private:
+            evidence = Path(private) / "native.json"
+            return self._start_worker(resolved_path, host, timeout, unsafe, persistent, evidence)
+
+    def _start_worker(self, resolved_path, host, timeout, unsafe, persistent, evidence):
         port = _find_free_port(host)
 
         cmd = [
@@ -238,11 +247,11 @@ class IdalibManager:
             cmd.append("--unsafe")
         cmd.append(resolved_path)
 
-        worker_env = None
+        worker_env = dict(os.environ, IDA_AUTO_MCP_OPEN_EVIDENCE=str(evidence))
         creation_flags = 0
         if sys.platform == "win32":
             from .idalib_win_close import ENV_NAME
-            worker_env = {**os.environ, ENV_NAME: self._close_namespace}
+            worker_env[ENV_NAME] = self._close_namespace
             # Keep CTRL_BREAK as a fallback for older worker interpreters.
             creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
 
@@ -318,7 +327,16 @@ class IdalibManager:
             stderr_text = b"".join(list(stderr_chunks)).decode(errors="replace")[-500:]
             if proc.poll() in (PACKED_CONFLICT_EXIT, PACKED_OPEN_EXIT) and not stderr_text:
                 stderr_text = "idapro.open_database returned 4. " + database_open_diagnostic(resolved_path)
-            return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}",
+            info = {}
+            if proc.poll() in (PACKED_CONFLICT_EXIT, PACKED_OPEN_EXIT):
+                import json
+                try:
+                    native = json.loads(evidence.read_text(encoding="utf-8"))
+                    if native["pid"] == proc.pid:
+                        info.update(native_open=native, reason=native["reason"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            return {**info, "error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}",
                     "_empty_snapshot": proc.poll() == EMPTY_SNAPSHOT_EXIT,
                     "_packed_conflict": proc.poll() == PACKED_CONFLICT_EXIT,
                     "_packed_open": proc.poll() == PACKED_OPEN_EXIT}

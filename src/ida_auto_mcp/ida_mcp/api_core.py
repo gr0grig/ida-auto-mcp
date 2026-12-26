@@ -934,7 +934,7 @@ def imports_query(
 def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
     create_dirs: Annotated[bool, "Create missing parent directories for a snapshot"] = False,
-    timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..900)"] = 240,
+    timeout_sec: Annotated[int, "Total save and verification budget in seconds (1..86400). Increase explicitly for large databases."] = 240,
     verify_decompilation: Annotated[str, "Snapshot comparison: all (default, require every function), sample (up to 8 entries), or metadata (no Hex-Rays)."] = "all",
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,

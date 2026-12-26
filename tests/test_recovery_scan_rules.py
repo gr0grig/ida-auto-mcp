@@ -296,3 +296,35 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
     assert last["resume"] is None and not last["complete"]
     assert last["unstable_functions"] == last["changed_ctrees"] == ["0x40"]
     assert last["coverage"][0]["functions_scanned"] == 2
+
+
+def test_identical_ctree_with_different_findings_rechecks_and_rejects_stale_cursor(scanner):
+    evidence = iter(("before", "after", "after", "after"))
+    def inspect(self, use_cache):
+        self.cf = "constant"
+        self.add("placeholder_name", self.ea, next(evidence))
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    scanner["IDAError"] = ValueError
+    scan = scanner["decomp_scan"]
+    before = scan(addrs=["0x40"])
+    after = scan(addrs=["0x40"])
+    assert before["ctree_digests"] == after["ctree_digests"]
+    assert before["page_digest"] != after["page_digest"]
+    assert after["changed_findings"] == ["0x40"] and not after["unstable_functions"]
+    with pytest.raises(ValueError,match="changed"):
+        scan(addrs=["0x40"], expected_page_digest=before["page_digest"], finding_offset=1)
+
+
+def test_rejected_page_does_not_consume_a_change_without_ctree(scanner):
+    def inspect(self,use_cache):
+        self.add("placeholder_name",self.ea, label)
+    scanner["Inspection"].inspect = inspect
+    scanner["IDAError"] = ValueError
+    scan=scanner["decomp_scan"]
+    label="before"
+    page=scan(addrs=["0x40"])
+    label="after"
+    with pytest.raises(ValueError,match="changed"):
+        scan(addrs=["0x40"], expected_page_digest=page["page_digest"])
+    assert scan(addrs=["0x40"])["changed_findings"] == ["0x40"]

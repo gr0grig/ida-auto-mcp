@@ -599,6 +599,8 @@ def test_truncated_snapshot_diagnostic(copy_case, persistent):
     assert "returned 4" in result.get("error", "") and "truncated_section" in result["error"], result
     assert result["native_status"] == 4 and result["attempts"] == 1
     assert result["open_evidence"]["before"]["reason"] == "truncated_section"
+    assert result["reason"] == result["native_open"]["reason"] == "truncated_section"
+    assert result["native_open"]["version"] and result["native_open"]["pid"] > 0
 
 
 def test_sdk_initialize_and_call_on_report_database(copy_case, tmp_path):
@@ -709,7 +711,7 @@ def test_all_snapshot_decompilations(copy_case):
     path = copy_case("scan_nondet_pass3_vs_pass4")
     target = path.with_name("chk.i64")
     with live_session(path, load_exports=False) as c:
-        saved = c.call_result("idb_save", path=str(target), timeout_sec=900)
+        saved = c.call_result("idb_save", path=str(target), timeout_sec=3600)
         assert saved["ok"], str(saved)[:1600]
         audit = saved["verification"]["decompilation"]
         assert audit["compared"] == audit["total"] == 3904 and not audit["mismatches"]

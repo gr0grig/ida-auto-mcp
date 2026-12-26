@@ -75,7 +75,9 @@ def test_cli_only_retries_isolated_initialize(tmp_path, mode):
         assert run.returncode == 0 and [r["id"] for r in replies] == [0, 1], run.stderr
         assert b"exit=41" in run.stderr
     elif mode == "always":
-        assert log == ["start", "initialize"] * 3 and not replies and run.returncode
+        assert log == ["start", "initialize"] * 3 and run.returncode
+        reply, = replies
+        assert reply["id"] == 0 and reply["error"]["data"]["attempt"] == 3
     elif mode == "non_init":
         assert log == ["start", "tools/call"] and not replies and run.returncode
     elif mode in ("after", "pipeline"):
@@ -87,7 +89,7 @@ def test_cli_only_retries_isolated_initialize(tmp_path, mode):
     else:
         assert log == ["start", "initialize"]
         if mode == "wrong":
-            assert run.returncode and not replies
+            assert run.returncode and replies[0]["error"]["data"]["failure"] == "ValueError"
         else:
             assert not run.returncode and "error" in replies[0]
 
@@ -132,6 +134,7 @@ def test_worker_dead_before_short_write(monkeypatch, tmp_path):
         launches.append(proc)
         return proc
     monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(sys, "stderr", Mock(write=Mock(side_effect=BrokenPipeError)))
     worker, reply, ok = stdio_startup._start({"registry_path": str(tmp_path / "registry")},
                                             json.dumps(init()).encode() + b"\n", 1024 * 1024)
     with worker:
@@ -184,3 +187,14 @@ def test_handshake_does_not_wait_on_an_inherited_pipe(monkeypatch, tmp_path):
         assert worker.wait(timeout=5) == 0
     assert ok and json.loads(reply)["id"] == 0
     assert processes[0].poll() is not None and time.monotonic() - started < 5
+
+
+def test_lost_stderr_still_has_startup_evidence(tmp_path):
+    _, pythonpath = startup_fault(tmp_path, "always")
+    run = subprocess.run([sys.executable, "-B", "-m", "ida_auto_mcp", "--registry", str(tmp_path / "registry")],
+                         input=json.dumps(init()).encode() + b"\n", stderr=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, timeout=20, env=dict(os.environ, PYTHONPATH=pythonpath))
+    diagnostic = json.loads((tmp_path / "registry.startup.json").read_text())
+    assert json.loads(run.stdout)["error"]["data"] == diagnostic
+    assert diagnostic["exit_code"] == 41 and diagnostic["attempt"] == 3 and not diagnostic["retry"]
+    assert "clientInfo" not in str(diagnostic) and diagnostic["stage"] == "handshake"

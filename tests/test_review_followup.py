@@ -121,3 +121,69 @@ def test_context_after_failed_read(copy_case):
                 ].strip()
                 == "77"
             )
+
+
+def test_compare_entire_database_across_backends(copy_case, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import shutil
+    import pytest
+    from test_decomp_scan_gui import HEADLESS, _headless_instance, Client
+
+    if HEADLESS:
+        pytest.skip("This paired test requires the isolated GUI runner")
+
+    def read(client):
+        result, total = [], 0
+        for offset in range(0, 3904, 40):
+            args = dict(
+                kinds="all",
+                count=40,
+                limit=500,
+                offset=offset,
+                max_output_chars=0,
+                timeout_sec=900,
+            )
+            rows = []
+            while True:
+                page = client.call("decomp_scan", **args)
+                assert (
+                    page["functions_total"] == 3904
+                    and not page["errors"]
+                    and not page["timed_out"]
+                )
+                assert not page["unstable_functions"] and not page["changed_findings"]
+                assert len(page["ctree_digests"]) == min(40, 3904 - offset)
+                rows.extend(page["findings"])
+                if page["next_finding_offset"] is None:
+                    break
+                args.update(
+                    finding_offset=page["next_finding_offset"],
+                    expected_page_digest=page["page_digest"],
+                )
+            assert len(rows) == page["findings_total"]
+            total += len(rows)
+            result.append(
+                json.dumps([page["page_digest"], page["ctree_digests"], rows])
+            )
+        assert total > 29000
+        print("Full cross-backend pass", total, flush=True)
+        return result
+
+    source = copy_case("scan_nondet_pass3_vs_pass4")
+    other = shutil.copyfile(source, source.with_name("headless.i64"))
+    with (
+        live_session(source, load_exports=False) as gui,
+        monkeypatch.context() as settings,
+    ):
+        settings.delenv("IDAUSR", raising=False)
+        settings.delenv("MCP_TEST_DIALOG_DIR", raising=False)
+        with _headless_instance(other) as iid, ThreadPoolExecutor(2) as pool:
+            other_client = Client(iid)
+            assert other_client.call("analysis_wait", timeout_sec=60)["finished"]
+            left, right = pool.map(read, [gui, other_client])
+            changed = [
+                i * 40
+                for i, (a, b) in enumerate(zip(left, right, strict=True))
+                if a != b
+            ]
+            assert not changed, changed

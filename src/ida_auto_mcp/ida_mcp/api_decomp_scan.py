@@ -149,6 +149,8 @@ class ScanPage(TypedDict):
     ctree_digests: NotRequired[dict[str, str]]
     unstable_functions: NotRequired[list[str]]
     changed_ctrees: NotRequired[list[str]]
+    changed_findings: NotRequired[list[str]]
+    page_digest: NotRequired[str]
     primed_functions: NotRequired[int]
     functions_skipped: NotRequired[int]
     cache_mode: NotRequired[str]
@@ -2792,10 +2794,17 @@ def decomp_scan(
     deduplicate_globals: Annotated[bool, "Exclude names already covered by the standalone globals pass. Used in whole summaries."] = False,
     stabilize: Annotated[bool | None, "All-rules scans prime inferred types once in IDB order, or a bounded neighborhood for selected addresses. True requests the whole IDB even for selected addresses. False skips priming. Resume at the same offset after partial priming."] = None,
     verify_stability: Annotated[bool, "Compare two fresh decompilations of each inspected function. Costs an extra decompilation."] = False,
+    expected_page_digest: Annotated[str, "Optional previous function page digest. Reject changed results before combining pages or comparing sessions."] = "",
 ) -> ScanPage:
     """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. Check partial, errors and both cursors. Compare ctree_digests across sessions. changed_ctrees lists changes since a previous fresh scan in this session, including edits. A changed entry is checked twice. unstable_functions indicates disagreement within the call. Use verify_stability to double-check every entry. Function pages report legacy_reopened and unreviewed_by_rule for rules expanded in 0.99. Verified switch bounds and unrolled 128-byte cursor advances are remnants. Check incoming values before dismissing a possible stale argument register. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument honors __unused parameters and follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. A byte store from AL after a TEST AL, AL / JNZ loop exit is a remnant when a single fallthrough path preserves zero through the length and bounds checks. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit function and function-pointer operand types at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Pointer equality and inequality casts, including comparison-only comma temporaries, do not imply an indirect call. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The standalone globals pass includes generated string names with code references. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. raw_fields also reports a possible prefix when code compares a value at a fixed negative byte offset from a generic pointer with a literal and passes that same address to a call. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     if count is None:
         count = min(len(addrs), 100) if isinstance(addrs, list) and addrs else 10
+    import hashlib
+    import json
+
+    def fingerprint(obj):
+        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
     if verify_stability and use_cache:
         raise IDAError("verify_stability requires fresh decompilation")
     if (
@@ -2808,6 +2817,9 @@ def decomp_scan(
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
     selectors = {s.strip() for s in (kinds.split(",") if isinstance(kinds, str) else kinds)}
+    if expected_page_digest and (selectors & (DATA_AUDIT | {"unowned_code","raw_code_pointer","data_audit","hidden_function"})
+                                 or (selectors == {"globals"} and addrs == "")):
+        raise IDAError("expected_page_digest requires a function scan")
     if "raw_code_pointer" in selectors:
         if len(selectors)!=1 or offset or code_start or addrs:
             raise IDAError("Use raw_code_pointer alone with global_start")
@@ -2844,6 +2856,10 @@ def decomp_scan(
     end = min(total, offset + count)
     findings, errors = [], []
     digests, unstable, changed_ctrees = {}, [], []
+    changed_findings, page_keys, updates = [], [], {}
+    selection = fingerprint([sorted(selected), sorted(visible_remnants)])
+    # Keep one full scan and the last custom selection per function.
+    bucket = "all_rows" if selectors == {"all"} and not include_remnants else "custom_rows"
     counts = Counter()
     seen = 0
     deadline = time.monotonic() + timeout_sec * .90
@@ -2887,22 +2903,25 @@ def decomp_scan(
             scan = Inspection(func, selected, visible_remnants)
             failure = scan.inspect(use_cache=use_cache)
             digest = None
-            changed = inconsistent = False
+            changed = inconsistent = row_change = False
+            raw = fingerprint(list(scan.rows.values()))
             if getattr(scan, "cf", None):
                 digest = _ctree_digest(scan.cf)
-                # A cross-request change may be an intentional edit. Report it
-                # separately and verify this entry again before trusting it.
-                history = _warm_state.setdefault("digests", {})
-                changed = not use_cache and history.get(addr, digest) != digest
-                if verify_stability or changed:
-                    if time.monotonic() >= deadline:
-                        timed_out, end = True, i
-                        break
-                    repeat = Inspection(func, selected, visible_remnants)
-                    failure = repeat.inspect(use_cache=False)
-                    second = _ctree_digest(repeat.cf) if getattr(repeat, "cf", None) else None
-                    inconsistent = second != digest or repeat.rows != scan.rows
-                    digest, scan = second, repeat
+            # Findings based on names or IDB metadata need no ctree.
+            history = _warm_state.get("digests", {})
+            changed = not use_cache and digest is not None and history.get(addr, digest) != digest
+            prior = _warm_state.get(bucket, {}).get(addr)
+            row_change = bool(not use_cache and prior and prior[0] == selection and prior[1] != raw)
+            if verify_stability or changed or row_change:
+                if time.monotonic() >= deadline:
+                    timed_out, end = True, i
+                    break
+                repeat = Inspection(func, selected, visible_remnants)
+                failure = repeat.inspect(use_cache=False)
+                second = _ctree_digest(repeat.cf) if getattr(repeat, "cf", None) else None
+                second_raw = fingerprint(list(repeat.rows.values()))
+                inconsistent = second != digest or second_raw != raw
+                digest, scan, raw = second, repeat, second_raw
             if getattr(scan, "cf", None) and reviews.records:
                 from .api_reviews import _bind_ctree
                 _bind_ctree(reviews.cache, func.start_ea, scan.cf)
@@ -2929,14 +2948,15 @@ def decomp_scan(
                 errors.append({"addr": addr, "error": failure})
             if changed:
                 changed_ctrees.append(addr)
+            if row_change:
+                changed_findings.append(addr)
+            page_keys.append([addr, digest, raw, fingerprint(pending)])
             if inconsistent:
                 unstable.append(addr)
             if digest is not None:
                 digests[addr] = digest
-                if not use_cache and not failure:
-                    if len(history) >= 65536 and addr not in history:
-                        history.pop(next(iter(history)))
-                    history[addr] = digest
+            if not use_cache and not failure and not inconsistent:
+                updates[addr] = (selection, raw)
             for row in pending:
                 counts[row["rule"]] += 1
                 if finding_offset <= seen < finding_offset + limit:
@@ -2951,7 +2971,15 @@ def decomp_scan(
             break
         except Exception as exc:
             errors.append({"addr": addr, "error": str(exc)})
+    page_digest = fingerprint([selection, offset, end, total, page_keys, errors, unstable])
+    if expected_page_digest and page_digest != expected_page_digest:
+        raise IDAError("Function page changed. Restart this page at finding_offset=0.")
+    if updates:
+        _warm_state.setdefault("digests", {}).update({ea: digests[ea] for ea in updates if ea in digests})
+        _warm_state.setdefault(bucket, {}).update(updates)
     return {
+        "page_digest": page_digest,
+        "changed_findings": changed_findings,
         "reviewed_omitted": reviews.omitted,
         "legacy_reopened": getattr(reviews, "legacy_reopened", 0),
         "rules_version": _rules_version(),
@@ -3197,7 +3225,7 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
             if cap:
                 _collect_examples(record["examples"], page, cap)
             record["counts"].update(page["counts"])
-            for key in ("changed_ctrees", "unstable_functions"):
+            for key in ("changed_ctrees", "changed_findings", "unstable_functions"):
                 if page.get(key):
                     record[key] = list(dict.fromkeys(record.get(key, []) + page[key]))
             if "rules_version" in page:
@@ -3232,4 +3260,5 @@ def _whole_stats(kinds, addrs, count, timeout, use_cache, cap, resume, offset, g
     changes = [ea for scope in coverage for ea in scope.get("changed_ctrees", [])]
     return dict(coverage=coverage, pages=pages, errors=errors, resume=continuation,
                 unstable_functions=unstable, changed_ctrees=changes,
+                changed_findings=[ea for scope in coverage for ea in scope.get("changed_findings", [])],
                 complete=not errors and not unstable and continuation is None, timed_out=continuation is not None and not budget_hit, page_limit=budget_hit)

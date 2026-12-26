@@ -73,6 +73,14 @@ _INPUT_FIELDS = {"saved_local_names": "snapshot", "rename": "batch", "apply_anno
                  "review_batch": "items", "declare_type": "decls", "apply_header": "header"}
 
 
+def _diagnostic(*args, **kwargs):
+    try:
+        if sys.stderr is not None:
+            print(*args, **kwargs)
+    except (OSError, ValueError):
+        pass
+
+
 def _batch_file(name, args):
     field = _INPUT_FIELDS[name]
     if field in args:
@@ -128,7 +136,7 @@ def _load_static_ida_tools() -> list[dict]:
                 raise ValueError(f"Invalid inputSchema for {schema['name']}")
         _STATIC_IDA_TOOLS = schemas
     except (OSError, ValueError) as exc:
-        print(f"[ida-auto-mcp] Warning: failed to load static tool schemas: {exc}", file=sys.stderr)
+        _diagnostic(f"[ida-auto-mcp] Warning: failed to load static tool schemas: {exc}", file=sys.stderr)
     return _STATIC_IDA_TOOLS or []
 
 
@@ -137,7 +145,7 @@ def _read_guide():
         try:
             return Path(__file__).with_name("recovery-guide.md").read_text(encoding="utf-8")
         except OSError as exc:
-            print(f"[ida-auto-mcp] startup guide read failed: {exc}", file=sys.stderr, flush=True)
+            _diagnostic(f"[ida-auto-mcp] startup guide read failed: {exc}", file=sys.stderr, flush=True)
             if delay is None:
                 raise
             time.sleep(delay)
@@ -1317,7 +1325,7 @@ class IdaAutoMcpServer:
                 return []
 
         except Exception as e:
-            print(f"[ida-auto-mcp] Failed to discover tools from instance: {e}", file=sys.stderr)
+            _diagnostic(f"[ida-auto-mcp] Failed to discover tools from instance: {e}", file=sys.stderr)
             return []
         finally:
             if conn is not None:
@@ -1331,7 +1339,7 @@ class IdaAutoMcpServer:
         """Start the regular stdio transport or a shared local host."""
         if not prepared:
             self.prepare()
-        print(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
+        _diagnostic(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
               file=sys.stderr)
 
         # Run server with stdio transport (idalib cleanup via atexit in IdalibManager)
@@ -1362,9 +1370,9 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None, *,
             except (FileLockTimeout, OSError) as exc:
                 if delay is None:
                     raise
-                print(f"[ida-auto-mcp {os.getpid()}] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
+                _diagnostic(f"[ida-auto-mcp {os.getpid()}] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
                 time.sleep(delay)
         server.run(shared=shared, prepared=True)
     except Exception as exc:
-        print(f"[ida-auto-mcp {os.getpid()}] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"[ida-auto-mcp {os.getpid()}] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         raise

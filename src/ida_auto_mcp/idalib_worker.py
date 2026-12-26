@@ -126,13 +126,35 @@ def main() -> None:
 
     # --- Open the database ---------------------------------------------------
     resolved = args.input_path.resolve()
+    import os
+    evidence = os.environ.pop("IDA_AUTO_MCP_OPEN_EVIDENCE", None)
+
+    def record_failure(exc):
+        # Persistent workers have no stderr pipe. Preserve observations made
+        # inside the failing process, before any locks are released on exit.
+        if not evidence:
+            return
+        try:
+            import json
+            import ida_kernwin
+            reason = str(exc).partition("Database initialization failed. ")[2].partition(":")[0]
+            info = dict(pid=os.getpid(), version=ida_kernwin.get_kernel_version(),
+                        reason=reason.replace(" ", "_") or "undetermined",
+                        detail=str(exc)[-1000:], native_status=4)
+            with open(evidence, "x", encoding="utf-8") as stream:
+                json.dump(info, stream)
+        except Exception:
+            logger.debug("Unable to record startup evidence", exc_info=True)
+
     logger.info("Opening database: %s", resolved)
     try:
         _open_verified(idapro, resolved)
     except PackedConflict as exc:
+        record_failure(exc)
         logger.error("%s", exc)
         sys.exit(PACKED_CONFLICT_EXIT)
     except PackedOpenFailure as exc:
+        record_failure(exc)
         logger.error("%s", exc)
         sys.exit(PACKED_OPEN_EXIT)
     except EmptySnapshot as exc:

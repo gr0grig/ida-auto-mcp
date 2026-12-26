@@ -163,13 +163,27 @@ def _array_bytes(text):
 
 
 def _previous_array_view(cf, packed, state, records):
-    """Prove an old review differs only by an equal-size inferred array view.
+    """Prove an old review differs only by an equal-size inferred local view.
 
     Reconstruct the prior locals section and demand an exact match of the
     original full entity digest. References and other fields still compare.
     """
     from .api_analysis import _pack_snapshot
     from .utils import local_id
+    def equivalent_width(old, current, width):
+        if not width or width < 0 or len(old) > 512:
+            return False
+        if "[" in old or "[" in current:
+            return _array_bytes(old) == width == _array_bytes(current)
+        # Compare plain integer and flat pointer views. Never evaluate text
+        # from a stored review as C input or assume the host's data model.
+        def size(text):
+            if re.fullmatch(r"[\w: ]+\*+(?:\s*const)?", text):
+                import ida_ida
+                return 8 if ida_ida.inf_is_64bit() else 4 if ida_ida.inf_is_32bit_exactly() else None
+            return _array_bytes(text + "[1]")
+        return size(old) == width == size(current)
+
     locals_ = json.loads(zlib.decompress(packed))
     evidence = {}
     for record in records:
@@ -183,7 +197,7 @@ def _previous_array_view(cf, packed, state, records):
         old = row["evidence"].removeprefix(prefix)
         if (var.has_user_type or old == str(var.type()) or not row["evidence"].startswith(prefix)
                 or len(locals_.get(key, [])) != 1 or locals_[key][0]["user_type"]
-                or not _array_bytes(old) == var.width == _array_bytes(str(var.type()))):
+                or not equivalent_width(old, str(var.type()), var.width)):
             continue
         locals_[key][0]["type"] = old
         evidence[_key(row)] = row["evidence"]
@@ -289,7 +303,7 @@ class ReviewFilter:
         for record in self.records.values():
             old = record["finding"]
             if (old.get("rule") in {"local_name", "argument_name"} and old.get("function")
-                    and record.get("components") and "[" in old.get("evidence", "")):
+                    and record.get("components") and not record.get("name_signature")):
                 self.cache.setdefault(("prior_arrays", int(old["function"], 16)), []).append(record)
 
     def _prior_key(self, row):
@@ -340,9 +354,18 @@ class ReviewFilter:
                             alternate[component] = digest
                     if key in evidence and row["status"] == record["finding"]["status"]:
                         alternate["evidence"] = hashlib.sha256(json.dumps([evidence[key], row["status"]]).encode()).hexdigest()
-                    accepted = alternate == previous
-                    if accepted:
-                        row["decompiler_variation"] = "Only the inferred array view changed. Previous entity verified."
+                    if alternate == previous:
+                        # Old component hashes omitted explicit global types.
+                        # A scalar or pointer may simply reflect a new global
+                        # declaration. Require confirmation in that case.
+                        tree = self.cache.get(("cf", entry))
+                        scalar = any("[" not in text for text in evidence.values())
+                        if scalar and (tree is None or any(
+                                item.is_expr() and item.cexpr.op == hx.cot_obj for item in tree.treeitems)):
+                            row["decompiler_variation"] = "Legacy local view matches but global dependencies were not recorded. Reconfirm this review."
+                        else:
+                            accepted = True
+                            row["decompiler_variation"] = "Only the inferred local view changed. Previous entity verified."
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))

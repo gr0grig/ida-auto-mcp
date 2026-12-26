@@ -21,7 +21,33 @@ serve(**json.loads(sys.argv[2]))
 
 
 def _log(message):
-    print(f"[ida-auto-mcp {os.getpid()}] {message}", file=sys.stderr, flush=True)
+    with suppress(OSError, ValueError):
+        if sys.stderr is not None:
+            print(f"[ida-auto-mcp {os.getpid()}] {message}", file=sys.stderr, flush=True)
+
+
+class _StartupFailure(RuntimeError):
+    def __init__(self, request_id, diagnostic):
+        self.reply = dict(jsonrpc="2.0", id=request_id, error=dict(
+            code=-32000, message="MCP worker initialization failed", data=diagnostic))
+        super().__init__(f"Initialization failed: {diagnostic}")
+
+
+def _record_failure(options, diagnostic):
+    """Keep only the latest failure, even for clients discarding stderr."""
+    from pathlib import Path
+    import tempfile
+    from .registry import get_default_registry_path
+    target = Path(str(options.get("registry_path") or get_default_registry_path()) + ".startup.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8")
+    try:
+        with stream:
+            json.dump(diagnostic, stream)
+        os.replace(stream.name, target)
+    finally:
+        with suppress(OSError):
+            os.unlink(stream.name)
 
 
 class _HandshakeTimeout(TimeoutError):
@@ -97,8 +123,17 @@ def _start(options, first, limit):
                             pipe.close()
             _log(f"startup attempt={attempt} pid={getattr(proc, 'pid', None)} "
                  f"exit={getattr(proc, 'returncode', None)} failed: {exc!r}")
-            if not initializing or delay is None or not isinstance(exc, (EOFError, OSError)):
+            if not initializing or not isinstance(exc, Exception):
                 raise
+            retry = delay is not None and isinstance(exc, (EOFError, OSError))
+            diagnostic = dict(timestamp=time.time(), attempt=attempt, supervisor_pid=os.getpid(),
+                              worker_pid=getattr(proc, "pid", None), exit_code=getattr(proc, "returncode", None),
+                              stage="handshake" if proc else "spawn", failure=type(exc).__name__,
+                              errno=getattr(exc, "errno", None), retry=retry)
+            with suppress(Exception):
+                _record_failure(options, diagnostic)
+            if not retry:
+                raise _StartupFailure(msg["id"], diagnostic) from exc
             time.sleep(delay)
 
 
@@ -129,8 +164,12 @@ def supervise(**options):
                 break
         if not first.endswith(b"\n") and len(first) <= limit:
             first += b"\n"
-        worker, reply, ready = _start(options, first, limit)
         out = sys.stdout.buffer
+        try:
+            worker, reply, ready = _start(options, first, limit)
+        except _StartupFailure as exc:
+            write_all(out, json.dumps(exc.reply).encode() + b"\n")
+            raise
         if reply is not None:
             write_all(out, reply)
         if not ready:
