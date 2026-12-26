@@ -1300,10 +1300,14 @@ class IdaAutoMcpServer:
             if conn is not None:
                 conn.close()  # always release the socket, even on error
 
-    def run(self, shared=None):
-        """Start the regular stdio transport or a shared local host."""
-        # initialize and tools/list must work even with a locked registry or busy IDAs.
+    def prepare(self):
+        """Prepare local schemas before consuming any client input."""
         self._refresh_tools(discover=False)
+
+    def run(self, shared=None, *, prepared=False):
+        """Start the regular stdio transport or a shared local host."""
+        if not prepared:
+            self.prepare()
         print(f"[ida-auto-mcp] Server starting with {len(self._tool_cache)} tools",
               file=sys.stderr)
 
@@ -1312,7 +1316,8 @@ class IdaAutoMcpServer:
             from .shared import host
             host(self.server, shared)
         else:
-            self.server.stdio()
+            # A pipeline may half-close stdin and still read its outstanding replies.
+            self.server.stdio(drain=True)
 
 
 def serve(registry_path: str | None = None, idalib_python: str | None = None, *, shared=None):
@@ -1324,16 +1329,19 @@ def serve(registry_path: str | None = None, idalib_python: str | None = None, *,
     """
     try:
         from .filelock import FileLockTimeout
+        server = None
         for delay in (.1, .3, None):
             try:
-                server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
+                if server is None:
+                    server = IdaAutoMcpServer(registry_path, idalib_python=idalib_python)
+                server.prepare()
                 break
             except (FileLockTimeout, OSError) as exc:
                 if delay is None:
                     raise
-                print(f"[ida-auto-mcp] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
+                print(f"[ida-auto-mcp {os.getpid()}] startup retry in {delay}s: {exc}", file=sys.stderr, flush=True)
                 time.sleep(delay)
-        server.run(shared=shared)
+        server.run(shared=shared, prepared=True)
     except Exception as exc:
-        print(f"[ida-auto-mcp] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        print(f"[ida-auto-mcp {os.getpid()}] stdio failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         raise

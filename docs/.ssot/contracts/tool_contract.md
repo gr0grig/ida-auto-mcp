@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.18
+Version: v1.19
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -11,8 +11,9 @@ This contract defines the central MCP server's tool schema federation and large-
 - For client compatibility, the output schema must be object-compatible.
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
 
-- Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention. [Shared stdio](../../../src/ida_auto_mcp/shared.py) can reconnect before the first initialize response. Only the initialize frame may be repeated. The optional [SDK client](../../../src/ida_auto_mcp/client.py) uses the same boundary for a closed startup connection.
+- Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention. The [ordinary CLI](../../../src/ida_auto_mcp/stdio_startup.py) buffers the first initialize and starts a private worker. It allows up to three attempts with a ten-second handshake timeout per worker. [Shared stdio](../../../src/ida_auto_mcp/shared.py) can reconnect before the first initialize response. Only the initialize frame may be repeated. The optional [SDK client](../../../src/ida_auto_mcp/client.py) uses the same boundary for a closed startup connection.
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Fresh all-rules scans prime the IDB once, or a bounded neighborhood for requested addresses. Use stabilize=false to skip this step. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant.
+- [Fresh scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) distinguish changes between calls (changed_ctrees) from inconsistent double inspection (unstable_functions and partial). [Name reviews](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) may remain reviewed on an inferred local type change only after verifying the other identity components.
 - [Protected type edits](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report edit and function progress. [Execution](../../../src/ida_auto_mcp/ida_mcp/sync.py) checks the budget before caller decompilation and between edits. When interrupted by the deadline, inspect timeout_at, status and rolled_back. An expired deadline does not guarantee immediate return from the native SDK or undo. Record protection includes queued type propagation after an exception. Interrupted changes report data_integrity through the MCP error and retain the last unresolved report by operation ID in operation_status. Protected edits reserve a second per KiB before entering a native decompilation of 4 KiB or more, capped at 120 seconds. Truncated batch responses retain rolled_back_by.
 - [Argument removal](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) supports opt-in interprocedural evidence for the x64 RCX, RDX, R8 and R9 registers. [Input tracing](../../../src/ida_auto_mcp/ida_mcp/callee_inputs.py) follows direct calls and jumps. A memory call through a known import slot may use an explicit fixed prototype. Unresolved transfers, partial writes and exhausted budgets block removal.
 - [Callback declarations](../../../src/ida_auto_mcp/ida_mcp/callback_names.py) retain parameter names in supported C function pointer members. The callback_names report counts verified members. A layout or readback mismatch fails the declaration block.
@@ -68,5 +69,3 @@ Implementation and verification: `src/ida_auto_mcp/ida_mcp/api_python.py`, `src/
 - Tool cache/federation: `src/ida_auto_mcp/server.py`
 - Served English descriptions: API tool docstrings plus `src/ida_auto_mcp/ida_tool_schemas.json`; verified by `tests/test_static_tool_schemas.py`.
 - Cache model: `src/ida_auto_mcp/cache.py`
-
-- [Fresh scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) distinguish changes between calls (changed_ctrees) from inconsistent double inspection (unstable_functions and partial). [Name reviews](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) may remain reviewed on an inferred local type change only after verifying the other identity components.

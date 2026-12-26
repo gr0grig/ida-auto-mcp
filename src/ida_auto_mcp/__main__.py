@@ -15,8 +15,6 @@ import time
 from pathlib import Path
 import shutil
 
-from .server import serve
-from .registry import InstanceRegistry
 
 SERVER_NAME = "ida-auto-mcp"
 
@@ -939,6 +937,7 @@ def _write_toml_fallback(f, config, prefix=()):
 
 def cmd_list(args):
     """List all registered IDA instances."""
+    from .registry import InstanceRegistry
     registry = InstanceRegistry(args.registry)
     instances = registry.list_instances()
 
@@ -1289,8 +1288,12 @@ def main():
     elif args.config:
         sys.exit(cmd_config(args))
     else:
-        # Default: start MCP server
-        serve(registry_path=args.registry, idalib_python=args.idalib_python, shared=args.shared)
+        if args.shared:
+            from .server import serve
+            serve(registry_path=args.registry, idalib_python=args.idalib_python, shared=args.shared)
+        else:
+            from .stdio_startup import supervise
+            supervise(registry_path=args.registry, idalib_python=args.idalib_python)
 
 
 if __name__ == "__main__":

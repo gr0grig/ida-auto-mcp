@@ -49,6 +49,8 @@ Keep a single stdio process open for a batch. With the Python MCP SDK, enter
 `await session.call_tool(name, arguments)` inside that context. Choose a client
 timeout longer than the worker budget. Never retry a write on a lost reply.
 
+The [default CLI](../src/ida_auto_mcp/stdio_startup.py) starts a separate server process for the session. If the worker exits during initialization, the CLI retries only the first initialize request. Pipelined commands wait for its response. A JSON-RPC error ends startup. If the connection drops after initialization, inspect operation_status and verify previous edits before trying again.
+
 For short-lived scripts, the [initialized_stdio example](recovery-10.md#112---stdio-startup)
 shows how to retry a closed connection during initialization. The helper requires
 the optional Python MCP SDK. It yields only an initialized session.

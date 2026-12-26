@@ -24,6 +24,18 @@ from io import BufferedIOBase
 
 from .jsonrpc import JsonRpcRegistry, JsonRpcError, JsonRpcException, get_current_request_id, register_pending_request, unregister_pending_request, cancel_request, reserve_pending_request
 
+def write_all(stream: BinaryIO, payload: bytes) -> None:
+    """Finish a partial pipe write without repeating any bytes."""
+    while payload:
+        written = stream.write(payload)
+        if not isinstance(written, int) or not 0 < written <= len(payload):
+            raise OSError("stdio output made no progress")
+        if written == len(payload):
+            break
+        payload = memoryview(payload)[written:]
+    stream.flush()
+
+
 class McpToolError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
@@ -477,8 +489,7 @@ class McpServer:
                 return
             payload = json.dumps(response).encode("utf-8") + b"\n"
             with write_lock:
-                stdout.write(payload)
-                stdout.flush()
+                write_all(stdout, payload)
 
         def handle(request: bytes, *, initializing=False) -> None:
             phase = "initialize" if initializing else "request"
@@ -495,7 +506,9 @@ class McpServer:
                 # dispatch() maps exceptions itself, so reaching here means the
                 # failure was in emit/JSON encoding. Never let it kill a worker
                 # silently — the client would wait forever for this id.
-                print(f"[MCP] stdio worker error: {e!r}", file=sys.stderr)
+                print(f"[MCP {os.getpid()}] {phase} failed: {e!r}", file=sys.stderr, flush=True)
+                if initializing:
+                    raise
 
         def inline_method(request: bytes):
             try:

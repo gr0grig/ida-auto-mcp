@@ -69,6 +69,7 @@ class _Channel:
                 self.pending.discard(key)
             msg["id"] = json.loads(key[len(self.prefix):])
         self.conn.send_bytes(json.dumps(msg, separators=(",", ":")).encode() + b"\n")
+        return len(payload)
 
     def flush(self):
         pass
@@ -219,7 +220,7 @@ def _first_connection(descriptor, first):
 
 
 def bridge(descriptor):
-    from .vendor.zeromcp import McpServer
+    from .vendor.zeromcp.mcp import McpServer, write_all
     # Use one buffered reader throughout. Switching streams after the
     # handshake can discard pipelined input already buffered by readline.
     stream = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
@@ -234,8 +235,7 @@ def bridge(descriptor):
         raise
     with conn:
         if reply is not None:
-            sys.stdout.buffer.write(reply)
-            sys.stdout.buffer.flush()
+            write_all(sys.stdout.buffer, reply)
             if "error" in json.loads(reply):
                 stream.close()
                 return
@@ -264,7 +264,6 @@ def bridge(descriptor):
                 raw = conn.recv_bytes()
                 if not raw and finished.is_set():
                     return
-                sys.stdout.buffer.write(raw)
-                sys.stdout.buffer.flush()
+                write_all(sys.stdout.buffer, raw)
         except EOFError:
             raise RuntimeError("Shared host disconnected. Check operation_status before retrying any write.") from None

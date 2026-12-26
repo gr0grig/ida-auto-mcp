@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.18](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.19](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -171,3 +171,9 @@ A separate backup now uses full verification by default. Saving in place does no
 [Scanning](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reports changed_ctrees on changes since a previous fresh scan, including possible edits. The worker rechecks these entries immediately. Inspect unstable_functions for disagreement within a call. The in-memory history is limited to 65,536 entries and cleared with warm-up state on relevant IDB events. Compare ctree_digests directly across sessions. A timeout during neighbor discovery no longer publishes a partial scope.
 
 [New name reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) retain a second signature for local_name and argument_name. The signature ignores inferred local type spellings while keeping locator, definition, width, order, names, explicit types, effective prototype, layout, calls, warnings, references and bytes. A proven match reports decompiler_variation. Older records still require a matching original digest or the previously supported exact array reconstruction. [Regression cases](../tests/test_review_10_cases.py) include the saved 3,904-function scan and the five findings on SortUnlocked_2.
+
+## 1.19 — ordinary stdio startup
+
+The [CLI supervisor](../src/ida_auto_mcp/stdio_startup.py) launches a private server process for the lifetime of the client. Before a successful initialize reply, a broken pipe, worker exit or handshake timeout can trigger up to two retries. The supervisor forwards later requests only once. It checks the ID of the reply and preserves buffered input. An initialization error is returned to the caller. Check stderr for the PID, exit code and startup attempt.
+
+[Transport tests](../tests/test_stdio_startup.py) exercise abrupt exits before and after the first response, short writes and queued requests. [SDK tests](../tests/test_review_10_cases.py) inject an exit into a private worker before py_eval and idalib_open using an ordinary ClientSession. The historical server logs were unavailable, so these checks reproduce the observed connection loss without claiming a particular original cause.

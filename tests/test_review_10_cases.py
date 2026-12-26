@@ -603,19 +603,20 @@ def test_truncated_snapshot_diagnostic(copy_case, persistent):
 
 def test_sdk_initialize_and_call_on_report_database(copy_case, tmp_path):
     import asyncio
-    import os
     import subprocess
     import sys
     import pytest
     mcp = pytest.importorskip("mcp")
     from mcp.client.stdio import stdio_client
+    from test_stdio_startup import startup_fault
+    events, injected = startup_fault(tmp_path)
     with live_session(copy_case("stdio_init_connection_closed"), load_exports=False) as c:
         config = str(c.server.registry.registry_path)
         descriptor = str(tmp_path / "host.json")
         cmd = [sys.executable, "-B", "-m", "ida_auto_mcp"]
         async def execute(args):
             opts = mcp.StdioServerParameters(command=sys.executable, args=cmd[1:] + args,
-                 env={k: os.environ[k] for k in ("PYTHONPATH", "IDA_AUTO_MCP_DISABLE_DISCOVERY") if k in os.environ})
+                 env=dict(PYTHONPATH=injected, IDA_AUTO_MCP_DISABLE_DISCOVERY="1"))
             async with stdio_client(opts) as (read, write):
                 async with mcp.ClientSession(read, write) as session:
                     assert (await session.initialize()).serverInfo.name == "ida-auto-mcp"
@@ -631,6 +632,7 @@ def test_sdk_initialize_and_call_on_report_database(copy_case, tmp_path):
             finally:
                 _, err = proc.communicate(b"stop\n", timeout=10)
                 assert proc.returncode == 0, err
+        assert events.read_text().splitlines() == ["start", "initialize", "start"]
 
 
 def test_dynamic_local_scan_after_review_and_save(copy_case):
@@ -737,7 +739,8 @@ def test_status4_isolated_probe_after_two_native_failures(copy_case, monkeypatch
     assert snapshot_stamp(path) == before
 
 
-def test_sdk_restart_before_first_idalib_open(copy_case, tmp_path):
+@pytest.mark.parametrize("stock_client", [True, False])
+def test_sdk_restart_before_first_idalib_open(copy_case, tmp_path, stock_client):
     import asyncio
     import os
     import sys
@@ -764,8 +767,22 @@ serve()
            "IDA_AUTO_MCP_REGISTRY_PATH", "TEMP", "TMP", "APPDATA", "IDADIR", "PYTHONDONTWRITEBYTECODE")
            if k in os.environ}
     params = mcp.StdioServerParameters(command=sys.executable, args=["-B", "-c", launcher, str(attempts)], env=env)
+    if stock_client:
+        from contextlib import asynccontextmanager
+        from mcp.client.stdio import stdio_client
+        from test_stdio_startup import startup_fault
+        events, env["PYTHONPATH"] = startup_fault(tmp_path)
+        params = mcp.StdioServerParameters(command=sys.executable, args=["-B", "-m", "ida_auto_mcp"], env=env)
+
+        @asynccontextmanager
+        async def stock(parameters):
+            async with stdio_client(parameters) as (read, write):
+                async with mcp.ClientSession(read, write) as session:
+                    await session.initialize()
+                    yield session
+
     async def once():
-        async with initialized_stdio(params) as session:
+        async with (stock(params) if stock_client else initialized_stdio(params)) as session:
             result = await session.call_tool("idalib_open", dict(input_path=str(path), unsafe=True, timeout=900))
             assert not result.isError, result
             iid = result.structuredContent["instance_id"]
@@ -775,7 +792,10 @@ serve()
             finally:
                 assert not (await session.call_tool("idalib_close", dict(instance_id=iid))).isError
     asyncio.run(asyncio.wait_for(once(), 120))
-    assert attempts.read_text() == "xx"
+    if stock_client:
+        assert events.read_text().splitlines() == ["start", "initialize", "start"]
+    else:
+        assert attempts.read_text() == "xx"
 
 
 def _backup_copy(module, tmp_path, monkeypatch):

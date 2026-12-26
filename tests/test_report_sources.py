@@ -214,15 +214,21 @@ def test_33_missing_dependency(copy_case):
                 "struct ReproThisParam_vtbl { void (__fastcall *Fn)(Gambit::Utils::CommandLine::IArgumentAnalyzer *this); };"
             ],
         )
-        # The supplied copy already has a forward declaration for Base.
-        # Substitute a missing reference with the same qualified spelling shape.
+        # This disposable snapshot includes the workaround. Remove it only
+        # on the test copy to restore the missing dependency from the report.
+        c.python("""import ida_typeinf as ti
+for name in ('LocalCTC::Events::EventSlot', 'LocalCTC::Events::Objects::Base'):
+    t = ti.tinfo_t()
+    if t.get_named_type(None, name):
+        assert ti.del_numbered_type(ti.get_idati(), t.get_ordinal())
+    assert not ti.tinfo_t().get_named_type(None, name)""")
         (b,) = c.call(
             "declare_type",
             decls=[
-                "struct LocalCTC::Events::AuditEventSlot { LocalCTC::Events::Objects::AuditMissing *event; unsigned __int64 field_8; unsigned __int64 field_10; };"
+                "struct LocalCTC::Events::EventSlot { LocalCTC::Events::Objects::Base *event; unsigned __int64 field_8; unsigned __int64 field_10; };"
             ],
         )
-        assert a["ok"] and "LocalCTC::Events::Objects::AuditMissing" in b["error"]
+        assert a["ok"] and "LocalCTC::Events::Objects::Base" in b["error"], (a, b)
 
 
 def test_7_aggregator_vtable(copy_case):
@@ -238,16 +244,29 @@ def test_7_aggregator_vtable(copy_case):
         assert all(r["ok"] for r in rows)
 
 
-def test_29_and_38_visitor_loops(copy_case):
+def test_29_visitor_counter(copy_case):
     with live_session(copy_case("py_eval_class_loop_tick"), load_exports=False) as c:
-        for a in ("0x18003f3e0", "0x180035b00"):
-            script = f"""import ida_hexrays as H
-c=H.decompile({a})
+        script = """import ida_hexrays as H
+c=H.decompile(0x18003f3e0)
 class V(H.ctree_visitor_t):
     def __init__(s): H.ctree_visitor_t.__init__(s,H.CV_FAST); s.n=0
     def visit_expr(s,e):
         for k in (1,2): s.n+=k
         return 0
-v=V(); v.apply_to(c.body,None); print(v.n)"""
-            result = c.call("py_eval", code=script, timeout_sec=60)
-            assert not result["stderr"] and int(result["stdout"]) > 0, result
+v=V(); v.apply_to(c.body,None); v.n"""
+        result = c.call("py_eval", code=script, timeout_sec=60)
+        assert not result["stderr"] and int(result["result"]) > 0, result
+
+
+def test_38_empty_visitor_loop(copy_case):
+    with live_session(copy_case("libctc_db_repro_decl"), load_exports=False) as c:
+        script = """import ida_hexrays as H
+c=H.decompile(0x180035b00)
+class V(H.ctree_visitor_t):
+    def __init__(s): H.ctree_visitor_t.__init__(s,H.CV_FAST)
+    def visit_expr(s,e):
+        for i in range(1): pass
+        return 0
+V().apply_to(c.body,None)"""
+        result = c.call("py_eval", code=script, timeout_sec=60)
+        assert not result["stderr"] and int(result["result"]) == 0, result
