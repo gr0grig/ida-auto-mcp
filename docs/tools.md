@@ -67,6 +67,8 @@ For current scan coverage, prototype protection and diagnostic fields, see [1.0 
 
 By default, `recovery_stats` returns the counts, errors and coverage for **one page** without finding text. Categories may overlap. Add counts across non-overlapping pages of the same selection. Follow `next_offset`, `next_global_start` or `next_code_start` as applicable. A page with errors or a timeout is incomplete. Use `whole=true` for bounded aggregation across pages, with `resume` for incomplete summaries. With the default selection and no address filter this runs seven passes. Set `extended=false` for just functions, global names and unowned code. `decomp_scan` and `recovery_stats` allow `timeout_sec` from 1 to 900 seconds, default 120. Resume a timed-out function page at `next_offset`. Reduce the page or isolate the slow function if it repeats. Use `use_cache=true` for exploration only. The default requests fresh ctrees.
 
+When reading further findings from a function page, pass its `page_digest` back as `expected_page_digest`. If it changes, restart that page at `finding_offset=0`. Use the same digest for cross-session comparisons of the same selection. `changed_findings` flags a change before review filtering. Review notes and visibility affect the page digest separately. See [the 1.22 scan and backup checks](recovery-10.md#follow-up-checks-in-122) and [the protected edit deadline](recovery-10.md#follow-up-checks-in-123).
+
 | Selection | Coverage |
 | --- | --- |
 | `all` | Standard per-function rules. Generated names include numbered `unknown_libname_*` and names containing a `sub_<hex>` component. |

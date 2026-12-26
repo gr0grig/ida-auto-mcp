@@ -52,6 +52,23 @@ class InstanceRouter:
         Returns:
             Response dict from the IDA instance
         """
+        started = time.monotonic_ns()
+        args = params.get("arguments") or {}
+        seconds = args.get("timeout_sec", 120)
+        if (method == "tools/call" and params.get("name") == "set_type"
+                and type(seconds) is int and 1 <= seconds <= 900):
+            edits = args.get("edits")
+            if isinstance(edits, str):
+                try:
+                    edits = json.loads(edits)
+                except ValueError:
+                    pass
+            edits = edits if isinstance(edits, list) else [edits]
+            if any(isinstance(edit, dict) and edit.get("preserve_locals") for edit in edits):
+                return self._protected_request(method, params, started + seconds * 1_000_000_000)
+        return self._route(method, params)
+
+    def _route(self, method, params, protected=None):
         # Extract instance_id from params
         instance_id = params.get("arguments", {}).get("instance_id")
 
@@ -171,6 +188,8 @@ class InstanceRouter:
             forward_params["arguments"] = forward_args
 
         # Route the request
+        if protected is not None:
+            return self._send_request(instance_info, method, forward_params, protected)
         return self._send_request(instance_info, method, forward_params)
 
     def _verify_binary_path(self, instance_id: str, instance_info: dict) -> bool:
@@ -218,7 +237,7 @@ class InstanceRouter:
                 self._binary_path_cache[instance_id] = (signature, identity, now)
         return None
 
-    def _send_request(self, instance_info: dict, method: str, params: dict) -> dict[str, Any]:
+    def _send_request(self, instance_info: dict, method: str, params: dict, protected=None) -> dict[str, Any]:
         """Send HTTP request to IDA instance.
 
         Args:
@@ -236,12 +255,60 @@ class InstanceRouter:
         if host not in ALLOWED_HOSTS:
             return {"error": "Connection refused: only localhost instances allowed"}
 
-        cancel_event = get_current_cancel_event()
+        request_id, cancel_event = protected or ("ida-auto-" + uuid.uuid4().hex, get_current_cancel_event())
         if cancel_event is not None and cancel_event.is_set():
             raise RequestCancelledError("Request was cancelled before forwarding")
-        # Client request IDs can be reused by other MCP clients. Only this
-        # endpoint and this unique downstream operation may receive our cancel.
-        downstream_id = "ida-auto-" + uuid.uuid4().hex
+        return self._exchange(host, port, method, params, request_id, cancel_event)
+
+    def _protected_request(self, method, params, deadline):
+        # The worker may hold the GIL inside a native SDK call. Bound the
+        # router wait independently, leaving the socket owned by the sender.
+        import queue
+        key, client = uuid.uuid4().hex, get_current_cancel_event()
+        request_id = f"ida-auto-{key}-{deadline}"
+        output = queue.Queue(1)
+        expired = threading.Event()
+        dispatch = threading.Lock()
+
+        class Cancellation:
+            sent = False
+
+            def begin_send(self):
+                with dispatch:
+                    if self.is_set() or time.monotonic_ns() >= deadline:
+                        return False
+                    self.sent = True
+                    return True
+
+            def is_set(self):
+                return expired.is_set() or (client is not None and client.is_set())
+
+        token = Cancellation()
+
+        def exchange():
+            try:
+                output.put(self._route(method, params, (request_id, token)))
+            except Exception as exc:
+                output.put(exc)
+
+        threading.Thread(target=exchange, name="ida-type-request", daemon=True).start()
+        try:
+            result = output.get(timeout=max(0, (deadline - time.monotonic_ns()) / 1e9))
+        except queue.Empty:
+            with dispatch:
+                expired.set()
+                sent = token.sent
+            if not sent:
+                return dict(error="Protected edit timed out before transmission.", status="timeout",
+                            operation_id=key, timed_out=True, pending=False, applied=False, ok=False)
+            return dict(error="Protected edit deadline reached. Check operation_status before retrying.",
+                        status="timeout", operation_id=key, request_id=request_id, timed_out=True,
+                        pending=True, partial=True, applied=None, rolled_back=None, ok=False)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def _exchange(self, host, port, method, params, downstream_id, cancel_event):
         finished = threading.Event()
         watcher = None
 
@@ -275,6 +342,12 @@ class InstanceRouter:
             transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= maximum else 300
             conn = http.client.HTTPConnection(host, port, timeout=transport)
             conn.connect()
+            if cancel_event is not None:
+                if cancel_event.is_set():
+                    raise RequestCancelledError("Request was cancelled before transmission")
+                if hasattr(cancel_event, "begin_send") and not cancel_event.begin_send():
+                    return dict(error="Protected edit timed out before transmission.", status="timeout",
+                                timed_out=True, pending=False, applied=False, ok=False)
             phase = "send"
             conn.request("POST", "/mcp", request_body, {"Content-Type": "application/json"})
             phase = "response"
@@ -306,6 +379,7 @@ class InstanceRouter:
             result = {"error": f"{message}: {type(e).__name__}", "phase": phase}
             if phase in ("send", "response"):
                 result["request_id"] = downstream_id
+                result["operation_id"] = downstream_id.removeprefix("ida-auto-").split("-", 1)[0]
                 result["hint"] = "The operation may have taken effect. Verify its result before retrying."
             return result
         finally:

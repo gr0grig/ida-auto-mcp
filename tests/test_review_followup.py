@@ -85,6 +85,7 @@ print('X'*500)"""
 
 def test_context_after_failed_read(copy_case):
     with live_session(copy_case("declare_this_param"), load_exports=False) as c:
+        assert c.python("print(ida_nalt.get_root_filename().lower())") == "ctc.dll"
         ctx = c.call("py_context", action="create")["context_id"]
         assert (
             c.call("py_eval", code="x=77;print(x)", context_id=ctx)["stdout"].strip()
@@ -187,3 +188,177 @@ def test_compare_entire_database_across_backends(copy_case, monkeypatch):
                 if a != b
             ]
             assert not changed, changed
+
+
+def test_52_late_native_return(copy_case, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import shutil
+    import ida_auto_mcp
+
+    # Isolate a delayed SDK return in a disposable copy of the worker.
+    root = tmp_path / "injection"
+    worker = shutil.copytree(
+        Path(ida_auto_mcp.__file__).parent,
+        root / "ida_auto_mcp",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    module = worker / "ida_mcp" / "api_types.py"
+    source = module.read_text(encoding="utf-8")
+    apply = "success = ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.TINFO_DEFINITE)"
+    assert source.count(apply) == 1
+    module.write_text(
+        source.replace(
+            apply,
+            apply
+            + "\n                import time as clock\n                clock.sleep(1.7)",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(
+        "PYTHONPATH", str(root) + os.pathsep + os.environ.get("PYTHONPATH", "")
+    )
+    import time
+    from test_review_10_cases import THUNK_PROTOTYPES
+
+    with live_session(copy_case("settype_timeout"), load_exports=False) as c:
+        addr, signature = next(iter(THUNK_PROTOTYPES.items()))
+        query = f"print(idc.get_type({addr}))"
+        before = c.python(query)
+        edit = dict(
+            kind="function",
+            addr=addr,
+            signature=signature,
+            preserve_locals=True,
+            verify_locals=True,
+            allow_rename=True,
+            caller_limit=0,
+        )
+        start = time.monotonic()
+        result = c.server.router.route_request(
+            "tools/call",
+            dict(
+                name="set_type",
+                arguments=dict(instance_id=c.instance, edits=[edit], timeout_sec=1),
+            ),
+        )
+        assert time.monotonic() - start < 1.5, result
+        assert (
+            result.get("pending") and result["timed_out"] and result["applied"] is None
+        ), str(result)[:700]
+        for _ in range(60):
+            status = c.call("operation_status")
+            late = next(
+                (
+                    x
+                    for x in status.get("recent_type_operations", [])
+                    if x["operation_id"] == result["operation_id"]
+                ),
+                None,
+            )
+            if late:
+                break
+            time.sleep(0.1)
+        assert late and late["rolled_back"] and late["applied"] is False, status
+        assert c.python(query) == before
+
+
+def test_53_conditional_nested_callbacks(copy_case):
+    source = copy_case("rua_calls_uncertain")
+    declaration = """#define CHOOSE 1
+struct MyWrap {
+  struct InnerTest { int (*call)(void *this, int number); } inner;
+  union { void (*exec)(void *this, void *arg); void *ptr; } alt;
+#if CHOOSE
+  void (*go)(void *this, int right);
+#else
+  void (*go)(void *this, int wrong);
+#endif
+};"""
+    verify = """import ida_typeinf as ti
+t=ti.tinfo_t()
+assert t.get_named_type(None,'MyWrap') and t.get_size()==24
+names={}
+for m in t.iter_udt():
+    for item in (list(m.type.iter_udt()) if m.type.is_udt() else [m]):
+        if not item.type.is_funcptr():
+            continue
+        args=ti.func_type_data_t()
+        assert item.type.get_pointed_object().get_func_details(args)
+        names[item.name]=[a.name for a in args]
+assert names==dict(call=['this','number'], exec=['this','arg'], go=['this','right']),names"""
+    with live_session(source, load_exports=False) as c:
+        c.declare("struct OriginalCb { int (*Fn)(int original); };")
+        c.declare(
+            "#define OriginalCb DifferentCb\nstruct OriginalCb { int (*Fn)(int changed); };"
+        )
+        c.declare(
+            "#if 0\nstruct OriginalCb { int (*Fn)(int disabled); };\n#endif\nstruct ActiveCb { int (*Fn)(int active); };"
+        )
+        c.python("""import ida_typeinf as ti
+for name, expected in [('OriginalCb','original'),('ActiveCb','active')]:
+    record=ti.tinfo_t()
+    assert record.get_named_type(None,name)
+    fn=next(iter(record.iter_udt())).type.get_pointed_object()
+    args=ti.func_type_data_t()
+    assert fn.get_func_details(args) and args[0].name==expected, (name,str(fn))""")
+        (row,) = c.call("declare_type", decls=declaration)
+        assert (
+            row["ok"] and sum(item["verified"] for item in row["callback_names"]) == 3
+        ), row
+        c.python(verify)
+        assert c.call("idb_save")["ok"]
+    with live_session(source, load_exports=False) as again:
+        again.python(verify)
+
+
+def test_18_reviews_gui_to_idalib(copy_case, monkeypatch):
+    import pytest
+    import shutil
+    from test_decomp_scan_gui import HEADLESS, _headless_instance, Client
+
+    if HEADLESS:
+        pytest.skip("Save in the isolated GUI first")
+    source = copy_case("libctc_db_repro_unstable")
+    addr = "0x1802ebc50"
+    args = dict(
+        addrs=[addr], kinds="all", include_reviewed=True, max_output_chars=0, limit=500
+    )
+
+    def names(c):
+        page = c.scan(**args)
+        assert not page["partial"] and not page["unstable_functions"]
+        rows = [
+            r for r in page["findings"] if r["rule"] in {"local_name", "argument_name"}
+        ]
+        assert len(rows) == 5
+        (var,) = [r for r in rows if r.get("subject") == "lvar 6"]
+        assert var["ea"] == "0x1802ebc84" and var["evidence"] in {
+            "v6: _QWORD[128]",
+            "v6: _OWORD[64]",
+        }
+        return rows
+
+    with live_session(source, load_exports=False) as c:
+        rows = names(c)
+        record = c.call(
+            "review_batch",
+            partial=True,
+            verbose=True,
+            items=[dict(r, note="GUI to IDA Library") for r in rows],
+        )
+        assert record["saved"] == 5
+        assert c.call("idb_save")["ok"]
+        ids = {r["review_id"] for r in names(c)}
+    target = shutil.copyfile(source, source.with_name("copy.i64"))
+    monkeypatch.delenv("IDAUSR", raising=False)
+    monkeypatch.delenv("MCP_TEST_DIALOG_DIR", raising=False)
+    with _headless_instance(target) as iid:
+        lib = Client(iid)
+        assert lib.call("analysis_wait", timeout_sec=60)["finished"]
+        after = names(lib)
+        assert {r["review_id"] for r in after} == ids
+        assert all(
+            r["review_state"] == "reviewed" and r["review_note"] == "GUI to IDA Library"
+            for r in after
+        ), after

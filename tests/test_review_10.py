@@ -491,12 +491,19 @@ def test_guard_keeps_original_exception_and_propagation_failure():
     created.unhook.assert_called_once()
 
 
-def test_disabled_callback_declaration_never_rewrites_active_record():
+def test_failed_conditional_probe_never_rewrites_active_record():
     types = Mock(PT_QUOTED_NAMES=1)
-    preserve = _worker_function("callback_names.py", "preserve_names", dict(
-        ti=types, re=__import__("re"), _IGNORED=__import__("re").compile(r"//.*")))
+    env = dict(ti=types, re=__import__("re"), _IGNORED=__import__("re").compile(r"//.*"))
+    types.parse_decls.return_value = 1
+    for name in ("_active_source", "_records", "preserve_names"):
+        _worker_function("callback_names.py", name, env)
+    env["_RECORD"] = env["re"].compile(r"\b(?:struct|union)\b\s*([\w$:]+)?\s*\{")
+    preserve = env["preserve_names"]
     assert preserve("#if 0\nstruct Existing { void (*Fn)(int wrong); };\n#endif\nstruct Real { int n; };", str) == []
     types.tinfo_t.assert_not_called()
+    types.free_til.assert_called_once()
+    assert not list(env["_records"]("struct { void (*Fn)(int wrong); } Old;"))
+    assert list(env["_records"]("typedef struct { int a; } New;")) == [("New"," int a; ")]
 
 
 def test_idat_status_four_before_log_tail(tmp_path):
@@ -727,3 +734,14 @@ def test_legacy_scalar_review_requires_unambiguous_storage(dependency):
                   ("variant",16):("old",{"other":"v1: void *"})}
     assert review.visible(row)
     assert row["review_state"] == ("reopened" if dependency else "reviewed")
+
+
+def test_repaired_items_survive_compaction():
+    report = dict(complete=True, mismatches=0, affected=42, protected=17, examples=[
+        dict(addr="0x10", declared=24, physical=4, restored=True)])
+    for name in ("set_type", "declare_type", "py_eval", "rename"):
+        value = dict(ok=True, data_integrity=report, stdout="x"*1000)
+        batch = name in ("set_type", "declare_type")
+        result = server._write_summary(name, [value] if batch else value, 1, "cache")
+        row = result[0] if batch else result
+        assert row["cache_id"] == "cache" and row["data_integrity"] == report

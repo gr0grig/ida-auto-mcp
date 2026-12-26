@@ -161,6 +161,8 @@ def declare_type(
 
     Qualified record names and references such as A::B::C use IDA quoted identifiers when supported.
     quoted_this_lines reports escaped identifiers. callback_names lists verified callback parameter names by record and count.
+    This includes nested record members and conditional C branches. Macro-generated declarations,
+    includes and unrecognized directives skip the secondary name pass. Verify those names separately.
     Pass one C declaration block as a string, or a list of blocks for a batch.
     Commas in parameter lists, enums and C++ base declarations are preserved.
     Select language='c++' for C++ syntax such as an ellipsis-only callback.
@@ -1654,6 +1656,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept anonymous prototypes and qualified constructor and destructor declarations.
     With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.
+    If the router deadline expires inside native code, pending=true and applied=null indicate an unknown
+    result. Check operation_status.recent_type_operations with the operation_id before retrying.
     Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
     Stack local edits require undo support. Check rolled_back on failure and use the returned

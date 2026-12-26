@@ -8,9 +8,9 @@ This directory (`docs/.ssot/contracts/*`) is the top-level SSOT for the project.
 Other documents do not redefine contracts; they only link to or reference them.
 
 ## Contract Set
-- [Routing v2.4](routing_contract.md)
+- [Routing v2.6](routing_contract.md)
 - [Registry v1.9](registry_contract.md)
-- [Tool federation v1.8](tool_contract.md)
+- [Tool federation v1.23](tool_contract.md)
 
 ## Traceability
 - Router impl: `src/ida_auto_mcp/router.py`

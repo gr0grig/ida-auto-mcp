@@ -683,7 +683,8 @@ def test_reviewed_pointer_roles(module, sites, tmp_path, monkeypatch):
                     assert row["evidence"].startswith(label), row
 
 
-def test_six_idat_opens_then_idalib(copy_case, tmp_path):
+@pytest.mark.parametrize("damaged", [False, True])
+def test_six_idat_opens_then_idalib(copy_case, tmp_path, damaged):
     import subprocess
     from test_decomp_scan_gui import HEADLESS
     from ida_auto_mcp.tools import database
@@ -697,11 +698,26 @@ def test_six_idat_opens_then_idalib(copy_case, tmp_path):
     exe = database._executable("", False)
     profile = tmp_path / "isolated"
     profile.mkdir()
-    for _ in range(6):
+    for _ in range(5 if damaged else 6):
         result = subprocess.run([str(exe), "-A", "-S" + str(script), str(path)], cwd=tmp_path,
                                 env=database._child_environment(exe, IDAUSR=str(profile)),
                                 capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert not result.returncode, result.stderr[-500:]
+    if damaged:
+        # The actual c1.i64 was deleted. Inject known damage between opens
+        # five and six and require matching evidence from both native tools.
+        from test_decomp_scan_gui import IdalibManager, InstanceRegistry
+        with path.open("r+b") as f:
+            f.truncate(128)
+        sixth = database._verify(None, path, exe, 60, None)
+        assert not sixth["ok"] and sixth["reason"] == "initialization_failed", sixth
+        assert sixth["open_evidence"]["source"]["reason"] == "truncated_section"
+        manager = IdalibManager(InstanceRegistry())
+        result = manager.spawn_session(str(path), persistent=True, timeout=30)
+        if "instance_id" in result:
+            manager.close_session(result["instance_id"])
+        assert result["native_status"] == 4 and result["native_open"]["reason"] == "truncated_section",result
+        return
     with live_session(path, load_exports=False) as c:
         assert c.call("analysis_status")["function_count"] > 0
 
@@ -844,8 +860,12 @@ def test_dynamic_callbacks_before_and_after_review(tmp_path, monkeypatch):
         def evidence(page):
             assert not page["partial"] and not page["errors"]
             return [(r["function"], r["ea"], r["rule"], r.get("subject"), r["evidence"]) for r in page["findings"]]
+        stamp = None
         for _ in range(2):
-            after = c.scan(**args)
+            after = c.scan(**args, expected_page_digest=stamp or "")
+            assert not after["changed_findings"]
+            assert first["page_digest"] != after["page_digest"]
+            stamp = after["page_digest"]
             assert first["ctree_digests"] == after["ctree_digests"]
             assert evidence(first) == evidence(after)
         assert rename(names, ["elementDtor"] * 2) == ["elementDtor"] * 2

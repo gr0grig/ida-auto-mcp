@@ -224,6 +224,7 @@ class TestSendRequest:
         else:
             conn.request.assert_called_once()
             assert result["request_id"] == json.loads(conn.request.call_args.args[2])["id"]
+            assert result["operation_id"] in result["request_id"]
             assert "Verify" in result["hint"]
         conn.close.assert_called_once()
 
@@ -269,3 +270,37 @@ def test_missing_identity_status_requires_exact_listener(router_env):
         assert route("cancel_operation")["reason"]=="registration_missing_identity"
         listener["pid"]=46
         assert route("operation_status")["reason"]=="registration_missing_identity"
+
+
+@pytest.mark.parametrize("stage", ["identity","connect","response"])
+def test_protected_native_deadline_does_not_replay(router_env,stage):
+    import threading
+    _,router,_=router_env
+    conn=MagicMock()
+    release,closed,cancel=threading.Event(),threading.Event(),threading.Event()
+    stalled = conn.connect if stage=="connect" else conn.getresponse
+    stalled.side_effect=lambda:release.wait(5)
+    conn.close.side_effect=closed.set
+    args=dict(name="set_type",arguments=dict(edits=json.dumps(dict(preserve_locals=True)),timeout_sec=1))
+    def identity(*args,**kwargs):
+        if stage=="identity":
+            release.wait(5)
+    with patch.object(router,"_identity_error",side_effect=identity),patch("http.client.HTTPConnection",return_value=conn),patch.object(router,"_send_cancellation",
+                                                                         side_effect=lambda *a:cancel.set()) as signal:
+        start=time.monotonic()
+        try:
+            response=router.route_request("tools/call",args)
+            assert time.monotonic()-start<1.5
+            assert response["timed_out"] and response["pending"] == (stage=="response")
+            if stage=="response":
+                assert response["applied"] is None and cancel.wait(1)
+                sent=json.loads(conn.request.call_args.args[2])
+                assert signal.call_args.args[2]==sent["id"]==response["request_id"]
+                assert response["operation_id"] in sent["id"]
+            else:
+                assert response["applied"] is False
+        finally:
+            release.set()
+            if stage!="identity":
+                assert closed.wait(2)
+        assert conn.request.call_count==int(stage=="response")

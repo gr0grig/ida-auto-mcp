@@ -7,7 +7,7 @@ from .compat import parse_type
 
 # Only rewrite ordinary, directly declared function pointers. The C parser
 # validates the complete record first and remains authoritative for all types.
-_RECORD = re.compile(r"\b(?:struct|union)\s+([\w$:]+)\s*\{([^{}]*)\}\s*;", re.S)
+_RECORD = re.compile(r"\b(?:struct|union)\b\s*([\w$:]+)?\s*\{")
 _POINTER = re.compile(
     r"([^(){};]+?)\(\s*((?:__\w+\s*)?)\*\s*([\w$]+)\s*\)\s*(\(.*\))", re.S)
 _IGNORED = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
@@ -24,16 +24,92 @@ def _signature(field):
     return details
 
 
+def _active_source(source):
+    """Use the native C preprocessor to select branches in a private TIL."""
+    source = re.sub(r"\\\r?\n", "", source)
+    if not re.search(r"(?m)^\s*#", source):
+        return _IGNORED.sub(" ", source)
+    import uuid
+    marker = "mcp_line_" + uuid.uuid4().hex + "_"
+    fields, probe = {}, []
+    # Keep directives in place, including blank lines. Never replay includes,
+    # side-effecting pragmas, or unknown directives for this secondary pass.
+    clean = _IGNORED.sub(lambda m: " " + "\n" * m[0].count("\n"), source)
+    macros = set(re.findall(r"(?m)^\s*#\s*(?:define|undef)\s+([A-Za-z_]\w*)", clean))
+    if macros and any(macros.intersection(re.findall(r"[A-Za-z_]\w*", line))
+                      for line in clean.splitlines() if not line.lstrip().startswith("#")):
+        # The source identifier may name an unrelated existing type or
+        # member. Never bind names through unexpanded macro text.
+        return ""
+    for i, line in enumerate(clean.splitlines()):
+        if line.lstrip().startswith("#"):
+            if re.match(r"\s*#\s*pragma\s+pack\b", line):
+                probe.append("")
+            elif re.match(r"\s*#\s*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", line):
+                if "__COUNTER__" in line or "__has_include" in line:
+                    return ""
+                probe.append(line)
+            else:
+                return ""
+        elif line.strip():
+            fields[marker + str(i)] = line
+            probe.append(f"typedef int {marker}{i};")
+        else:
+            probe.append("")
+    library = ti.new_til("mcp_active", "Transient conditional declaration markers")
+    if not library:
+        return ""
+    try:
+        if ti.parse_decls(library, "\n".join(probe) + "\n", None, ti.HTI_DCL):
+            return ""
+        return "\n".join(line for name, line in fields.items() if ti.tinfo_t().get_named_type(library, name))
+    finally:
+        ti.free_til(library)
+
+
+def _records(source, parent=None):
+    """Find nested records using the actual member's IDA type name."""
+    cursor = 0
+    while match := _RECORD.search(source, cursor):
+        depth = 1
+        end = match.end()
+        while end < len(source) and depth:
+            depth += (source[end] == "{") - (source[end] == "}")
+            end += 1
+        if depth:
+            return
+        body = source[match.end():end-1]
+        cursor = end
+        record = match[1]
+        tail = re.match(r"\s*([\w$]+)\s*;", source[end:])
+        if parent:
+            if not tail:
+                continue
+            field = next((m for m in parent.iter_udt() if m.name == tail[1]), None)
+            if field is None or not field.type.is_udt():
+                continue
+            record = field.type.get_type_name()
+        elif not record and tail and re.search(r"\btypedef\s*$", source[:match.start()]):
+            record = tail[1]
+        if not record:
+            continue
+        if "{" in body:
+            enclosing = ti.tinfo_t()
+            if enclosing.get_named_type(None, record):
+                yield from _records(body, enclosing)
+            while "{" in body:
+                reduced = re.sub(r"\{[^{}]*\}", " ", body)
+                if reduced == body:
+                    break
+                body = reduced
+        yield record, body
+
+
 def preserve_names(source, quote):
     if "*" not in source:
         return []
     reports = []
-    clean = _IGNORED.sub(" ", source)
-    # The source of a disabled declaration is still visible to a regex.
-    # Only the native parser knows which branches/macros were active.
-    if re.search(r"(?m)^[ \t]*#(?![ \t]*pragma[ \t]+pack\b)", clean):
-        return []
-    for record, body in _RECORD.findall(clean):
+    for record, body in _records(_active_source(source)):
         declarations = {}
         for field in body.split(";"):
             match = _POINTER.fullmatch(field.strip())

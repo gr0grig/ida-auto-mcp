@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.22](.ssot/contracts/tool_contract.md) / [Routing v2.5](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.23](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -160,7 +160,7 @@ The [incident suite](../tests/test_review_10_cases.py) ran on disposable copies 
 
 ## 1.16 - callback parameter names
 
-[declare_type](../src/ida_auto_mcp/ida_mcp/api_types.py) parses direct C function pointer members a second time as ordinary functions to recover their parameter names. The [binding check](../src/ida_auto_mcp/ida_mcp/callback_names.py) preserves the original pointer and function details, checks the complete record layout and reads the names back. Check callback_names for verified counts. This covers named structs and unions without inline nested definitions. [Tests](../tests/test_review_10_cases.py) reopen the 13-member table and check all 39 argument names. [Additional incident tests](../tests/test_report_sources.py) use disposable copies of the original report databases or surviving backups.
+[declare_type](../src/ida_auto_mcp/ida_mcp/api_types.py) parses direct C function pointer members a second time as ordinary functions to recover their parameter names. The [binding check](../src/ida_auto_mcp/ida_mcp/callback_names.py) preserves the original pointer and function details, checks the complete record layout and reads the names back. Check callback_names for verified counts. Version 1.23 adds inline nested definitions and conditional branches. [Tests](../tests/test_review_10_cases.py) reopen the 13-member table and check all 39 argument names. [Additional incident tests](../tests/test_report_sources.py) use disposable copies of the original report databases or surviving backups.
 
 ## 1.17 — snapshot verification and startup evidence
 
@@ -168,7 +168,7 @@ A separate backup now uses full verification by default. Saving in place does no
 
 ## 1.18 — scan order and review identity
 
-[Scanning](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reports changed_ctrees on changes since a previous fresh scan, including possible edits. The worker rechecks these entries immediately. Inspect unstable_functions for disagreement within a call. The in-memory history is limited to 65,536 entries and cleared with warm-up state on relevant IDB events. Compare ctree_digests directly across sessions. A timeout during neighbor discovery no longer publishes a partial scope.
+[Scanning](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reports changed_ctrees on changes since a previous fresh scan, including possible edits. The worker rechecks these entries immediately. Inspect unstable_functions for disagreement within a call. Version 1.22 removed the 65,536-entry eviction threshold. Relevant IDB events clear the in-memory history with the warm-up state. Compare ctree_digests directly across sessions. A timeout during neighbor discovery no longer publishes a partial scope.
 
 [New name reviews](../src/ida_auto_mcp/ida_mcp/api_reviews.py) retain a second signature for local_name and argument_name. The signature ignores inferred local type spellings while keeping locator, definition, width, order, names, explicit types, effective prototype, layout, calls, warnings, references and bytes. A proven match reports decompiler_variation. Older records still require a matching original digest or the previously supported exact array reconstruction. [Regression cases](../tests/test_review_10_cases.py) include the saved 3,904-function scan and the five findings on SortUnlocked_2.
 
@@ -201,3 +201,17 @@ The aligned allocation at 0x18001033F is a remnant only when the alignment mask,
 - `idb_save` accepts an explicit verification budget up to 86,400 seconds. The default remains 240 seconds. The full 3,904-function snapshot matched the independent idat pass.
 - A failed CLI handshake writes the last failure beside the registry with suffix `.startup.json`. This replaces the previous diagnostic and excludes request data. Exhausting retries returns a JSON-RPC error to clients without stderr. A failing IDA Library process reports its PID, IDA version and observed reason for status 4 even in persistent mode.
 - IDA 9.5 returned identical findings and ctree digests on 98 pages in one paired run on separate GUI and IDA Library copies, covering 3,904 functions and 29,862 findings. The paired test also compares page digests.
+
+### Follow-up checks in 1.23
+
+A protected `set_type` batch shares one monotonic deadline from routing through identity checks, queueing and execution. If the deadline expires before transmission the response has `applied=false` and `pending=false`. If a native call has not returned, the router requests cancellation for that exact operation and returns `pending=true` with `applied=null`. Do not repeat the write. Match `operation_id` in `operation_status.recent_type_operations`, then check the affected prototypes. The history covers the last eight protected batches in the worker and resets on database close. An unresolved integrity check takes precedence over a successful undo in the status field. IDA must return from a native SDK call before the worker can finish rollback.
+
+The callback name pass now handles fields of nested structures and unions, including anonymous types with a named member. Conditional branches are selected by IDA in a temporary type library. Includes, unknown directives and macro-generated identifiers skip this secondary pass to avoid editing an unrelated declaration. Check `callback_names` and verify unreported names separately.
+
+The [live tests](../tests/test_review_followup.py) inject a delayed return after a real prototype write on a private worker, verify the late undo and compare the stored prototype. They also reopen a callback table with conditional and nested fields. The [incident tests](../tests/test_review_10_cases.py) cover all eight import thunks and the 13-member interface.
+
+### Original scenario checks on IDA 9.5
+
+The GUI saved five reviews at 0x1802EBC50. IDA Library reopened a byte copy with the same five IDs and notes, all still accepted. The two callback locals at 0x1803A47C0 and 0x1803A5200 kept their findings after a review and save while the visible page digest changed. The 42-item RTTI and EH case ran with queued analysis and timeouts. The persistent Python context survived a failed registry read on a copy of ctc.dll.
+
+For the deleted snapshot in incident 44, the test opened a surviving copy five times with idat, injected truncation, then required both idat and a persistent IDA Library worker to identify the truncated section. The control case opened six times and then loaded in IDA Library. This establishes how the diagnostic handles known damage. The cause of the historical failure remains unknown.

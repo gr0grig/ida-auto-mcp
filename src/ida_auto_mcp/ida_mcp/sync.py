@@ -80,6 +80,7 @@ _operations_lock = threading.Lock()
 _native_inflight = threading.Event()
 _active_operation = None
 _last_integrity_failure = None
+_recent_types = {}
 _execution = threading.local()
 
 
@@ -87,6 +88,7 @@ def clear_integrity_history():
     global _last_integrity_failure
     with _operations_lock:
         _last_integrity_failure = None
+        _recent_types.clear()
 
 
 def begin_protected_types():
@@ -121,6 +123,8 @@ def operations_snapshot():
                                since_progress_sec=round(now-row["updated"], 3),
                                cancel_requested=row["event"].is_set()))
         status = {"operations": result, "native_cancel_pending": _native_inflight.is_set()}
+        if _recent_types:
+            status["recent_type_operations"] = list(reversed(_recent_types.values()))
         if _last_integrity_failure is not None:
             status["last_integrity_failure"] = _last_integrity_failure
         return status
@@ -204,7 +208,12 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     """
     # Capture cancel event from thread-local before execute_sync
     cancel_event = get_current_cancel_event() or threading.Event()
-    operation_id = uuid.uuid4().hex
+    import re
+    transport = getattr(cancel_event, "transport_id", None)
+    match = re.fullmatch(r"ida-auto-([a-f0-9]{32})(?:-([0-9]{1,20}))?", transport or "") if isinstance(transport, str) else None
+    operation_id = match[1] if match else uuid.uuid4().hex
+    absolute = int(match[2]) / 1e9 if match and match[2] and ff.__name__ == "set_type" else None
+    outcome = dict(operation_id=operation_id, applied=None, rolled_back=None, status="interrupted")
 
     timeout = timeout_override
     if timeout is None:
@@ -214,10 +223,16 @@ def sync_wrapper(ff, timeout_override: float | None = None):
         if _native_inflight.is_set():
             raise IDASyncError("Previous native cancellation still pending. Retry shortly.")
         if cancel_event.is_set():
+            outcome.update(status="cancelled_before_execution", applied=False)
             raise CancelledError("Request was cancelled before execution")
-        # Calculate deadline when execution starts on IDA main thread,
-        # not when the request was queued (avoids stale deadlines)
         deadline = time.monotonic() + timeout if timeout > 0 else None
+        if absolute is not None:
+            # Localhost peers share the system monotonic clock. Leave time
+            # for rollback and transport. A wire deadline can only shorten it.
+            deadline = min(deadline, absolute) - min(0.25, timeout * 0.15)
+            if time.monotonic() >= deadline:
+                outcome.update(status="expired_in_queue", applied=False)
+                raise IDASyncError("Tool timed out before execution")
 
         # Never wait for a worker or invoke the SDK under a lock on the GUI
         # thread. In IDA 9.x a native cancellation can itself wait for UI.
@@ -266,13 +281,13 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             threading.Thread(target=watch_cancel, daemon=True, name="ida-tool-cancel").start()
 
         def check_type_deadline(entry, role):
+            remaining = deadline - time.monotonic() if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
             if cancel_event.is_set():
                 raise CancelledError("Request was cancelled")
-            if deadline is None:
+            if remaining is None:
                 return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
             if entry is not None:
                 # A native decompile can hold the GIL throughout. Reserve
                 # 1 s/KiB for large functions before entering the SDK, even
@@ -342,6 +357,13 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 report = None
                 try:
                     result = protect_records(guarded)
+                    if absolute is not None and isinstance(result, list) and result:
+                        rolled = all(row.get("rolled_back") for row in result)
+                        applied = all(row.get("ok") for row in result)
+                        outcome.update(status="rolled_back" if rolled else "applied" if applied else "check_required",
+                                       applied=False if rolled else True if applied else None,
+                                       rolled_back=True if rolled else False if applied else None,
+                                       total=len(result), timeout_at=result[0].get("timeout_at"))
                     rows = result if isinstance(result, list) else (result,)
                     report = next((r["data_integrity"] for r in rows
                                    if isinstance(r, dict) and r.get("data_integrity")), None)
@@ -350,6 +372,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                     raise
                 finally:
                     if report and (report.get("mismatches") or report.get("complete") is False):
+                        outcome.update(status="integrity_failed", integrity_failed=True,
+                                       mismatches=report.get("mismatches"), complete=report.get("complete"))
                         with _operations_lock:
                             _last_integrity_failure = dict(operation_id=operation_id, tool=ff.__name__,
                                                            data_integrity=report)
@@ -382,6 +406,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     timed_ff.__name__ = ff.__name__
     now = time.monotonic()
     with _operations_lock:
+        if operation_id in _operations:
+            raise IDASyncError("Operation already queued")
         _operations[operation_id] = dict(tool=ff.__name__, event=cancel_event, state="queued",
                                          started=now, updated=now)
     try:
@@ -389,6 +415,10 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     finally:
         with _operations_lock:
             _operations.pop(operation_id, None)
+            if absolute is not None:
+                _recent_types[operation_id] = outcome
+                while len(_recent_types) > 8:
+                    _recent_types.pop(next(iter(_recent_types)))
 
 
 def guard_records(f):

@@ -30,6 +30,8 @@ def get_current_cancel_event() -> threading.Event | None:
 def register_pending_request(request_id: int | str) -> threading.Event:
     """Register a request as pending and return its cancel event."""
     event = threading.Event()
+    # The nested tool dispatch has a null ID. Preserve the outer transport ID.
+    event.transport_id = request_id
     with _pending_requests_lock:
         _pending_requests[request_id] = event
     _current_request.cancel_event = event

@@ -195,11 +195,13 @@ def _json_text(value: Any) -> str:
 def _write_summary(name, value, limit, cache_id):
     """Keep write outcomes parseable even when a single detail exceeds the budget."""
     rows = value.get("result") if isinstance(value, dict) else value
+    meta = dict(truncated=True, cache_id=cache_id)
     for row in [value] + (rows if isinstance(rows, list) else []):
         if not isinstance(row, dict) or not isinstance(row.get("data_integrity"), dict):
             continue
         report = row["data_integrity"]
-        if not (report.get("mismatches") or report.get("complete") is False):
+        failure = report.get("mismatches") or report.get("complete") is False
+        if not failure and not report.get("affected"):
             continue
         brief = {k: report[k] for k in ("complete", "checked", "affected", "protected", "mismatches") if k in report}
         brief["examples"] = [{k: ex[k] for k in ("addr", "declared", "physical", "restored") if k in ex}
@@ -210,6 +212,9 @@ def _write_summary(name, value, limit, cache_id):
             brief["guard_errors"] = [report["guard_errors"][0][:100]]
         if report.get("propagation_error"):
             brief["propagation_error"] = report["propagation_error"][:100]
+        if not failure and name in {"set_type", "apply_annotations", "rename"}:
+            meta["data_integrity"] = brief
+            break
         item = {k: row[k] for k in ("ok", "status", "partial", "timed_out", "timeout_at", "rolled_back",
                                      "rolled_back_by", "applied") if k in row}
         item.update(truncated=True, cache_id=cache_id, data_integrity=brief)
@@ -219,7 +224,6 @@ def _write_summary(name, value, limit, cache_id):
         return {"result": [item]} if isinstance(value, dict) else [item]
     if name not in {"set_type", "review_batch", "apply_annotations", "rename"}:
         return None
-    meta = dict(truncated=True, cache_id=cache_id)
     if name == "set_type":
         rows = value.get("result") if isinstance(value, dict) else value
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
