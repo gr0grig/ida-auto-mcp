@@ -84,6 +84,48 @@ def _review_diagnostic(cf, state):
     return dict(explicit=digest([state, sorted(bindings)]), inferred=digest(sorted(guesses)))
 
 
+def _name_bindings(cf, state):
+    """Match only inferred-type changes, preserving storage and all other sections."""
+    from .utils import local_id
+    bindings = []
+    subjects = {}
+    for index, var in enumerate(cf.get_lvars()):
+        key = local_id(cf.entry_ea, var)
+        typ = str(var.type())
+        inferred = not var.has_user_type and var.width > 0
+        bindings.append((key, var.name, var.width, bool(var.is_arg_var), None if inferred else typ))
+        if inferred:
+            subjects[f"lvar {index}"] = (var.name or "(unnamed)") + ": " + typ
+    objects = {}
+    for item in cf.treeitems:
+        if item.is_expr() and item.cexpr.op == hx.cot_obj:
+            ea = item.cexpr.obj_ea
+            if ea not in objects and ida_nalt.is_userti(ea):
+                objects[ea] = [ida_name.get_ea_name(ea), idc.get_type(ea)]
+    sections = dict(state[-1], locals=bindings, explicit_objects=objects)
+    stable = hashlib.sha256(json.dumps(state[:-1] + [sections], sort_keys=True).encode()).hexdigest()
+    return stable, subjects
+
+
+def _name_signature(row, parts, cache):
+    if not row.get("function") or row["rule"] not in {"local_name", "argument_name"}:
+        return None
+    entry = int(row["function"], 16)
+    binding = cache.get(("bindings", entry))
+    if not binding:
+        return None
+    stable, subjects = binding
+    subject = row.get("subject")
+    normalized = parts.copy()
+    for addr in {entry, int(row["ea"], 16)}:
+        key = f"entity:{addr:#x}"
+        if parts[key] == parts[f"entity:{entry:#x}"]:
+            normalized[key] = stable
+    if subjects.get(subject) == row["evidence"]:
+        normalized["evidence"] = [subject, row["status"]]
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+
+
 def _variation(previous, current):
     if (previous and current and previous["explicit"] == current["explicit"]
             and previous["inferred"] != current["inferred"]):
@@ -150,6 +192,15 @@ def _previous_array_view(cf, packed, state, records):
         return hashlib.sha256(json.dumps(old_state, sort_keys=True).encode()).hexdigest(), evidence
 
 
+def _bind_ctree(cache, start, cf):
+    # A previous row may have visited this entry as a related address.
+    if cache.get(("cf", start)) is not cf:
+        for key in ((start, True, False), (start, True, True), ("variant", start),
+                    ("diagnostic", start), ("bindings", start)):
+            cache.pop(key, None)
+        cache["cf", start] = cf
+
+
 def _entity(ea, detailed, cache, legacy=False):
     func = ida_funcs.get_func(ea)
     start = func.start_ea if func else ida_bytes.get_item_head(ea)
@@ -182,6 +233,8 @@ def _entity(ea, detailed, cache, legacy=False):
             sections = _snapshot_function(cf, {}, explicit_callees=not legacy)
             state.append({k: hashlib.sha256(v).hexdigest() for k, v in sections.items()
                           if legacy or k != "pseudocode"})
+            if not legacy:
+                cache["bindings", start] = _name_bindings(cf, state)
             prior = cache.get(("prior_arrays", start))
             if prior and not legacy:
                 variant = _previous_array_view(cf, sections["locals"], state, prior)
@@ -271,7 +324,11 @@ class ReviewFilter:
         else:
             current = _components(row, record["related"], self.cache)
             accepted = current == previous
-            if not accepted and row.get("function") and row["rule"] in {"local_name", "argument_name"}:
+            if record.get("name_signature"):
+                accepted = record["name_signature"] == _name_signature(row, current, self.cache)
+                if accepted and current != previous:
+                    row["decompiler_variation"] = "Only inferred local types changed. Storage and explicit types verified."
+            if not accepted and not record.get("name_signature") and row.get("function") and row["rule"] in {"local_name", "argument_name"}:
                 entry = int(row["function"], 16)
                 variant = self.cache.get(("variant", entry))
                 if variant:
@@ -289,6 +346,8 @@ class ReviewFilter:
             if not accepted:
                 row["changed_components"] = sorted(k for k in current.keys() | previous.keys()
                                                    if current.get(k) != previous.get(k))
+                if not row["changed_components"]:
+                    row["changed_components"] = ["name_signature"]
                 if row.get("function"):
                     diagnostic = self.cache.get(("diagnostic", int(row["function"], 16)))
                     variation = _variation(record.get("diagnostic"), diagnostic)
@@ -378,7 +437,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         scan.inspect(use_cache=use_cache)
         scanned[entry] = scan.rows.values()
         if getattr(scan, "cf", None):
-            cache[("cf", entry)] = scan.cf
+            _bind_ctree(cache, entry, scan.cf)
 
     # A name-only inspection need not decompile. Stabilize auto prototypes
     # before capturing any callers of other functions in this batch.
@@ -440,6 +499,9 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             from .rpc import MCP_SERVER
             records[key] = {"finding": row, "note": note, "related": related,
                             "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
+            signature = _name_signature(row, records[key]["components"], cache)
+            if signature:
+                records[key]["name_signature"] = signature
             if ("diagnostic", entry) in cache:
                 records[key]["diagnostic"] = cache["diagnostic", entry]
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))

@@ -31,7 +31,7 @@ def scanner(monkeypatch):
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
     monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
-    bindings = dict(_prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
+    bindings = dict(_warm_state={}, _prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
                     CancelledError=Cancelled, IDASyncError=TimedOut, parse_address=lambda addr: int(addr, 16),
                     _select=lambda kinds, remnants: ({"placeholder_name"}, set()), DATA_AUDIT=set(),
                     operation_progress=lambda *args, **kwargs: None, time=Obj(monotonic=lambda: 0),
@@ -227,3 +227,72 @@ def test_pointer_roles_preserve_cast_type_and_require_saved_result():
     update = Obj(op=h.cot_asg, x=tail, y=var(4))
     block = [Obj(cexpr=e) for e in [last, link, update]]
     assert not env["_tail_link"](Obj(treeitems=[]), [first, last], (block, 0, [8]), 3)
+
+
+def test_fresh_change_triggers_recheck_only_for_changed_entry(scanner):
+    passes = iter(("before", "after", "different"))
+    def inspect(self, use_cache):
+        assert not use_cache
+        self.cf = next(passes)
+        self.add("placeholder_name", self.ea, self.cf)
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    assert not scanner["decomp_scan"](addrs=["0x40"])["changed_ctrees"]
+    page = scanner["decomp_scan"](addrs=["0x40"])
+    assert page["changed_ctrees"] == page["unstable_functions"] == ["0x40"]
+    assert page["partial"] and page["ctree_digests"] == {"0x40": "different"}
+
+
+@pytest.mark.parametrize("stage", ["second", "filter", "budget"])
+def test_resume_discards_unfinished_function_even_on_recheck(scanner, monkeypatch, stage):
+    calls = []
+    def inspect(self, use_cache):
+        calls.append(self.ea)
+        if len(calls) == 2 and stage == "second":
+            raise TimedOut("second")
+        self.cf = str(len(calls))
+        self.add("placeholder_name", self.ea, "one")
+        self.add("placeholder_name", self.ea + 1, "two")
+    def visible(row):
+        if row["evidence"] == "two":
+            raise TimedOut("review")
+        return True
+    if stage == "filter":
+        reviews = Obj(records={}, omitted=0, cache={}, visible=visible)
+        monkeypatch.setitem(sys.modules, "fixture.api_reviews", Obj(ReviewFilter=lambda include: reviews))
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    scanner["_warm_state"] = {"digests": {"0x40": "old"}}
+    if stage == "budget":
+        scanner["time"].monotonic = lambda: len(calls)
+    page = scanner["decomp_scan"](addrs=["0x40"], timeout_sec=1)
+    assert page["timed_out"] and page["next_offset"] == page["functions_scanned"] == 0
+    assert not any(page[key] for key in ("counts", "findings", "ctree_digests", "changed_ctrees", "unstable_functions"))
+    assert scanner["_warm_state"]["digests"] == {"0x40": "old"}
+    assert len(calls) == (1 if stage == "budget" else 2)
+
+
+def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/api_decomp_scan.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree.body = [n for n in tree.body if getattr(n, "name", "") in {"_whole_stats", "recovery_stats"}]
+    for node in tree.body:
+        node.decorator_list = []
+    def scan(**args):
+        last = bool(args.get("offset"))
+        changed = [] if last else ["0x40"]
+        return dict(counts={"local_name": 1}, functions_scanned=1, functions_total=2,
+                    next_offset=None if last else 1, errors=[], findings=[], next_finding_offset=None,
+                    changed_ctrees=changed, unstable_functions=changed)
+    monkeypatch.setitem(sys.modules, "fixture.identity", Obj(read_input_digest=lambda alg: "hash"))
+    env = dict(__package__="fixture.ida_mcp", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
+               ida_funcs=Obj(get_func_qty=lambda: 2), decomp_scan=Obj(__wrapped__=scan), time=Obj(monotonic=lambda: 0))
+    exec(compile(tree, str(path), "exec"), env)
+    stats = env["recovery_stats"]
+    assert not stats(kinds="names")["page_complete"]
+    first = stats(kinds="names", whole=True, max_pages=1)
+    assert not first["complete"] and first["resume"]
+    last = stats(kinds="names", whole=True, resume=first["resume"])
+    assert last["resume"] is None and not last["complete"]
+    assert last["unstable_functions"] == last["changed_ctrees"] == ["0x40"]
+    assert last["coverage"][0]["functions_scanned"] == 2

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.17
+Version: v1.18
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -68,3 +68,5 @@ Implementation and verification: `src/ida_auto_mcp/ida_mcp/api_python.py`, `src/
 - Tool cache/federation: `src/ida_auto_mcp/server.py`
 - Served English descriptions: API tool docstrings plus `src/ida_auto_mcp/ida_tool_schemas.json`; verified by `tests/test_static_tool_schemas.py`.
 - Cache model: `src/ida_auto_mcp/cache.py`
+
+- [Fresh scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) distinguish changes between calls (changed_ctrees) from inconsistent double inspection (unstable_functions and partial). [Name reviews](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) may remain reviewed on an inferred local type change only after verifying the other identity components.

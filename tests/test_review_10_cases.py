@@ -164,17 +164,25 @@ out = metadata()""")
 
 
 def test_review_id_and_legacy_snapshot(copy_case):
-    with live_session(copy_case("libctc_db_repro_unstable"), load_exports=False) as c:
+    source = copy_case("libctc_db_repro_unstable")
+    with live_session(source, load_exports=False) as c:
         args = dict(addrs=["0x1802ebc50"], kinds="local_name,argument_name", include_reviewed=True,
                     verify_stability=True, max_output_chars=0)
         page = c.scan(**args)
         assert len(page["findings"]) == 5 and all(r.get("review_state") == "reviewed" for r in page["findings"]), page
         row = next(r for r in page["findings"] if r.get("subject") == "lvar 6")
-        assert c.call("review_batch", items=[dict(row, note="check local type stability")],
-                      verbose=True, partial=True, timeout_sec=600)["saved"] == 1
+        assert c.call("review_batch", items=[dict(f, note="check local type stability") for f in page["findings"]],
+                      verbose=True, partial=True, timeout_sec=600)["saved"] == 5
+        assert c.call("idb_save")["ok"]
+    with live_session(source, load_exports=False) as c:
+        c.python("""import ida_netnode, json
+reviews = json.loads(ida_netnode.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R"))
+rows = [v for v in reviews.values() if v['finding'].get('function') == '0x1802ebc50'
+        and v['finding']['rule'] in ('local_name', 'argument_name')]
+assert len([r for r in rows if r.get('name_signature')]) == 5""")
         check = c.scan(**args)
         current = next(r for r in check["findings"] if r.get("subject") == "lvar 6")
-        assert current["review_state"] == "reviewed", current
+        assert current["review_state"] == "reviewed" and row["review_id"] == current["review_id"], current
         c.python("assert idc.set_name(0x1802ebc50, 'ExplicitUserChange')")
         changed = c.scan(**args)["findings"]
         assert len(changed) == 5 and all(r.get("review_state") == "reopened" for r in changed)
@@ -374,6 +382,7 @@ def test_two_complete_fresh_scans(copy_case):
                               offset=offset, max_output_chars=0, timeout_sec=900)
                 assert page["functions_total"] == 3904 and not page["errors"], page["errors"]
                 assert not page["timed_out"] and not page["functions_skipped"]
+                assert not page["unstable_functions"] and not page["changed_ctrees"]
                 if first is None:
                     first = page["ctree_digests"]
                     assert len(first) == page["functions_scanned"]

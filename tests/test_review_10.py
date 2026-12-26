@@ -505,3 +505,91 @@ def test_idat_status_four_before_log_tail(tmp_path):
     assert database._status_four(log)
     log.write_bytes(log.read_bytes() + b"0")
     assert not database._status_four(log)
+
+
+def test_warm_scope_never_publishes_deadline_prefix(monkeypatch):
+    import sys
+    from types import SimpleNamespace as Obj
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, "ida_loader", Mock())
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Mock())
+    funcs = Mock()
+    funcs.get_func.side_effect = lambda ea: Obj(start_ea=ea)
+    funcs.calc_func_size.return_value = 10
+    funcs.get_func_qty.return_value = 2
+    hx = Mock(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4)
+    env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: 10),
+               ida_funcs=funcs, hx=hx, operation_progress=Mock(), parse_address=int,
+               idautils=Obj(FuncItems=lambda ea: [ea], XrefsTo=lambda ea: [],
+                            DataRefsFrom=lambda ea: [], CodeRefsFrom=lambda ea, _: [2]))
+    _worker_function("api_decomp_scan.py", "_neighbors", env)
+    prime = _worker_function("api_decomp_scan.py", "_prime_selection", env)
+    assert prime([1], 5, {}) == (0, False)
+    assert prime([1], 11, {}) == (2, True)
+    assert [c.args[0] for c in hx.decompile.call_args_list] == [1, 2]
+
+
+def test_real_bound_metadata_hook_invalidates_both_cursors(monkeypatch):
+    import sys
+    from types import SimpleNamespace as Obj
+    class Hooks:
+        def hook(self):
+            return True
+    pkg = "ida_auto_mcp.ida_mcp"
+    server_stub = Obj()
+    states = dict(whole={"cursor": 400}, selection={"cursor": 4})
+    monkeypatch.setitem(sys.modules, pkg + ".rpc", Obj(MCP_SERVER=server_stub))
+    monkeypatch.setitem(sys.modules, pkg + ".api_decomp_scan", Obj(_warm_state=states))
+    explicit = Mock(side_effect=lambda ea: ea == 0x1234)
+    _worker_function("api_core.py", "_observe_cache_changes", dict(
+        __package__=pkg, idaapi=Obj(IDB_Hooks=Hooks), ida_nalt=Obj(is_userti=explicit), reset_caches=Mock()))()
+    hook = server_stub._metadata_watch
+    hook.ti_changed(0x5678, b"", b"")
+    assert len(states) == 2
+    hook.ti_changed(0x1234, b"", b"")
+    explicit.assert_called_with(0x1234)
+    assert not states
+    for event in ("byte_patched", "ending_undo", "ending_redo"):
+        states["whole"] = {"cursor": 400}
+        getattr(hook, event)()
+        assert not states
+
+
+def test_new_name_signatures_bind_storage_and_explicit_dependencies(monkeypatch):
+    import hashlib
+    import json
+    import sys
+    from types import SimpleNamespace as Obj
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, pkg + ".utils", Obj(local_id=lambda ea, v: v.slot))
+    env = dict(__package__=pkg, hashlib=hashlib, json=json)
+    bind = _worker_function("api_reviews.py", "_name_bindings", env)
+    sign = _worker_function("api_reviews.py", "_name_signature", env)
+    def signature(typ, *, explicit=False, width=8, slot=2, name="v6", calls="c",
+                  layout="l", refs="r", source="bytes", status="defect", warning="w", arg=False, global_type="void *"):
+        var = Obj(slot=slot, name=name, type=lambda: typ, has_user_type=explicit, width=width, is_arg_var=False)
+        param = Obj(slot=1, name="a1", type=lambda: "int", has_user_type=True, width=4, is_arg_var=True)
+        cf = Obj(entry_ea=16, get_lvars=lambda: [param, var],
+                 treeitems=[Obj(is_expr=lambda: True, cexpr=Obj(op=1, obj_ea=0x4000))])
+        env.update(hx=Obj(cot_obj=1), ida_nalt=Obj(is_userti=lambda ea: True),
+                   ida_name=Obj(get_ea_name=lambda ea: "g"), idc=Obj(get_type=lambda ea: global_type))
+        state = [source, dict(locals=typ, calls=calls, layouts=layout, warnings=warning, prototype="sig")]
+        row = dict(function="0x10", ea="0x12", rule="argument_name" if arg else "local_name",
+                   status=status, subject="lvar 0" if arg else "lvar 1", evidence="a1: int" if arg else name + ": " + typ)
+        parts = {"entity:0x10": typ, "entity:0x12": typ, "evidence": [row["evidence"], status], "references:0x10": refs}
+        return sign(row, parts, {("bindings", 16): bind(cf, state)})
+    for arg in (True, False):
+        before = signature("void *", arg=arg)
+        assert before and before == signature("__int64", arg=arg)
+        for kw in [dict(explicit=True), dict(slot=3), dict(width=4), dict(name="new"), dict(calls="changed"),
+                   dict(layout="changed"), dict(refs="changed"), dict(source="changed"),
+                   dict(warning="changed"), dict(global_type="__int64"), dict(status="remnant")]:
+            assert before != signature("void *", arg=arg, **kw)
+
+
+def test_current_scan_supersedes_related_entity():
+    bind = _worker_function("api_reviews.py", "_bind_ctree", {})
+    cache = {(20, True, False): "old", ("diagnostic", 20): "old", ("bindings", 20): "old",
+             ("variant", 20): "old", ("prior_arrays", 20): "reviews", (21, True, False): "other"}
+    bind(cache, 20, "new")
+    assert cache == {("cf", 20): "new", ("prior_arrays", 20): "reviews", (21, True, False): "other"}
