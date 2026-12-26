@@ -9,7 +9,9 @@ from .compat import parse_type
 # validates the complete record first and remains authoritative for all types.
 _RECORD = re.compile(r"\b(?:struct|union)\b\s*([\w$:]+)?\s*\{")
 _POINTER = re.compile(
-    r"([^(){};]+?)\(\s*((?:__\w+\s*)?)\*\s*([\w$]+)\s*\)\s*(\(.*\))", re.S)
+    r"([^(){};]+?)\(\s*((?:__\w+\s*)?)\*\s*"
+    r"(?:(?:const|volatile|restrict|__restrict|__ptr32|__ptr64|__unaligned)\s+)*"
+    r"([\w$]+)\s*(?:\[[^\[\];{}]*\]\s*)*\)\s*(\(.*\))", re.S)
 _IGNORED = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
 
 
@@ -17,7 +19,37 @@ def _members(tif):
     return [(m.name, m.offset, m.size, m.type.serialize()[0]) for m in tif.iter_udt()]
 
 
+def _pointer(field):
+    while field.is_array():
+        field = field.get_array_element()
+    return field
+
+
+def _with_names(field, fn):
+    """Rebuild from the IDA type so pointer attributes and array bounds survive."""
+    result = ti.tinfo_t()
+    if field.is_array():
+        array = ti.array_type_data_t()
+        if not field.get_array_details(array):
+            raise ValueError("Cannot read callback array")
+        array.elem_type = _with_names(array.elem_type, fn)
+        if not result.create_array(array):
+            raise ValueError("Cannot rebuild callback array")
+    else:
+        metadata = ti.ptr_type_data_t()
+        if not field.get_ptr_details(metadata):
+            raise ValueError("Cannot read callback pointer")
+        metadata.obj_type = fn
+        if not result.create_ptr(metadata):
+            raise ValueError("Cannot rebuild callback pointer")
+    result.set_modifiers(field.get_modifiers())
+    if not result.equals_to(field):
+        raise ValueError("Callback type changed")
+    return result
+
+
 def _signature(field):
+    field = _pointer(field)
     details = ti.func_type_data_t()
     if not field.is_funcptr() or not field.get_pointed_object().get_func_details(details):
         raise ValueError("Cannot read callback prototype")
@@ -139,6 +171,8 @@ def preserve_names(source, quote, warnings=None):
         declarations = {}
         for field in body.split(";"):
             match = _POINTER.fullmatch(field.strip())
+            if not match and warnings is not None and re.search(r"\([^()]*\*[^()]*\)\s*\(", field):
+                warnings["callback_names_warning"] = "Unsupported callback declarator. Verify parameter names."
             if match:
                 ret, convention, name, args = match.groups()
                 declarations[name] = quote(f"{ret} {convention} mcp_callback{args};")
@@ -153,7 +187,7 @@ def preserve_names(source, quote, warnings=None):
         expected = {}
         for member in udt:
             decl = declarations.get(member.name)
-            if not decl or not member.type.is_funcptr():
+            if not decl or not _pointer(member.type).is_funcptr():
                 continue
             # Parsing the same declarator as a function retains the names.
             # Copy names only, never replace the ABI with a newly inferred one.
@@ -173,13 +207,9 @@ def preserve_names(source, quote, warnings=None):
                 continue
             for i, name in enumerate(wanted):
                 actual[i].name = name
-            pointer, metadata = ti.tinfo_t(), ti.ptr_type_data_t()
-            if not fn.create_func(actual) or not member.type.get_ptr_details(metadata):
+            if not fn.create_func(actual):
                 raise ValueError(f"Cannot bind callback names for {record}.{member.name}")
-            metadata.obj_type = fn
-            if not pointer.create_ptr(metadata) or not pointer.equals_to(member.type):
-                raise ValueError(f"Callback type changed for {record}.{member.name}")
-            member.type = pointer
+            member.type = _with_names(member.type, fn)
             changed = True
         if warnings is not None and declarations.keys() - expected.keys():
             warnings["callback_names_warning"] = "Some callback names could not be verified. Check callback_names."

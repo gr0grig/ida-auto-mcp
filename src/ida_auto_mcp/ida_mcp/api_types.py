@@ -1647,7 +1647,7 @@ def _compare_local_names(before):
 def set_type(edits: list[TypeEdit] | TypeEdit,
              atomic_calls: Annotated[bool, "Apply all call-site types before verifying any caller; roll back the entire group on failure"] = False,
              timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> list[dict]:
-    """Apply function, global, local, stack or named field types. Field edits require expected_type.
+    """Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.
 
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
@@ -1771,10 +1771,15 @@ def _bind_local_edits(edits):
             except Exception as exc:
                 bound.update(dict.fromkeys(indices, str(exc)))
                 continue
+            selected = {}
             for i in indices:
                 try:
                     var = _resolve_local(ea, cf, edits[i])
-                    bound[i] = dict(local_id=local_id(ea, var), ty=edits[i]["ty"])
+                    key = local_id(ea, var)
+                    if key in selected:
+                        raise ValueError(f"Local {key} already selected by edit {selected[key]}")
+                    bound[i] = dict(local_id=key, ty=edits[i]["ty"])
+                    selected[key] = i
                 except (CancelledError, IDASyncError):
                     raise
                 except Exception as exc:
@@ -1965,6 +1970,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     "addr": hex(ea),
                     "name": idc.get_name(ea),
                     "declared_size": size,
+                    "stored_type": str(saved_type) if has_type else None,
                     "physical_size": physical,
                     "declaration_verified": verified,
                     "layout_matches": verified and size == physical,

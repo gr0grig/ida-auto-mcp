@@ -197,7 +197,7 @@ def test_failed_reopen_keeps_previous_backup(tmp_path, monkeypatch, reason):
     tree = ast.parse(src.read_text("utf-8"))
     tree.body = [f for f in tree.body if getattr(f, "name", "") == "_verified_copy"]
     env = dict(__package__="ida_auto_mcp.ida_mcp", ida_loader=Mock(), compat=Mock(IDA_VERSION=(9, 5)),
-               ida_funcs=Mock(), ida_nalt=Mock(), os=os, time=time)
+               ida_funcs=Mock(), ida_nalt=Mock(), ida_segment=Mock(get_segm_qty=lambda: 1), os=os, time=time)
     exec(compile(tree, str(src), "exec"), env)
     env["ida_loader"].save_database.side_effect = lambda dest, flags: Path(dest).write_bytes(b"new")
     env["ida_nalt"].get_root_filename.return_value = "sample"

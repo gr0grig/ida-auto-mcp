@@ -47,6 +47,7 @@ def operation_identity_resource() -> dict:
 def idb_identity_resource() -> dict:
    """Lightweight identity of the loaded input, independent of on-disk changes."""
    result = {"module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint()}
+   result["segments"] = ida_segment.get_segm_qty()
    from .rpc import MCP_SERVER
    listener = MCP_SERVER._http_server
    previous = getattr(listener, "operation_identity", None)

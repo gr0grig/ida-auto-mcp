@@ -235,11 +235,12 @@ def _reopen(router, path, iid, timeout):
 
 _VERIFY_SCRIPT = """
 import json, os, ida_auto, ida_funcs, ida_nalt, ida_pro, ida_segment, idaapi
-from ida_auto_mcp.identity import read_input_fingerprint
+from ida_auto_mcp.identity import read_input_fingerprint, normalize_fingerprint
 def finish(out):
     # qexit normally repacks even a partially loaded database. Never
     # preserve a bad root or leave it as input to a second verification.
-    if not out.get("module") or not out.get("input_fingerprint") or not out.get("stable_metadata"):
+    if (not (out.get("module") or "").strip() or not normalize_fingerprint(out.get("input_fingerprint"))
+            or not out.get("segments") or not out.get("stable_metadata")):
         import ida_loader
         ida_loader.set_database_flag(ida_loader.DBFL_KILL)
         out["discard_requested"] = bool(ida_loader.is_database_flag(ida_loader.DBFL_KILL))

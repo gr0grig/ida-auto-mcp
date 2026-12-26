@@ -1,7 +1,7 @@
 # Routing Contract
 
 Last updated: 2026-12-26
-Version: v2.6
+Version: v2.7
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
@@ -41,7 +41,7 @@ The [Windows operation marker](../../../src/ida_auto_mcp/identity.py) is scoped 
 
 ## Request Cancellation
 
-Protected type edits use one local monotonic deadline including identity checks. Before transmission the router can confirm no write was sent. After transmission it requests cancellation using the downstream request ID, returns an unknown outcome on deadline and keeps the response socket in the sender thread. Consult the worker's bounded history by operation ID. The worker checks the deadline before starting queued work and before committing the protected batch.
+Protected type edits use one local monotonic deadline including identity checks. Before transmission the router can confirm no write was sent. After transmission it requests cancellation using the downstream request ID, returns an unknown outcome on deadline and keeps the response socket in the sender thread. Consult the worker's bounded history by operation ID. The worker checks the deadline before starting queued work and before committing the protected batch. A protected edit timeout reports `total` and `applied_count`. After dispatch the latter stays null until the worker confirms the transaction outcome in `operation_status.recent_type_operations`. A confirmed rollback has zero applied rows. Native SDK code can delay the rollback beyond the client deadline.
 
 - Operation status, cancellation and scoped modal inspection use the loaded identity captured for the lifetime of the GUI or IDALib listener. The [IDALib worker](../../../src/ida_auto_mcp/idalib_worker.py) queues ordinary SDK requests on the main thread while the [HTTP transport](../../../src/ida_auto_mcp/ida_mcp/zeromcp/mcp.py) accepts status and cancellation concurrently. This control path never populates the IDB tool cache and makes no synchronous IDA calls during identity verification. Modal inspection schedules a bounded GUI callback. Other tools still require live IDB identity verification.
 - A client `notifications/cancelled` notification targets the matching in-flight `tools/call`, including calls queued behind a saturated stdio worker pool.

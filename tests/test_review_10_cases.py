@@ -30,7 +30,7 @@ def test_user_named_global(copy_case):
     with live_session(copy_case("settype_global_drops_name"), load_exports=False) as c:
         # The supplied snapshot is after the destructive conversion. Recreate
         # its named scalar and adjacent items before repeating the edit.
-        c.python("""a=0x180173240
+        reset = c.call_result("py_eval", code="""a=0x180173240
 # This is an intentional reset to untyped DWORDs. DELIT_SIMPLE alone
 # leaves the old EXCEPTION_RECORD declaration on the first scalar.
 ida_nalt.del_tinfo(a)
@@ -40,8 +40,13 @@ for n in range(0, 152, 4):
 assert idc.set_name(a, 'GS_ExceptionRecord')
 assert idc.get_item_size(a)==4
 assert not ida_nalt.get_tinfo(ida_typeinf.tinfo_t(),a)""")
+        assert reset["status"] == "integrity_failed" and not reset["ok"], reset
+        (loss,) = reset["data_integrity"]["examples"]
+        assert loss["addr"] == "0x180173240" and loss["declaration_lost"]
+        assert c.python("print(idc.get_name(0x180173240), idc.get_item_size(0x180173240))") == "GS_ExceptionRecord 4"
         row, = c.call("set_type", edits=dict(addr="0x180173240", kind="global", ty="EXCEPTION_RECORD", expected_size=152))
         assert row["ok"] and row["name"] == "GS_ExceptionRecord", row
+        assert c.python("print(idc.get_name(0x180173240), idc.get_item_size(0x180173240))") == "GS_ExceptionRecord 152"
 
 
 def test_template_member(copy_case):
@@ -1077,6 +1082,8 @@ def test_protected_thunk_batch(copy_case):
         assert len(result) == 8 and all(r.get("timed_out") and r.get("rolled_back")
                                         and r.get("applied") is False for r in result), str(result)[:800]
         assert result[result[0]["timeout_at"]]["status"] == "timeout"
+        assert all(r["total"] == 8 and r["applied_count"] == 0 for r in result)
+        assert len({r["operation_id"] for r in result}) == 1
         assert signature() == before
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(c.call, "set_type", edits=edits, timeout_sec=300, max_output_chars=0)
@@ -1287,12 +1294,12 @@ def test_null_pointer_context_does_not_reopen_layout_reviews(copy_case):
         "0x1800a1bf8": 0, "0x1800a21c0": 0, "0x1800a2244": 0,
     }
     with live_session(copy_case("scan_nondet_pass3_vs_pass4"), load_exports=False) as c:
-        page = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300)
+        page = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300, strict_legacy=False)
         assert not page["partial"] and set(page["ctree_digests"]) == set(expected)
         counts = Counter(r["function"] for r in page["findings"])
         assert counts == Counter(expected), counts
         assert page["legacy_unverified"] > 0
-        strict = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300,strict_legacy=True)
+        strict = c.scan(addrs=list(expected), limit=500, max_output_chars=0, timeout_sec=300)
         assert strict["findings_total"] == page["findings_total"] + page["legacy_unverified"]
         assert not strict["legacy_unverified"] and any(r.get("requires_reconfirmation") for r in strict["findings"])
         assert all(r["changed_components"] == ["legacy review needs verification"] for r in page["findings"])

@@ -231,3 +231,35 @@ if sys.argv[0]=='-c' and len(sys.argv)==3:
     assert diag["attempt"] == 3 and diag["worker_stage"]==stage and diag["worker_error"]=="RuntimeError"
     assert not diag["supervisor_terminated"] and diag["exit_code"]==1
     assert b"sensitive" not in run.stdout and not list(tmp_path.glob("ida-handshake-*"))
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_initialize_reader_exhaustion(tmp_path, monkeypatch, permanent):
+    from ida_auto_mcp import stdio_startup as startup
+    import threading
+    start = threading.Thread.start
+    attempts = []
+    def limited(thread):
+        attempts.append(thread)
+        if permanent or len(attempts) == 1:
+            raise RuntimeError("sensitive worker message")
+        return start(thread)
+    monkeypatch.setattr(threading.Thread, "start", limited)
+    args = (dict(registry_path=str(tmp_path / "registry")), json.dumps(init()).encode() + b"\n", 1024**2)
+    if permanent:
+        with pytest.raises(startup._StartupFailure) as raised:
+            startup._start(*args)
+        assert len(attempts) == 3
+    else:
+        worker, reply, ok = startup._start(*args)
+        with worker:
+            worker.stdin.close()
+            assert worker.wait(timeout=10) == 0
+        assert ok and json.loads(reply)["id"] == 0 and len(attempts) == 2
+    data = json.loads((tmp_path / "registry.startup.json").read_text())
+    assert len(data["attempts"]) == (3 if permanent else 1)
+    assert all(r["stage"] == "reader_start" and r["failure"] == "RuntimeError" and
+               r["supervisor_terminated"] for r in data["attempts"])
+    assert "sensitive" not in str(data)
+    if permanent:
+        assert raised.value.reply["error"]["data"] == data

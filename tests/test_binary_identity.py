@@ -241,6 +241,7 @@ def test_ida_identity_resource_never_opens_original_file():
         "__package__": "_isolated_worker",
         "__name__": "_isolated_worker.api_resources",
         "ida_nalt": types.SimpleNamespace(get_root_filename=lambda: "sample.exe"),
+        "ida_segment": types.SimpleNamespace(get_segm_qty=lambda: 5),
         "read_input_fingerprint": lambda: ORIGINAL,
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
@@ -248,7 +249,7 @@ def test_ida_identity_resource_never_opens_original_file():
         patch.dict(sys.modules, {"_isolated_worker.rpc": rpc}),
         patch("builtins.open", side_effect=AssertionError("must not read disk input")),
     ):
-        expected = {"module": "sample.exe", "input_fingerprint": ORIGINAL}
+        expected = {"module": "sample.exe", "input_fingerprint": ORIGINAL, "segments": 5}
         assert namespace["idb_identity_resource"]() == expected
         assert listener.operation_identity == {"pid": 42, **expected}
         namespace["read_input_fingerprint"] = lambda: REPLACEMENT

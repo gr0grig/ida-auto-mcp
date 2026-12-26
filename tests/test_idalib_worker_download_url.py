@@ -21,6 +21,7 @@ def stubbed_worker_env(monkeypatch):
     nalt = MagicMock()
     nalt.get_root_filename.return_value = "sample.bin"
     nalt.retrieve_input_file_sha256.return_value = bytes(range(32))
+    monkeypatch.setitem(sys.modules, "ida_segment", types.SimpleNamespace(get_segm_qty=lambda: 1))
     monkeypatch.setitem(sys.modules, "ida_nalt", nalt)
     monkeypatch.setitem(sys.modules, "idapro", idapro)
     monkeypatch.setitem(sys.modules, "ida_auto", MagicMock())

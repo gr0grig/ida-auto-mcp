@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-26
-Version: v1.26
+Version: v1.27
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -78,6 +78,13 @@ Fresh scans and whole summaries carry `history_compared` and optional `history_w
 
 For independent snapshots in default `all` mode, [verification](../../../src/ida_auto_mcp/tools/database.py) requires two successive idat opens of one disposable file under the original timeout. Both must match the source decompilation set and metadata. No replacement takes place on a second-open error. Sample and metadata modes retain a single successful open. See [publication regressions](../../../tests/test_audit_123.py).
 
-With `strict_legacy=false`, exact legacy component matches with missing global dependency evidence retain their prior visibility and contribute to `legacy_unverified`. Inspect the affected rows with `include_reviewed=true`. With `strict_legacy=true`, both [scan and summary](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reopen them. A whole-summary continuation binds this option. Changed legacy evidence with unverified globals always requires reconfirmation.
+With `strict_legacy=false`, exact legacy component matches with missing global dependency evidence retain their prior visibility and contribute to `legacy_unverified`. Inspect the affected rows with `include_reviewed=true`. With the default `strict_legacy=true`, both [scan and summary](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reopen them. A whole-summary continuation binds this option. Changed legacy evidence with unverified globals always requires reconfirmation.
 
 In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_manager.py) require readable root metadata. If the stored identity cannot be confirmed, the explicit close request is refused. The [worker](../../../src/ida_auto_mcp/idalib_worker.py) rechecks before packing on shutdown. A missing root blocks packing. A nonzero exit of an owned or persistent worker cannot confirm a successful save. The [Windows event handler](../../../src/ida_auto_mcp/idalib_win_close.py) retains a process handle to check the persistent worker’s exit status.
+
+## Follow-up verification in 1.27
+
+- [Function scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) repeat the first fresh inspection without a matching baseline. A failure from either inspection remains visible. Differing results mark the page partial and stay out of history. Explicit `verify_stability=false` skips the first-view repeat. Changes still trigger verification. A positive offset outside a completed selection is an error. This applies to finding offsets for functions, globals, unowned code and audit passes.
+- [Type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py) bind local selectors before editing. A second selection of the same storage ID in a function fails at that row. Normal atomic rollback rules still apply. Global readback includes `stored_type`. [Callback binding](../../../src/ida_auto_mcp/ida_mcp/callback_names.py) checks pointer modifiers and array dimensions against the parsed layout before reporting verified parameter names.
+- [Record protection](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) captures existing structure metadata before type replacement. A verified global resize applies only at the selected head with the observed declaration. A failed integrity postcondition also triggers undo for a protected type batch. [Saving](../../../src/ida_auto_mcp/ida_mcp/api_core.py) reports `integrity_warning` when the data audit is incomplete or detects mismatches. The save flag describes persistence. It cannot certify every layout.
+- [Snapshot checks](../../../src/ida_auto_mcp/tools/database.py) discard an invalid view before exit when segments, module, stored fingerprint or stable metadata are missing. [Live identity](../../../src/ida_auto_mcp/ida_mcp/api_resources.py) includes the segment count. Owned saving exits require a matching identity with segments.

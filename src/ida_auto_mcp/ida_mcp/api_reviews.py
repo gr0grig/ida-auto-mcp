@@ -299,7 +299,7 @@ class ReviewFilter:
         self.omitted = 0
         self.legacy_reopened = 0
         self.legacy_unverified = 0
-        self.strict_legacy = False
+        self.strict_legacy = True
         self.unreviewed_by_rule = {}
         self._by_scope = None
         for record in self.records.values():
@@ -378,10 +378,9 @@ class ReviewFilter:
                     dependencies = sorted(hex(ea) for ea in objects - callees)
                     self.cache["legacy_objects", entry] = dependencies
                 if dependencies is None or dependencies:
-                    # Do not silently drop old decisions whose full original
-                    # evidence still matches. Surface the missing coverage
-                    # separately. Strict callers can request reconfirmation.
-                    accepted = current == previous and not getattr(self, "strict_legacy", False)
+                    # Only explicit compatibility mode may omit an exact match
+                    # whose historical global dependencies cannot be verified.
+                    accepted = current == previous and not getattr(self, "strict_legacy", True)
                     if accepted:
                         self.legacy_unverified += 1
                     row["requires_reconfirmation"] = True

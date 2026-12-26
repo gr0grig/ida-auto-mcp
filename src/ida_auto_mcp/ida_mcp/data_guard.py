@@ -29,6 +29,12 @@ class _Created(ida_idp.IDB_Hooks):
         self.auto = set()
         self.draining = False
 
+    def changing_ti(self, ea, new_type, new_fnames):
+        # set_tinfo can replace the semantic UDT before ev_undefine.
+        # Save the original metadata while it is still available.
+        if ea not in self.records:
+            self.watch.ev_undefine(ea)
+
     def make_data(self, ea, flags, tid, length):
         try:
             self._make_data(ea, flags, tid, length)
@@ -68,6 +74,7 @@ class _Records(ida_idp.IDP_Hooks):
     def __init__(self):
         super().__init__()
         self.before = {}
+        self.typed = set()
         self.created = None
 
     def ev_undefine(self, ea):
@@ -84,7 +91,10 @@ class _Records(ida_idp.IDP_Hooks):
             # A script can clear semantic tinfo before undefining the
             # physical UDT. Retain the layout even in this order.
             tid = ida_nalt.get_strid(ea)
-            if not ida_nalt.get_tinfo(t, ea):
+            if ida_nalt.get_tinfo(t, ea) and t.is_udt() and t.get_size() == size:
+                self.typed.add(ea)
+            else:
+                t = ti.tinfo_t()
                 t.get_type_by_tid(tid)
             if t.is_udt() and t.get_size() == size:
                 comments = _comments(ea, size) if size <= 65536 else {}
@@ -196,23 +206,27 @@ def protect_records(call):
             try:
                 current = ti.tinfo_t()
                 actual = b.get_item_size(ea)
-                if actual >= size:
-                    struct = b.is_struct(b.get_flags(ea))
-                    typed = ida_nalt.get_tinfo(current, ea)
-                    same = typed and str(current) == name
-                    bad_layout = (b.get_item_head(ea) != ea or (typed and current.get_size() != actual)
-                                  or (same and (not struct or actual != size or ida_nalt.get_strid(ea) != tid)))
-                    if (not struct and not typed) or bad_layout or (ea in created.auto and not same):
-                        changed.append(dict(addr=hex(ea), type=name, declared=size, physical=actual,
-                                            restored=False, declaration_lost=not typed,
-                                            error="Replaced structure has inconsistent layout or lost its declaration"))
-                    continue
+                typed = ida_nalt.get_tinfo(current, ea)
+                same = typed and str(current) == name
+                struct = b.is_struct(b.get_flags(ea))
                 row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
-                if b.get_item_head(ea) != ea or not ida_nalt.get_tinfo(current, ea):
+                if b.get_item_head(ea) != ea or not typed:
+                    if not typed and struct and actual == size and ea not in watch.typed and b.get_item_head(ea) == ea:
+                        continue
                     changed.append(dict(row, declaration_lost=True, error="Original structure declaration lost"))
                     continue
-                if str(current) != name or current.get_size() != size:
-                    if ea in created.auto or current.get_size() != actual:
+                if not same or actual >= size:
+                    # Only exempt an explicitly requested, verified global.
+                    # Match the final declaration too, not just its width.
+                    requested = isinstance(result, list) and any(
+                        isinstance(r, dict) and r.get("addr") == hex(ea)
+                        and r.get("ok") and r.get("layout_matches")
+                        and r.get("declared_size") == actual and r.get("declaration_verified")
+                        and r.get("stored_type") == str(current) for r in result)
+                    bad_layout = (current.get_size() != actual
+                                  or (same and (not struct or actual != size or ida_nalt.get_strid(ea) != tid)))
+                    if bad_layout or (not same and not requested and
+                                      (ea in created.auto or not struct or not current.is_udt())):
                         changed.append(dict(row, error="Original declaration replaced or physical size inconsistent"))
                     continue
                 row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)

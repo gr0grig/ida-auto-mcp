@@ -389,7 +389,8 @@ class IdalibManager:
             # root metadata on the IDA thread before requesting a saving exit.
             expected = normalize_fingerprint(session.get("input_fingerprint"))
             actual = query_binary_identity(session["host"], session["port"], timeout=5)
-            if (not expected or not actual or normalize_fingerprint(actual.get("input_fingerprint")) != expected
+            if (not expected or not actual or actual.get("segments") == 0
+                    or normalize_fingerprint(actual.get("input_fingerprint")) != expected
                     or not actual.get("module") or actual["module"] != session.get("binary_name")):
                 return {"error": "Live worker identity is not confirmed. No close request sent."}
         elif proc is not None:

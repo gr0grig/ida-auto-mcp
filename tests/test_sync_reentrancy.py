@@ -439,3 +439,27 @@ def test_headless_python_cancellation_prefers_checkpoints(sync_mod, blocked):
     assert interrupted.is_set() == blocked
     event.clear()
     assert sync_mod.sync_wrapper(lambda: 42) == 42
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_protected_batch_never_started(sync_mod, cancel):
+    event = threading.Event()
+    event.transport_id = "ida-auto-" + "a" * 32 + "-1"
+    if cancel:
+        event.set()
+    sync_mod.get_current_cancel_event = lambda: event
+
+    @sync_mod.idasync
+    def set_type(edits, timeout_sec=1):
+        pytest.fail("A queued edit ran after its deadline")
+
+    edits = [{"preserve_locals": True}, {"preserve_locals": True}]
+    if cancel:
+        with pytest.raises(sync_mod.CancelledError):
+            set_type(edits)
+    else:
+        rows = set_type(edits=edits)
+        assert len(rows) == 2 and all(r["timed_out"] and r["applied_count"] == 0 for r in rows)
+    last, = sync_mod.operations_snapshot()["recent_type_operations"]
+    assert last["applied"] is False and last["total"] == 2 and last["applied_count"] == 0
+    assert last["timed_out"] and last["cancelled"] == cancel

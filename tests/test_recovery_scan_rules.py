@@ -25,7 +25,7 @@ def scanner(monkeypatch):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "Inspection":
             nodes.append(node)
-        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_data_audit_rows"):
+        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_data_audit_rows", "_check_finding_offset"):
             node.decorator_list = []
             nodes.append(node)
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
@@ -56,7 +56,7 @@ def test_resume_at_first_unfinished_function(scanner, kind):
 
     scanner["Inspection"].inspect = inspect
     if kind == "deadline":
-        scanner["time"].monotonic = lambda: len(attempted)
+        scanner["time"].monotonic = lambda: len(attempted) / 2  # two fresh inspections per new entry
     args = dict(addrs=["0x10", "0x20", "0x30"], timeout_sec=1)
     if kind == "cancel":
         with pytest.raises(Cancelled):
@@ -230,7 +230,7 @@ def test_pointer_roles_preserve_cast_type_and_require_saved_result():
 
 
 def test_fresh_change_triggers_recheck_only_for_changed_entry(scanner):
-    passes = iter(("before", "after", "different"))
+    passes = iter(("before", "before", "after", "different"))
     def inspect(self, use_cache):
         assert not use_cache
         self.cf = next(passes)
@@ -301,11 +301,11 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
     assert last["legacy_unverified"] == 2
     env["IDAError"] = ValueError
     with pytest.raises(ValueError,match="Selection"):
-        stats(kinds="names", whole=True, resume=first["resume"], strict_legacy=True)
+        stats(kinds="names", whole=True, resume=first["resume"], strict_legacy=False)
 
 
 def test_identical_ctree_with_different_findings_rechecks_and_rejects_stale_cursor(scanner):
-    evidence = iter(("before", "after", "after", "after"))
+    evidence = iter(("before", "before", "after", "after", "after"))
     def inspect(self, use_cache):
         self.cf = "constant"
         self.add("placeholder_name", self.ea, next(evidence))
@@ -348,3 +348,23 @@ def test_duplicate_entry_never_publishes_mixed_history(scanner):
     assert not scanner["_warm_state"].get("digests")
     check = scan(addrs=["0x40"],verify_stability=True)
     assert not check["changed_ctrees"] and not check["changed_findings"]
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_first_fresh_scan_checks_unstable_findings_and_failures(scanner, failure):
+    attempts = iter([1, 2])
+    def inspect(self, use_cache):
+        assert not use_cache
+        n = next(attempts)
+        self.cf = "constant"
+        self.add("placeholder_name", self.ea, "name" if failure else str(n))
+        if failure and n == 1:
+            return "transient decompilation failure"
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: cf
+    page = scanner["decomp_scan"](addrs=["0x40"])
+    assert page["partial"] and page["unstable_functions"] == ["0x40"]
+    assert bool(page["errors"]) == failure
+    if failure:
+        assert page["errors"][0]["error"] == "transient decompilation failure"
+    assert not scanner["_warm_state"].get("digests")

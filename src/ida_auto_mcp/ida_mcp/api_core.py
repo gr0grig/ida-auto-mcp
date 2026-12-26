@@ -952,6 +952,9 @@ def idb_save(
             result["data_integrity"] = _data_integrity()
         except Exception as exc:
             result["data_integrity"] = dict(complete=False, error=str(exc))
+        audit = result["data_integrity"]
+        if not audit.get("complete") or audit.get("mismatches"):
+            result["integrity_warning"] = "Saved with unverified data layouts. Inspect data_integrity before relying on this database."
     return result
 
 
@@ -993,7 +996,7 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
     exe = _executable(version, False)
     reference = (read_input_fingerprint(), ida_funcs.get_func_qty())
     module = ida_nalt.get_root_filename()
-    if not reference[0] or not module:
+    if not reference[0] or not (module or "").strip() or not ida_segment.get_segm_qty():
         raise ValueError("Missing source database identity. Snapshot was not written.")
     result = dict(ok=False, path=save_path, mode="copy")
     def check_destination():
@@ -1077,9 +1080,10 @@ def _save_database(path: str, *, create_dirs=False, timeout_sec=240, verify_deco
             # Both GUI and idalib own open working files. DBFL_KILL unlinks
             # sparse .id2 storage that later snapshots still need to pack.
             from ..identity import read_input_fingerprint
-            if not ida_nalt.get_root_filename() or not read_input_fingerprint():
+            if (not (ida_nalt.get_root_filename() or "").strip() or not read_input_fingerprint()
+                    or not ida_segment.get_segm_qty()):
                 return dict(ok=False, path=save_path, reason="empty_root",
-                            error="Root module or stored input digest is missing. Saving was blocked.")
+                            error="Root module, segments or stored input digest missing. Saving was blocked.")
             ok = bool(ida_loader.save_database(None, 0))
 
         result: dict = {
@@ -1173,7 +1177,7 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
         raise IDAError("Invalid save option or process ID")
     from ..identity import read_input_fingerprint
     def current_identity():
-        return ida_nalt.get_root_filename(), read_input_fingerprint()
+        return ida_nalt.get_root_filename(), read_input_fingerprint(), ida_segment.get_segm_qty()
 
     identity = current_identity() if save else _discard_target(expected_path, expected_pid)
     saved = _save_database("") if save else dict(ok=True,path=expected_path,mode="discard")

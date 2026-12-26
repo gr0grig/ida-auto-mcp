@@ -1,5 +1,6 @@
 """Isolate CLI startup. A worker only gets initialize until it answers."""
 from contextlib import suppress
+import errno
 import json
 import os
 import queue
@@ -93,7 +94,11 @@ def _handshake(proc, first, request_id, limit):
                         pipe.close()
 
     thread = threading.Thread(target=exchange, daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        # exchange() has not run. No initialize bytes have been sent.
+        raise BlockingIOError(errno.EAGAIN, "Cannot start initialize reader") from exc
     try:
         reply = done.get(timeout=_STARTUP_TIMEOUT)
     except queue.Empty:
@@ -122,6 +127,7 @@ def _start(options, first, limit):
                     and msg.get("method") == "initialize"
                     and type(msg.get("id")) in (str, int) and len(first) <= limit)
     cmd = [sys.executable, "-B", "-c", _WORKER, str(BASE_PACKAGE.parent), json.dumps(options)]
+    history = []
     for attempt, delay in enumerate((.1, .3, None), 1):
         proc = None
         evidence = None
@@ -172,6 +178,12 @@ def _start(options, first, limit):
                         info = json.load(f)
                     if isinstance(info, dict):
                         diagnostic.update(worker_stage=info.get("worker_stage"), worker_error=info.get("worker_error"))
+            if isinstance(exc, BlockingIOError) and isinstance(exc.__cause__, RuntimeError):
+                diagnostic.update(stage="reader_start", failure=type(exc.__cause__).__name__)
+            # Retain earlier phases even when the last failure is a timeout.
+            # Do not keep request data, exception messages or recursive history.
+            history.append(diagnostic.copy())
+            diagnostic["attempts"] = list(history)
             with suppress(Exception):
                 _record_failure(options, diagnostic)
             if not retry:

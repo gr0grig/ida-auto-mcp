@@ -65,7 +65,7 @@ class InstanceRouter:
                     pass
             edits = edits if isinstance(edits, list) else [edits]
             if any(isinstance(edit, dict) and edit.get("preserve_locals") for edit in edits):
-                return self._protected_request(method, params, started + seconds * 1_000_000_000)
+                return self._protected_request(method, params, started + seconds * 1_000_000_000, len(edits))
         return self._route(method, params)
 
     def _route(self, method, params, protected=None):
@@ -260,7 +260,7 @@ class InstanceRouter:
             raise RequestCancelledError("Request was cancelled before forwarding")
         return self._exchange(host, port, method, params, request_id, cancel_event)
 
-    def _protected_request(self, method, params, deadline):
+    def _protected_request(self, method, params, deadline, total):
         # The worker may hold the GIL inside a native SDK call. Bound the
         # router wait independently, leaving the socket owned by the sender.
         import queue
@@ -300,12 +300,14 @@ class InstanceRouter:
                 sent = token.sent
             if not sent:
                 return dict(error="Protected edit timed out before transmission.", status="timeout",
-                            operation_id=key, timed_out=True, pending=False, applied=False, ok=False)
+                            operation_id=key, total=total, applied_count=0, timed_out=True, pending=False, applied=False, ok=False)
             return dict(error="Protected edit deadline reached. Check operation_status before retrying.",
                         status="timeout", operation_id=key, request_id=request_id, timed_out=True,
-                        pending=True, partial=True, applied=None, rolled_back=None, ok=False)
+                        total=total, applied_count=None, pending=True, partial=True, applied=None, rolled_back=None, ok=False)
         if isinstance(result, Exception):
             raise result
+        if not token.sent and isinstance(result, dict) and result.get("timed_out") and not result.get("pending"):
+            result.update(operation_id=key, total=total, applied_count=0)
         return result
 
     def _exchange(self, host, port, method, params, downstream_id, cancel_event):

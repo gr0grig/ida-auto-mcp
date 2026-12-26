@@ -215,6 +215,17 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     absolute = int(match[2]) / 1e9 if match and match[2] and ff.__name__ == "set_type" else None
     outcome = dict(operation_id=operation_id, applied=None, rolled_back=None, status="interrupted")
 
+    if absolute is not None:
+        edits = ff.keywords.get("edits", ff.args[0] if ff.args else None)
+        if isinstance(edits, str):
+            import json
+            try:
+                edits = json.loads(edits)
+            except ValueError:
+                pass
+        queued = edits if isinstance(edits, list) else [edits]
+        outcome.update(total=len(queued), applied_count=None)
+
     timeout = timeout_override
     if timeout is None:
         timeout = _get_tool_timeout_seconds()
@@ -223,7 +234,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
         if _native_inflight.is_set():
             raise IDASyncError("Previous native cancellation still pending. Retry shortly.")
         if cancel_event.is_set():
-            outcome.update(status="cancelled_before_execution", applied=False)
+            outcome.update(status="cancelled_before_execution", applied=False, applied_count=0,
+                           cancelled=True, timed_out=absolute is not None and time.monotonic() >= absolute)
             raise CancelledError("Request was cancelled before execution")
         deadline = time.monotonic() + timeout if timeout > 0 else None
         if absolute is not None:
@@ -231,8 +243,10 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             # for rollback and transport. A wire deadline can only shorten it.
             deadline = min(deadline, absolute) - min(0.25, timeout * 0.15)
             if time.monotonic() >= deadline:
-                outcome.update(status="expired_in_queue", applied=False)
-                raise IDASyncError("Tool timed out before execution")
+                outcome.update(status="expired_in_queue", applied=False, applied_count=0,
+                               timed_out=True, cancelled=False)
+                return [dict(outcome, edit=edit, ok=False, pending=False, error="Tool timed out before execution")
+                        for edit in queued]
 
         # Never wait for a worker or invoke the SDK under a lock on the GUI
         # thread. In IDA 9.x a native cancellation can itself wait for UI.
@@ -344,7 +358,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             sys.setprofile(profilefunc)
             if getattr(ff, "__guard_records__", False):
                 from .data_guard import protect_records, _Created, _Records
-                hook_codes += (_Created.make_data.__code__, _Records.ev_undefine.__code__)
+                hook_codes += (_Created.make_data.__code__, _Created.changing_ti.__code__, _Records.ev_undefine.__code__)
                 _execution.protected_types = True
                 result = None
                 guard_failed = False
@@ -369,11 +383,15 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                     report = getattr(exc, "data_integrity", None)
                     raise
                 finally:
-                    if absolute is not None and isinstance(result, list) and result:
+                    integrity_failed = bool(report and (report.get("mismatches") or report.get("complete") is False))
+                    if ff.__name__ == "set_type" and isinstance(result, list) and result and (
+                            absolute is not None or any(r.get("undo_token") and r.get("edit", {}).get("preserve_locals")
+                                                       for r in result)):
                         rolled = all(row.get("rolled_back") for row in result)
                         applied = all(row.get("ok") for row in result)
                         token = result[0].get("undo_token")
-                        if token and (guard_failed or cancel_event.is_set() or time.monotonic() >= deadline):
+                        expired = deadline is not None and time.monotonic() >= deadline
+                        if token and (guard_failed or integrity_failed or cancel_event.is_set() or expired):
                             # Native type propagation runs after the transaction
                             # body and may consume the remaining deadline.
                             from .api_recovery import _undo
@@ -386,15 +404,27 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                                 row.pop("stored_signature", None)
                                 row.pop("undo_token", None)
                                 row.update(ok=False, rolled_back=rolled, applied=False if rolled else None,
-                                           timed_out=time.monotonic() >= deadline, status="interrupted",
-                                           partial=not rolled, error="Protected edit interrupted during type propagation")
+                                           timed_out=expired, status="integrity_failed" if integrity_failed else "interrupted",
+                                           partial=not rolled, error=("Protected edit failed integrity verification"
+                                               if integrity_failed else "Protected edit interrupted during type propagation"))
+                                if not rolled:
+                                    row["error"] += ". Rollback unconfirmed. Verify the database before retrying."
+                        # A protected batch commits or rolls back as a unit.
+                        # If undo failed, neither the count nor the affected
+                        # subset can be inferred from earlier per-row success.
+                        count = sum(r.get("applied") is not False for r in result)
                         outcome.update(status="rolled_back" if rolled else "applied" if applied else "check_required",
+                                       applied_count=0 if rolled else count if applied else None,
                                        applied=False if rolled else True if applied else None,
                                        rolled_back=True if rolled else False if applied else None,
                                        total=len(result), timeout_at=result[0].get("timeout_at"),
-                                       timed_out=bool(result[0].get("timed_out")),
+                                       timed_out=bool(expired or result[0].get("timed_out")),
                                        cancelled=bool(cancel_event.is_set() or result[0].get("cancelled")))
-                    if report and (report.get("mismatches") or report.get("complete") is False):
+                        if outcome["timed_out"]:
+                            for row in result:
+                                row.update(total=len(result), applied_count=outcome["applied_count"],
+                                           operation_id=operation_id)
+                    if integrity_failed:
                         outcome.update(status="integrity_failed", integrity_failed=True,
                                        mismatches=report.get("mismatches"), complete=report.get("complete"))
                         with _operations_lock:

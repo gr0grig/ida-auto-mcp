@@ -39,9 +39,10 @@ class EmptySnapshot(RuntimeError):
     """Repeatedly empty root in an unchanged packed database."""
 
 
-def _open_verified(idapro, path: Path) -> None:
+def _open_verified(idapro, path: Path) -> tuple[str, dict]:
     """Open on IDA's main thread before arming any save-on-exit handler."""
     import ida_auto
+    import ida_segment
     import ida_nalt
     from .identity import read_input_fingerprint
 
@@ -65,8 +66,8 @@ def _open_verified(idapro, path: Path) -> None:
                 raise RuntimeError("Initial autoanalysis interrupted")
             module = ida_nalt.get_root_filename()
             fingerprint = read_input_fingerprint()
-            if isinstance(module, str) and module.strip() and fingerprint:
-                return
+            if isinstance(module, str) and module.strip() and fingerprint and ida_segment.get_segm_qty():
+                return module, fingerprint
         except BaseException:
             idapro.close_database(save=False)
             raise
@@ -82,20 +83,23 @@ def _open_verified(idapro, path: Path) -> None:
         if _snapshot_stamp(path) != stamp:
             break
         logger.warning("Missing root metadata after attempt %d, reopening unchanged snapshot: %s", attempt, path)
-    raise RuntimeError(f"No valid module name and stored input fingerprint for {path}")
+    raise RuntimeError(f"No valid module name and stored input fingerprint or no segments for {path}")
 
 
-def _close_verified(idapro):
+def _close_verified(idapro, expected=None):
     """Do not repack a view that lost the identity validated on open."""
     save = False
     try:
         import ida_nalt
         from .identity import read_input_fingerprint
-        save = bool(ida_nalt.get_root_filename() and read_input_fingerprint())
+        import ida_segment
+        identity = (ida_nalt.get_root_filename(), read_input_fingerprint())
+        save = bool((identity[0] or "").strip() and identity[1] and ida_segment.get_segm_qty()
+                    and (expected is None or identity == expected))
     except Exception:
         logger.exception("Could not verify the root at shutdown")
     if not save:
-        logger.error("Missing root metadata at shutdown. Leaving the packed database untouched.")
+        logger.error("Missing or changed database identity at shutdown. Leaving the packed database untouched.")
         idapro.close_database(save=False)
         return False
     idapro.close_database()
@@ -165,7 +169,7 @@ def main() -> None:
 
     logger.info("Opening database: %s", resolved)
     try:
-        _open_verified(idapro, resolved)
+        opened_identity = _open_verified(idapro, resolved)
     except PackedConflict as exc:
         record_failure(exc)
         logger.error("%s", exc)
@@ -210,7 +214,7 @@ def main() -> None:
             return
         _closed = True
         try:
-            if _close_verified(idapro):
+            if _close_verified(idapro, opened_identity):
                 return
         except Exception:
             logger.exception("Could not close the IDB cleanly")

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-[Tools v1.26](.ssot/contracts/tool_contract.md) / [Routing v2.6](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.27](.ssot/contracts/tool_contract.md) / [Routing v2.7](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -238,10 +238,27 @@ The deleted chk.i64 and c1.i64 cannot establish a historical cause. The tests us
 
 On an isolated 9.5 RCA copy a raw idat process returned success with 14,110 functions and five segments but no module name or input SHA-256. After its ordinary saving exit, the next launch returned status 4 with “Database is empty”. This reproduces the failure sequence without establishing why IDA lost the root. A second raw sequence went through 40 opens without the fault. The [verification script](../src/ida_auto_mcp/tools/database.py) now requests discard on missing or unstable metadata. The [six-open test](../tests/test_review_10_cases.py) forces missing metadata on the fifth open, checks the packed hash and retries. The manager reports `empty_database` on explicit native evidence. Use a known good backup in that case. The plugin cannot prevent external scripts from saving an invalid view.
 
-To audit old name decisions, check `legacy_unverified` in both [scan and summary](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py). Exact old matches retain their visibility by default. Use `strict_legacy=true` to include unconfirmed global dependencies in the open findings. Keep the same mode for every page and resumed summary.
+To audit old name decisions, check `legacy_unverified` in both [scan and summary](../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py). Version 1.27 reopens old matches with unconfirmed global dependencies by default. Use `strict_legacy=false` to retain exact matches and count them in `legacy_unverified`. Keep the same mode for every page and resumed summary.
 
 A later [raw idat control](../tests/test_audit_123.py) reproduced the missing root on open 62 and status 4 on open 63. The isolated idat probe confirmed the specific empty database message. In guarded mode a missing root before an explicit headless close leaves the session open. A loss during exit blocks repacking and reports an unconfirmed save, including Windows persistent sessions closed by a different manager. The GUI checks the live root and digest again when dispatching a saving exit. A scheduled exit is still pending until the process has exited.
 
 ### Verification on IDA 9.5
 
 The [paired scan](../tests/test_review_followup.py) compared all 98 pages from the isolated GUI and IDA Library. All 3,904 functions and 29,862 findings matched, including evidence and review fields. The [full backup check](../tests/test_review_10_cases.py) compared all 3,904 functions on both consecutive idat launches. The [raw control](../tests/test_audit_123.py) observed the same empty-root failure again on the sixteenth successful launch followed by status 4. The guarded version preserved the packed hash and reopened cleanly. The raw control is deliberately limited to a private fixture copy.
+
+## 1.27 incident verification
+
+See the [tool contract](.ssot/contracts/tool_contract.md#follow-up-verification-in-127) and [protected edit routing](.ssot/contracts/routing_contract.md#request-cancellation).
+
+- **28 and 23.** The [RTTI regression](../tests/test_audit_127.py) replaces a 24-byte declaration with a temporary integer, splits the object and restores the original declaration. The test saves, reopens and checks the physical object. It also covers declaration loss, an equal-width replacement and an explicit global edit. The [global name test](../tests/test_review_10_cases.py) checks the expected integrity error during fixture preparation before applying the intended global type.
+- **7, 53 and 24.** The [callback and local tests](../tests/test_audit_127.py) read back parameter names, qualifiers, array dimensions and ABI registers after reopening. They also submit two local selectors for the same argument and verify the stored prototype.
+- **6, 11, 18 and 19.** First-time scans can take longer. Follow the returned cursors and preserve the review mode when resuming. Use `verify_stability=true` to force a second inspection on every fresh call. [Paired checks](../tests/test_review_followup.py) compare GUI results and IDA Library on independent copies. A previously omitted dependency cannot be reconstructed from a digest. Review it again to save a current signature.
+- **12 and 44.** The [snapshot tests](../tests/test_audit_127.py) exercise missing segments, whitespace-only names and invalid fingerprints. The [shutdown cases](../tests/test_audit_123.py) distinguish a refused close from identity loss during shutdown. External idat scripts must implement their own checks. Recreated snapshots cannot identify the cause of an earlier deleted file's failure.
+- **32 and 43.** [The CLI supervisor](../src/ida_auto_mcp/stdio_startup.py) records the sequence of failed initialization attempts even when stderr is discarded. A transient failure starting the reader is retryable before any tool work. [Fault tests](../tests/test_stdio_startup.py) cover successful recovery and exhaustion. Existing tool requests are never replayed.
+- **52.** On a pending timeout, match the operation ID before retrying. [Late completion tests](../tests/test_audit_123.py) check the actual stored prototype after undo, including a failed postcondition without an exception. IDA must return from a native call before Python can confirm an undo.
+
+### IDA 9.5 checks for 1.27
+
+On 2026-12-26 the offline suite passed 948 tests and skipped 1,062 environment-dependent cases. Separate incident runs passed 76 distinct headless scenarios and 12 distinct scenarios using an isolated Windows desktop. These totals count cases once per mode across the development runs. The installed 1.0 runtime was left in place.
+
+Two full fresh passes over the same copy each returned 32,414 findings for 3,904 functions under the new review defaults. The [cross-backend test](../tests/test_review_followup.py) compared all 98 pages on separate GUI and IDA Library copies. The [snapshot test](../tests/test_review_10_cases.py) verified every decompilation on both consecutive idat launches. The [SDK startup run](../tests/test_audit_123.py) completed 60 sessions. The bundled tool catalogue matched the live worker.

@@ -89,7 +89,7 @@ if not {first}: ida_nalt.del_tinfo(ea)""",
 
 
 @pytest.mark.parametrize(
-    "point", ["create", "invalidate", "finish", "propagation", "failed_propagation"]
+    "point", ["create", "invalidate", "finish", "propagation", "failed_propagation", "integrity_propagation"]
 )
 def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
     import os
@@ -107,6 +107,7 @@ def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
     module = worker / "ida_mcp" / "api_formats.py"
     source = module.read_text(encoding="utf-8")
     apply = {
+        "integrity_propagation": "        apply()",
         "failed_propagation": "        apply()",
         "propagation": "        apply()",
         "create": "        if checkpoint:",
@@ -138,7 +139,9 @@ def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
         assert sep
         guard.write_text(
             prefix
-            + "    if isinstance(result,list) and result and result[0].get('undo_token'):\n        import time\n        time.sleep(1.7)\n"
+            + "    if isinstance(result,list) and result and result[0].get('undo_token'):\n"
+            + ("        changed.append(dict(addr='0x10', restored=False))\n"
+               if point == "integrity_propagation" else "        import time\n        time.sleep(1.7)\n")
             + (
                 "        propagation=RuntimeError('injected interruption')\n"
                 if point == "failed_propagation"
@@ -167,14 +170,21 @@ def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
             allow_rename=True,
             caller_limit=0,
         )
+        if point == "integrity_propagation":
+            row, = c.call("set_type", edits=[edit], timeout_sec=60, max_output_chars=0)
+            assert not row["ok"] and row["rolled_back"] and row["applied"] is False, row
+            assert not row["timed_out"] and row["status"] == "integrity_failed"
+            assert row["data_integrity"]["mismatches"] == 1 and "undo_token" not in row
+            assert c.python(query) == before
+            status = c.call("operation_status")["recent_type_operations"][0]
+            assert status["integrity_failed"] and status["rolled_back"]
+            return
         start = time.monotonic()
-        result = c.server.router.route_request(
-            "tools/call",
-            dict(
-                name="set_type",
-                arguments=dict(instance_id=c.instance, edits=[edit], timeout_sec=1),
-            ),
-        )
+        reply = c.server.server.registry.methods["tools/call"](
+            name="set_type", arguments=dict(instance_id=c.instance, edits=[edit], timeout_sec=1))
+        assert reply["isError"]
+        result = reply["structuredContent"]
+        assert result["total"] == 1 and result["applied_count"] is None
         assert time.monotonic() - start < 1.5, result
         assert (
             result.get("pending") and result["timed_out"] and result["applied"] is None
@@ -193,6 +203,7 @@ def test_52_late_commit(point, copy_case, tmp_path, monkeypatch):
                 break
             time.sleep(0.1)
         assert late and late["rolled_back"] and late["applied"] is False, status
+        assert late["total"] == 1 and late["applied_count"] == 0 and late["timed_out"], late
         if point == "failed_propagation":
             assert (
                 late["integrity_failed"]
@@ -362,7 +373,7 @@ def test_32_sixty_stock_sdk_sessions(copy_case):
         asyncio.run(asyncio.wait_for(execute(), timeout=300))
 
 
-@pytest.mark.parametrize("stage", ["before_close", "during_exit"])
+@pytest.mark.parametrize("stage", ["before_close", "no_segments", "during_exit", "changed_digest"])
 @pytest.mark.parametrize("persistent", [False, True])
 def test_44_missing_root_on_owned_close(
     copy_case, tmp_path, monkeypatch, stage, persistent
@@ -382,14 +393,19 @@ def test_44_missing_root_on_owned_close(
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     marker = tmp_path / "missing_root"
-    if stage == "before_close":
+    if stage in ("before_close", "no_segments"):
         module = package / "ida_mcp" / "api_resources.py"
         key = '   result = {"module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint()}'
         hook = f"   import os\n   if os.path.exists({str(marker)!r}):\n       return dict(module=None,input_fingerprint=None)\n"
+        if stage == "no_segments":
+            key = '   result["segments"] = ida_segment.get_segm_qty()'
+            hook = f"   import os\n   if os.path.exists({str(marker)!r}):\n       return dict(result, segments=0)\n"
     else:
         module = package / "idalib_worker.py"
-        key = "        save = bool(ida_nalt.get_root_filename() and read_input_fingerprint())"
+        key = '        identity = (ida_nalt.get_root_filename(), read_input_fingerprint())'
         hook = f'        if Path({str(marker)!r}).exists():\n            raise OSError("test root lost at shutdown")\n'
+        if stage == "changed_digest":
+            hook = f'        if Path({str(marker)!r}).exists():\n            read_input_fingerprint=lambda: dict(algorithm="sha256",digest="11"*32)\n'
     code = module.read_text(encoding="utf-8")
     assert code.count(key) == 1
     module.write_text(code.replace(key, hook + key), encoding="utf-8")
@@ -413,7 +429,7 @@ def test_44_missing_root_on_owned_close(
         result = manager.close_session(iid)
         assert "error" in result and not result.get("ok"), result
         marker.unlink()
-        if stage == "before_close":
+        if stage in ("before_close", "no_segments"):
             assert manager.registry.get_instance(iid)
             assert (
                 c.python("print(idc.get_cmt(0x180014980,0))") == "test pending change"
@@ -425,7 +441,7 @@ def test_44_missing_root_on_owned_close(
             assert (
                 again.python("print(idc.get_cmt(0x180014980,0))")
                 == "test pending change"
-            ) == (stage == "before_close")
+            ) == (stage in ("before_close", "no_segments"))
     finally:
         marker.unlink(missing_ok=True)
         if persistent and manager.registry.get_instance(iid):
@@ -439,6 +455,7 @@ def test_19_summary_cache_and_legacy_resume(copy_case):
             instance_id=c.instance,
             kinds="local_name,argument_name",
             whole=True,
+            strict_legacy=False,
             count=2,
             addrs=["0x180059560", "0x18005f530", "0x180061bb0", "0x1800678b0"],
             timeout_sec=120,

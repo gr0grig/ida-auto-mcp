@@ -57,12 +57,16 @@ def test_guard_checks_replacement_even_when_physical_item_did_not_shrink():
     for name, size, expected in [
         ("S", 24, False),
         ("int", 4, False),
-        ("int[6]", 24, True),
+        ("int[6]", 24, False),
     ]:
         t.__str__.return_value = name
         t.get_size.return_value = size
         row = protect(lambda: dict(ok=True))
         assert row["ok"] is expected
+    explicit = dict(addr="0x10", ok=True, declared_size=24, stored_type="int[6]",
+                    layout_matches=True, declaration_verified=True)
+    assert protect(lambda: [explicit.copy()])[0]["ok"]
+    assert not protect(lambda: [dict(explicit, stored_type="long[6]")])[0]["ok"]
     data.create_struct.assert_not_called()
 
 
@@ -258,6 +262,7 @@ def test_native_empty_database_log_is_specific_even_with_valid_header(
         (None, None, False),
         ("x", None, False),
         (OSError(), {}, False),
+        ("   ", {"digest": "ok"}, False),
         ("x", {"digest": "ok"}, True),
     ],
 )
@@ -270,6 +275,7 @@ def test_shutdown_never_repacks_a_missing_root(monkeypatch, module, identity, sa
     worker = Mock()
     api = Mock()
     api.get_root_filename.side_effect = [module]
+    monkeypatch.setitem(sys.modules, "ida_segment", Mock(get_segm_qty=lambda: 1))
     monkeypatch.setitem(sys.modules, "ida_nalt", api)
     monkeypatch.setattr(metadata, "read_input_fingerprint", lambda: identity)
     idalib_worker._close_verified(worker)

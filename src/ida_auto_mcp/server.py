@@ -259,7 +259,7 @@ def _write_summary(name, value, limit, cache_id):
             meta["data_integrity"] = brief
             break
         item = {k: row[k] for k in ("ok", "status", "partial", "timed_out", "timeout_at", "rolled_back",
-                                     "rolled_back_by", "applied") if k in row}
+                                     "rolled_back_by", "applied", "applied_count", "operation_id") if k in row}
         item.update(truncated=True, cache_id=cache_id, data_integrity=brief)
         if row is value:
             return item
@@ -289,6 +289,7 @@ def _write_summary(name, value, limit, cache_id):
             if cause is not None:
                 meta.update(rolled_back=True, rolled_back_by=cause)
             if rows[0].get("timed_out"):
+                meta.update({k: rows[0][k] for k in ("applied_count", "operation_id") if k in rows[0]})
                 meta.update(timed_out=True, timeout_at=rows[0].get("timeout_at"),
                             rolled_back=rows[0].get("rolled_back", False))
             unsynced = sum(r.get("prototype_synced") is False for r in rows)
