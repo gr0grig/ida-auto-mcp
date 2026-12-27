@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.37
+Version: v1.38
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -52,6 +52,14 @@ This contract defines the central MCP server's tool schema federation and large-
 - Cache retrieval is performed via `get_cached_output` using offset/size.
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
+
+## Compact Python output
+
+- [Worker health](../../../src/ida_auto_mcp/ida_mcp/api_core.py) accepts `identity_only=true` to return the current IDB path, module, stored input fingerprint (nullable), bitness, image base, function count and analysis readiness. The default health reply is unchanged.
+- [Python evaluation](../../../src/ida_auto_mcp/ida_mcp/api_python.py) supports `json_result=true` for JSON values with string keys, finite numbers and at most 64 nesting levels. Tuples become arrays. Context objects are detached on the IDA thread. Conversion errors are reported in stderr after execution. Caller-supplied result fields do not determine [log failure status](../../../src/ida_auto_mcp/tools/debug_logs.py).
+- `if_digest="new"` requests a digest of result, stdout and stderr. On subsequent evaluations a matching output digest with empty stderr returns `unchanged=true` and the digest instead of those three fields. Changed output includes a new digest. Script errors remain visible. Evaluation runs on every call, including writes. Context IDs and data-integrity diagnostics remain outside the comparison. Neither option combines with checkpoints or save_as.
+- The [central server](../../../src/ida_auto_mcp/server.py) caches oversized replies and returns a compact reference for these output modes. Clients must read the cached data from offset zero before using that result as a baseline.
+- [Context tests](../../../tests/test_python_contexts.py) and [headless round trips](../../../tests/test_log_scenarios_live.py) check type preservation, errors, side effects, large results and cache recovery.
 
 ## Python Execution Contexts
 

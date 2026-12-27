@@ -148,10 +148,11 @@ def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=
     # Restrict other imports to IDA modules.
     allowed_prefixes = ("ida_", "idaapi", "idautils", "idc")
     if level != 0 or not any(module_name.startswith(p) for p in allowed_prefixes):
-        raise ImportError(
-            f"Module '{module_name}' is not allowed in py_eval. "
-            "Use IDA modules (ida_*, idaapi, idautils, idc), json, re or time. Pass input as data (mcp_data)."
-        )
+        hint = {
+            "collections": "For counts use counts[key] = counts.get(key, 0) + 1. For groups use groups.setdefault(key, []).append(value).",
+            "hashlib": "For stored input hashes call server_health(identity_only=true) via MCP.",
+        }.get(module_name, "Use IDA modules (ida_*, idaapi, idautils, idc), json, re or time. Pass input as data (mcp_data).")
+        raise ImportError(f"Module '{module_name}' is not allowed in py_eval. {hint}")
     try:
         return __import__(module_name, globals, locals, fromlist, level)
     except ImportError:
@@ -487,6 +488,36 @@ def _capture_print(*args, **kwargs):
     print(*args, **kwargs)
 
 
+def _json_value(value, depth=0):
+    """Detach results from the mutable Python context on IDA's thread."""
+    if depth > 64:
+        raise ValueError("JSON result exceeds 64 levels or contains a cycle")
+    if type(value) is dict:
+        if any(type(k) is not str for k in value):
+            raise ValueError("JSON result object keys must be strings")
+        return {k: _json_value(v, depth + 1) for k, v in value.items()}
+    if type(value) in (tuple, list):
+        return [_json_value(v, depth + 1) for v in value]
+    if type(value) is float:
+        import math
+        if not math.isfinite(value):
+            raise ValueError("JSON result requires finite numbers")
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
+    raise ValueError("Return JSON data instead of a native object")
+
+
+def _compare_output(result, previous):
+    # Compare output only after executing the script. Never memoize execution.
+    import hashlib
+    import json
+    raw = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    digest = hashlib.sha256(raw.encode("ascii")).hexdigest()
+    if previous == digest and not result["stderr"]:
+        return dict(unchanged=True, digest=digest)
+    return dict(result, digest=digest, unchanged=False)
+
+
 @tool
 @idasync
 @unsafe
@@ -500,9 +531,12 @@ def py_eval(
     checkpoint_action: Annotated[str, "resume continues completed batches. After an interrupted unit inspect side effects before retry (list only) or skip. restart explicitly repeats the entire script in the same context."] = "resume",
     batch_size: Annotated[int, "Checkpoint items per call (1..1000)"] = 100,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
+    json_result: Annotated[bool, "Return the final expression as native JSON. Use string keys and finite numbers."] = False,
+    if_digest: Annotated[str, "Use 'new' to fingerprint output. Pass a previous digest to omit identical result/stdout/stderr. Always executes code."] = "",
 ) -> dict:
     """Execute Python code in IDA context.
-    Returns dict with result/stdout/stderr.
+    Returns result/stdout/stderr unless unchanged=true. Use json_result for data instead of printing JSON.
+    Neither output option accepts checkpoint or save_as. A digest covers output only, not database state.
     Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
@@ -535,6 +569,11 @@ def py_eval(
 
     try:
         _output.stream = stdout_capture
+        if (json_result or if_digest) and (checkpoint or save_as):
+            raise ValueError("json_result and if_digest require a regular evaluation without checkpoint or save_as")
+        if if_digest and if_digest != "new":
+            if len(if_digest) != 64 or any(c not in "0123456789abcdef" for c in if_digest):
+                raise ValueError("if_digest must be 'new' or a previous lowercase output digest")
         if context_id:
             context = _get_python_context(context_id)
             context["last_used_at"] = time.time()
@@ -716,7 +755,9 @@ def py_eval(
                     summary["preview"] = _result_preview(value)
                 result_value = ""
             else:
-                result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
+                result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None, raw=json_result)
+                if json_result:
+                    result_value = _json_value(result_value)
         if context is not None:
             context["last_status"] = "ok"
 
@@ -726,10 +767,12 @@ def py_eval(
 
         result = {
             **({"summary": summary} if save_as else {}),
-            "result": result_value or "",
+            "result": result_value if json_result else result_value or "",
             "stdout": stdout_text,
             "stderr": stderr_text,
         }
+        if if_digest:
+            result = _compare_output(result, if_digest)
         if job:
             result.update(checkpoint=checkpoint, **_job_state(job),
                           complete=job["next_index"]==job["total"], processed=job["next_index"]-start)

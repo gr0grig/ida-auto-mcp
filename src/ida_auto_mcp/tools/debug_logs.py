@@ -172,7 +172,10 @@ def _failed(reply, tool=None):
             recovered = (item is verified and item.get("ok") is True
                          and type(item.get("attempts")) is int and item["attempts"] > 1)
             pending.extend(v for k, v in item.items() if isinstance(v, (list, dict))
-                           and not (recovered and k in {"first_attempt", "failed_attempts"}))
+                           and not (recovered and k in {"first_attempt", "failed_attempts"})
+                           # Arbitrary JSON returned by a script can contain
+                           # ordinary data keys such as "error" or "failed".
+                           and not (tool == "py_eval" and item is body and k == "result"))
     return False
 
 

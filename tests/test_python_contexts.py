@@ -131,3 +131,55 @@ def add_one(__mcp_tick__):
 add_one(__mcp_tick__)"""
     assert api.py_eval(code,context_id=token)["result"] == "42"
     assert api.py_eval("__mcp_tick__",context_id=token)["result"] == "41"
+
+
+@pytest.mark.parametrize("expr,expected", [
+    ("0", 0), ("False", False), ("None", None), ("[]", []), ("{}", {}),
+    ('{"text":"База 🎮","values":(1,2)}', {"text": "База 🎮", "values": [1, 2]}),
+])
+def test_json_result_retains_scalar_types_and_utf8(api, expr, expected):
+    value = api.py_eval(expr, json_result=True)
+    assert value["stderr"] == ""
+    assert type(value["result"]) is type(expected) and value["result"] == expected
+
+
+@pytest.mark.parametrize("code", [
+    "float('nan')", "{1:'a', '1':'b'}", "a=[]; a.append(a); a", "b'raw'", "lambda: 1",
+])
+def test_invalid_native_json_is_a_script_error(api, code):
+    assert "ValueError" in api.py_eval(code, json_result=True)["stderr"]
+
+
+def test_output_digest_never_caches_execution_or_hides_errors(api):
+    ctx = create(api)
+    def run(code, digest="new", **kw):
+        return api.py_eval(code, context_id=ctx, json_result=True, if_digest=digest, **kw)
+    first = run("count=0; a=[1]; a")
+    digest = first["digest"]
+    assert not first["unchanged"] and first["result"] == [1]
+    same = run("count+=1; a", digest)
+    assert same == dict(unchanged=True, context_id=ctx, digest=digest)
+    assert api.py_eval("count", context_id=ctx)["result"] == "1"
+    assert not run("print('new'); a", digest)["unchanged"]
+    other = run("a.append(2); a", digest)
+    assert not other["unchanged"] and first["result"] == [1] and other["result"] == [1, 2]
+    assert "AssertionError" in run("assert False", digest)["stderr"]
+    assert "if_digest" in run("count+=1", "invalid")["stderr"]
+    for kw in (dict(save_as="saved"), dict(checkpoint="pending")):
+        assert "regular evaluation" in run("count+=1", **kw)["stderr"]
+    assert api.py_eval("count", context_id=ctx)["result"] == "1"
+
+
+def test_repeated_stdout_comparison_is_opt_in(api):
+    code = "print('x'*40000)"
+    original = api.py_eval(code)
+    assert "digest" not in original and len(original["stdout"]) == 40001
+    full = api.py_eval(code, if_digest="new")
+    assert full["stdout"] == original["stdout"]
+    assert api.py_eval(code, if_digest=full["digest"]) == dict(unchanged=True, digest=full["digest"])
+
+
+def test_blocked_import_hints_keep_restrictions(api):
+    for name, hint in (("hashlib", "identity_only"), ("collections", "setdefault")):
+        error = api.py_eval(f"import {name}")["stderr"]
+        assert "not allowed" in error and hint in error

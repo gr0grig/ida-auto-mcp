@@ -740,6 +740,16 @@ class IdaAutoMcpServer:
 
                     if name == "decomp_scan" and isinstance(structured, dict) and "findings" in structured:
                         summary = _scan_summary(structured, max_output, cache_id, arguments.get("finding_offset", 0))
+                    elif (name == "py_eval" and isinstance(structured, dict)
+                          and (arguments.get("json_result") or arguments.get("if_digest"))
+                          and "data_integrity" not in structured):
+                        # A user mapping can contain thousands of keys. A
+                        # schema-preserving preview would repeat every key.
+                        summary = {k: structured[k] for k in ("digest", "unchanged", "context_id")
+                                   if k in structured}
+                        summary.update(truncated=True, cache_id=cache_id, total_chars=total_chars)
+                        if structured.get("stderr"):
+                            summary["stderr"] = structured["stderr"][-min(320, max_output):]
                     elif name == "recovery_stats" and isinstance(structured, dict):
                         summary = dict(partial=True, complete=False, truncated=True, cache_id=cache_id,
                                        coverage_warning="Read cache_id from offset 0 for complete counts and resume state.")

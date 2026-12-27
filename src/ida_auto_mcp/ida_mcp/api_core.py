@@ -589,10 +589,19 @@ def _build_health_payload() -> dict:
 
 @tool
 @idasync
-def server_health() -> dict:
+def server_health(
+    identity_only: Annotated[bool, "Return IDB path, stored input fingerprint, bitness, image base, function count and analysis readiness only"] = False,
+) -> dict:
     """Health/ready probe for MCP server and current IDB state. Returns
     plugin version, IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and
     strings cache state."""
+    if identity_only:
+        from ..identity import read_input_fingerprint
+        return dict(idb_path=idc.get_idb_path(), module=ida_nalt.get_root_filename(),
+                    input_fingerprint=read_input_fingerprint(),
+                    bits=64 if ida_ida.inf_is_64bit() else 32 if ida_ida.inf_is_32bit_exactly() else 16,
+                    image_base=hex(ida_nalt.get_imagebase()), function_count=ida_funcs.get_func_qty(),
+                    auto_analysis_ready=bool(ida_auto.auto_is_ok()))
     return _build_health_payload()
 
 

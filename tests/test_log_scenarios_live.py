@@ -42,3 +42,37 @@ def test_inferred_calls_and_group_preflight(build):
         assert stored() == "False"
         assert c.call("apply_call_types", addrs=[ea, ea], preview=False)["results"][0]["applied"]
         assert stored() == "True"
+
+
+def test_compact_identity_and_repeated_python_output(build):
+    import json
+    from test_debug_logs import policy, rows
+    with live_session(build("decomp_callsite")) as c:
+        identity = c.call("server_health", identity_only=True)
+        assert identity["module"] == "decomp_callsite.dll" and identity["bits"] == 32
+        assert identity["input_fingerprint"]["digest"] == c.python("print(ida_nalt.retrieve_input_file_sha256().hex())")
+        assert identity["function_count"] == int(c.python("print(ida_funcs.get_func_qty())"))
+        assert identity["auto_analysis_ready"] and "metadata_caches" not in identity
+        assert c.call("server_health")["status"] == "ok"
+
+        policy(c.server, action="enable", level="full", instance_id=c.instance)
+        code = "[{'error': 'ordinary data', 'name': ida_funcs.get_func_name(ida_funcs.getn_func(i).start_ea)} for i in range(10)]"
+        request = dict(code=code, json_result=True)
+        first = c.call("py_eval", if_digest="new", **request)
+        assert len(first["result"]) == 10 and not first["unchanged"]
+        repeat = c.call("py_eval", if_digest=first["digest"], **request)
+        assert repeat == {"unchanged": True, "digest": first["digest"]}
+        assert all(not e["failed"] for e in rows(c.server) if e["event"] == "response")
+        cap = c.call("py_eval", code="['Ж'*20000]", json_result=True, if_digest="new", max_output_chars=0)
+        assert cap["result"] == ["Ж"*20000]
+        same = c.call("py_eval", code="['Ж'*20000]", json_result=True, if_digest=cap["digest"])
+        assert same["unchanged"] and len(json.dumps(same)) < 128
+        large = c.call("py_eval", code="{str(i): i for i in range(4000)}", json_result=True,
+                       if_digest="new", max_output_chars=400)
+        assert large["truncated"] and len(large["digest"]) == 64 and len(json.dumps(large)) < 400
+        stored = c.server.server.registry.methods["tools/call"](
+            name="get_cached_output", arguments=dict(cache_id=large["cache_id"], offset=0, size=0))
+        data = json.loads(stored["structuredContent"]["chunk"])
+        assert len(data["result"]) == 4000 and data["digest"] == large["digest"]
+        c.call("py_eval", code="assert False", json_result=True, if_digest=cap["digest"])
+        assert rows(c.server)[-1]["failed"]

@@ -4816,7 +4816,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.\n    Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.\n    Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.\n    Use sorted(__builtins__) for available builtins. After edits use\n    ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id. Without data the script pauses at\n    loop boundaries before timeout or after batch_size iterations. Repeat until\n    complete. Native calls cannot pause midway. An interrupted generator cannot\n    resume. Avoid holding native objects across database edits. With list data only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Suppresses warning/info prompts and rejects interactive ask_* calls.\n    In GUI mode only known safe native warnings are auto-dismissed.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns result/stdout/stderr unless unchanged=true. Use json_result for data instead of printing JSON.\n    Neither output option accepts checkpoint or save_as. A digest covers output only, not database state.\n    Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.\n    Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.\n    Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.\n    Use sorted(__builtins__) for available builtins. After edits use\n    ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id. Without data the script pauses at\n    loop boundaries before timeout or after batch_size iterations. Repeat until\n    complete. Native calls cannot pause midway. An interrupted generator cannot\n    resume. Avoid holding native objects across database edits. With list data only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Suppresses warning/info prompts and rejects interactive ask_* calls.\n    In GUI mode only known safe native warnings are auto-dismissed.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4861,6 +4861,14 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900). Set explicitly for large jobs."
+        },
+        "json_result": {
+          "type": "boolean",
+          "description": "Return the final expression as native JSON. Use string keys and finite numbers."
+        },
+        "if_digest": {
+          "type": "string",
+          "description": "Use 'new' to fingerprint output. Pass a previous digest to omit identical result/stdout/stderr. Always executes code."
         }
       },
       "required": [
@@ -5923,7 +5931,12 @@
     "description": "Health/ready probe for MCP server and current IDB state. Returns\n    plugin version, IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and\n    strings cache state.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "identity_only": {
+          "type": "boolean",
+          "description": "Return IDB path, stored input fingerprint, bitness, image base, function count and analysis readiness only"
+        }
+      },
       "required": []
     },
     "outputSchema": {
