@@ -137,6 +137,13 @@ def _snapshot(call, iid):
     return identity, rows, skipped
 
 
+def plan_instances(plan_id):
+    """Return only the two routing IDs for a previously created transfer plan."""
+    with _lock:
+        plan = _plans.get(plan_id)
+        return (plan["source"], plan["target"]) if plan else ()
+
+
 def transfer(args, call):
     action = args.get("action", "match")
     if action == "match":

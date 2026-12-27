@@ -339,6 +339,7 @@ class McpServer:
         self._sse_connections: dict[str, _McpSseConnection] = {}
         self._sse_lock = threading.Lock()
         self._protocol_version = threading.local()
+        self.stdio_client = threading.local()
         self._enabled_extensions = threading.local()  # set[str] per request
         self._extensions_registry = extensions if extensions is not None else {}  # group -> set of tool names
 
@@ -491,10 +492,17 @@ class McpServer:
             with write_lock:
                 write_all(stdout, payload)
 
+        # Each shared-host client owns a separate stdio reader and pool.
+        connection = {"id": uuid.uuid4().hex, "prefix": getattr(stdin, "prefix", None)}
+
         def handle(request: bytes, *, initializing=False) -> None:
             phase = "initialize" if initializing else "request"
             try:
-                response = self.registry.dispatch(request)
+                self.stdio_client.connection = connection
+                try:
+                    response = self.registry.dispatch(request)
+                finally:
+                    del self.stdio_client.connection
                 phase += " write"
                 emit(response)
             except OSError as exc:
@@ -520,6 +528,11 @@ class McpServer:
             if "id" not in obj:
                 return True  # notification, including notifications/cancelled
             method = obj.get("method")
+            if method == "initialize":
+                params = obj.get("params")
+                info = params.get("clientInfo") if isinstance(params, dict) else None
+                if isinstance(info, dict) and isinstance(info.get("name"), str):
+                    connection["name"] = info["name"][:64]
             return method if method in ("initialize", "ping") else False
 
         executor = ThreadPoolExecutor(

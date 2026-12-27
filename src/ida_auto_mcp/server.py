@@ -24,7 +24,7 @@ from .router import InstanceRouter
 from .health import cleanup_stale_instances, rediscover_instances
 from . import __version__
 from .idalib_manager import IdalibManager
-from .tools import management, idalib as idalib_tools, similarity, database
+from .tools import management, idalib as idalib_tools, similarity, database, debug_logs
 from .cache import get_cache, DEFAULT_MAX_OUTPUT_CHARS
 
 # Last readable installed catalogue, retained across incomplete updates.
@@ -416,6 +416,7 @@ class IdaAutoMcpServer:
         """
         self.registry = InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
+        self.debug_logs = debug_logs.DebugLogs(self.registry)
         self.server = McpServer(
             "ida-auto-mcp", version=__version__, instructions=_SERVER_INSTRUCTIONS
         )
@@ -500,6 +501,11 @@ class IdaAutoMcpServer:
             """Route tool call to appropriate handler."""
             if arguments is None:
                 arguments = {}
+
+            if name == "debug_logs":
+                result = self.debug_logs.configure(arguments, self.server.stdio_client)
+                return {"content": [{"type": "text", "text": _json_text(result)}],
+                        "structuredContent": result, "isError": "error" in result}
 
             # Management tools (local)
             if name == "list_instances":
@@ -780,6 +786,9 @@ class IdaAutoMcpServer:
                     unregister_pending_request(request_id, event)
 
         self.server.registry.methods["tools/call"] = cancellable_tools_call
+        self.server.registry.dispatch = self.debug_logs.wrap(
+            self.server.registry.dispatch, self.server.stdio_client
+        )
 
     def _analysis_incomplete(self, instance_id: str | None) -> bool:
         """Whether the instance is still auto-analysing.
@@ -1007,6 +1016,7 @@ class IdaAutoMcpServer:
 
     def _build_tool_cache(self, *, discover=True) -> int:
         cache = copy.deepcopy(database.SCHEMAS)
+        cache["debug_logs"] = copy.deepcopy(debug_logs.SCHEMA)
 
         # Add management tools
         cache["list_instances"] = {

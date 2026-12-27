@@ -1,6 +1,6 @@
 # Tool Reference
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 [Documentation index](README.md) · [All tools by task](tool-index.md) · [Session checklist](recovery-workflows.md#session-checklist)
 
@@ -21,6 +21,28 @@ For `declare_type`, pass a complete declaration as a string, including any comma
 For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"typedef int (__cdecl *ForwardHandler)(...);"}`. This selects IDA's registered C++ parser for the supplied blocks. Omitting `language` uses the existing C declaration parser.
 
 `enum_upsert` accepts a signed value or its unsigned bit pattern at the enum's width. For example, repeating a 16-bit member with value `-2` or `65534` returns `skipped`. A different value for the same name returns a conflict. [Implementation](../src/ida_auto_mcp/ida_mcp/api_types.py)
+
+## Session logging
+
+`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.30](.ssot/contracts/tool_contract.md#session-logging).
+
+| Goal | Arguments for `debug_logs` |
+| --- | --- |
+| Check global settings and the current file path | `{}` |
+| Record every MCP request and reply for one IDA | `{"action":"enable","instance_id":"abcd","level":"full"}` |
+| Check the effective level of one IDA | `{"action":"status","instance_id":"abcd"}` |
+| Collect failure summaries across the registry | `{"action":"enable","scope":"global","level":"errors"}` |
+| Log metadata for all connections | `{"action":"enable","scope":"global","level":"normal"}` |
+| Include full requests, replies and protocol notifications globally | `{"action":"enable","scope":"global","level":"full"}` |
+| Exclude one IDA even while global logging is enabled | `{"action":"disable","instance_id":"abcd"}` |
+| Restore the global setting for one IDA | `{"action":"inherit","instance_id":"abcd"}` |
+| Stop all logging and clear overrides | `{"action":"disable","scope":"global"}` |
+
+The result includes `directory`, `file` and `session_id`. On Windows the default registry uses `%LOCALAPPDATA%\ida-auto-mcp\logs\YYYY-MM-DD\<session_id>.jsonl`. A custom registry uses `<registry-file>.logs` alongside the registry. A file appears on the first recorded event. Open UTF-8 JSONL in a text editor, or follow it with `Get-Content -LiteralPath 'PATH_FROM_FILE' -Encoding utf8 -Wait`. Dates are UTC.
+
+**Full capture can contain source code, database content, credentials and other sensitive values.** Use it only with trusted clients. Files stay on disk until you remove them. Check available space and disable capture when finished. Log settings affect other clients using the same registry. A connection is a transport session. A chat may start multiple connections.
+
+Pair `request` and `response` records by `call`. Read the JSON-RPC object in `payload`. Notifications have no reply. A large result paginated by MCP appears as its original preview followed by the chunks the client actually requested. File-backed inputs appear as the client sent them. No extra reads of files or cache pages are performed to populate the log.
 
 ## Recovery tools
 

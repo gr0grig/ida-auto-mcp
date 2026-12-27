@@ -1,16 +1,17 @@
 # Tool index by task
 
-Last updated: 2026-12-25
+Last updated: 2026-12-27
 
 [Documentation index](README.md) · [Examples and parameters](tools.md) · [Recovery workflows](recovery-workflows.md)
 
-The [server](../src/ida_auto_mcp/server.py) advertises **145 bundled tools** without IDA Library and **149** when it detects the library. These totals include the same 128 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
+The [server](../src/ida_auto_mcp/server.py) advertises **146 bundled tools** without IDA Library and **150** when it detects the library. These totals include the same 128 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
 
 ## Central server
 
 | Task | Tools |
 | --- | --- |
 | Sessions and readiness | `list_instances`, `instance_register`, `gui_open`, `gui_reopen`, `idb_verify`, `analysis_wait` |
+| [Session logging](tools.md#session-logging) | `debug_logs` |
 | Instructions and output | `get_instructions`, `refresh_tools`, `list_cached_outputs`, `get_cached_output`, `decompile_to_file` |
 | Build comparison and transfer | `compare_binaries`, `index_functions`, `index_status`, `similar_functions`, `compare_functions`, `transfer_functions` |
 | IDA Library only | `idalib_open`, `idalib_list`, `idalib_status`, `idalib_close` |

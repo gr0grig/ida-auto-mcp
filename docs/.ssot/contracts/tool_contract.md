@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.29
+Version: v1.30
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -101,3 +101,10 @@ In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_m
 - [Metadata caches](../../../src/ida_auto_mcp/ida_mcp/api_core.py) compare IDA's database change counter before serving a cached view or its health status. A changed counter invalidates strings, functions, function queries and globals even without an IDB notification. Each view is rebuilt on demand.
 - [Record integrity](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports an unverified replacement of a monitored UDT with another UDT even when the new physical size matches the new declaration. The example includes the previous type and `current_type` when available. A verified global type request must match the final address, type and size. An explicit Python write can remain in the database after `integrity_failed`.
 - [Opening evidence](../../../src/ida_auto_mcp/identity.py) recognizes short uncompressed IDA 9.5 IDA2 payloads with the known header layout. [idalib_open](../../../src/ida_auto_mcp/idalib_manager.py) returns `truncated_payload` with zero worker attempts and [idb_verify](../../../src/ida_auto_mcp/tools/database.py) reports zero native opens for this condition. The check is a lower bound. Compressed payloads and other layouts still require native verification.
+
+## Session logging
+
+- The [central server](../../../src/ida_auto_mcp/server.py) exposes `debug_logs` without an IDA worker. [Settings](../../../src/ida_auto_mcp/tools/debug_logs.py) are opt-in and persist per registry. Global mutations require `scope="global"`. A single registration override takes precedence until `inherit`, a new registration, or global disable. Multi-target calls use the least verbose applicable level. Global protocol and management calls use the global level.
+- `enable` defaults to `normal` metadata summaries. `errors` filters these to failed requests. `full` records complete JSON-RPC objects at dispatch and return, including error payloads. Scope and level are checked again before each append. Disabling capture may leave an outstanding request without a reply in the file. The initiating enable call occurs before recording starts.
+- Each [stdio connection](../../../src/ida_auto_mcp/vendor/zeromcp/mcp.py) receives a random identifier. Shared connections retain their client-visible request IDs. A logging failure must never replay a request or replace its response. The current server reports a write failure as `last_log_error` in the next status response. Logs are local and have no automatic deletion.
+- [Transport tests](../../../tests/test_debug_logs.py) cover shared clients, cancellation and filtering. [Worker tests](../../../tests/test_debug_logs_live.py) compare the actual JSON-RPC objects with the recorded requests, error replies and cached output.

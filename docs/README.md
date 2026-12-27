@@ -1,6 +1,6 @@
 # ida-auto-mcp documentation
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ## Start here
 
@@ -18,6 +18,8 @@ Last updated: 2026-12-26
 See [saving, backups and reconnection](recovery-workflows.md#session-checklist) and [startup troubleshooting](troubleshooting.md#database-startup) before reopening an unresponsive database.
 
 ## Find a tool or workflow
+
+- [Debug MCP requests and responses](tools.md#session-logging) with the opt-in `debug_logs` tool.
 
 - [GitHub updates and hot reload](updates.md)
 - [All bundled tools by task](tool-index.md) and [parameters, examples and limits](tools.md)
