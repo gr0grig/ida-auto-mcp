@@ -611,3 +611,61 @@ def test_identical_key_consistent_across_competing_servers(setup, tmp_path):
     assert list(saved["databases"]) == [status["idb_path"]]
     final = saved["databases"][status["idb_path"]]
     assert all(policy(server, instance_id=a)["level"] == final for server in servers)
+
+
+@pytest.mark.parametrize("target", ["explicit", "implicit"])
+def test_locked_registry_logs_the_actual_routing_failure(setup, monkeypatch, target):
+    from ida_auto_mcp.router import InstanceRouter
+    from ida_auto_mcp.filelock import FileLockTimeout
+
+    s, a, _ = setup
+    s.router = InstanceRouter(s.registry)
+    policy(s, action="enable", scope="global", level="full")
+    message = request("py_eval", seq=43, code="x=1", **({"instance_id": a} if target == "explicit" else {}))
+    blocked = []
+
+    def contention(lock):
+        assert lock.lock_path == s.registry.lock_path
+        blocked.append(True)
+        raise FileLockTimeout("registry unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(s.registry, "_cached_data", None)
+        m.setattr(s.registry, "_load", Mock(side_effect=OSError("test read failure")))
+        m.setattr(FileLock, "acquire", contention)
+        reply = send(s, message)
+    assert reply["result"]["structuredContent"]["reason"] == "lock_timeout"
+    assert [r["payload"] for r in rows(s)] == [message, reply]
+    assert rows(s)[1]["failed"] and not s.debug_logs.last_error
+    assert len(blocked) == 1
+
+
+@pytest.mark.parametrize("target", ["explicit", "implicit", "gallery"])
+def test_unreadable_registry_does_not_expose_excluded_calls(setup, monkeypatch, target):
+    s, a, _ = setup
+    policy(s, action="enable", scope="global", level="full")
+    policy(s, action="disable", instance_id=a)
+    before = rows(s)
+    message = request("py_eval", code="hidden", **({"instance_id": a} if target == "explicit" else {}))
+    if target == "gallery":
+        message = request("similar_functions", scope="all", instance_id=a)
+        monkeypatch.setattr(similarity, "dispatch", lambda *args: {"private": "hidden"})
+    with monkeypatch.context() as m:
+        m.setattr(s.registry, "_cached_data", None)
+        m.setattr(s.registry, "_load", Mock(side_effect=OSError("test read failure")))
+        # Simulate a successful route despite unavailable diagnostic metadata.
+        m.setattr(s.registry, "get_active", lambda: a)
+        result = send(s, message)
+    assert "result" in result and not result["result"]["isError"], result
+    assert rows(s) == before and not s.debug_logs.last_error
+
+
+def test_global_settings_remain_available_when_registry_is_busy(setup, monkeypatch):
+    s, _, _ = setup
+    with monkeypatch.context() as m:
+        m.setattr(s.registry, "_cached_data", None)
+        m.setattr(s.registry, "_load", Mock(side_effect=OSError("test read failure")))
+        enabled = policy(s, action="enable", scope="global", level="full")
+        assert enabled["registry_unavailable"] and enabled["level"] == "full"
+        assert not policy(s, action="disable", scope="global")["enabled"]
+    assert not s.debug_logs.config.exists()

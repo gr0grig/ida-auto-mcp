@@ -658,11 +658,11 @@ class IdaAutoMcpServer:
                     except (ValueError, OSError, RecursionError) as exc:
                         return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
                 # Snapshot the database before the call can close its worker.
+                owners = self.registry.peek_instances() or {}
                 owner_id = arguments.get("instance_id")
                 if not owner_id:
-                    ids = self.registry.list_instances()
-                    owner_id = next(iter(ids)) if len(ids) == 1 else "unknown"
-                owner_path = (self.registry.get_instance(owner_id) or {}).get("idb_path") if isinstance(owner_id, str) else None
+                    owner_id = next(iter(owners)) if len(owners) == 1 else "unknown"
+                owner_path = owners.get(owner_id, {}).get("idb_path") if isinstance(owner_id, str) else None
                 ida_response = self.router.route_request("tools/call", {
                     "name": name,
                     "arguments": arguments

@@ -387,6 +387,13 @@ class InstanceRegistry:
         """
         return self._snapshot()["instances"].get(instance_id)
 
+    def peek_instances(self) -> dict[str, dict[str, Any]] | None:
+        """Best-effort metadata for diagnostics only. Never lock, repair or route from this view."""
+        try:
+            return self._load(read_only=True)["instances"]
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return None
+
     def list_instances(self) -> dict[str, dict[str, Any]]:
         """List all registered instances.
 

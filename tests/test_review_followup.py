@@ -91,6 +91,11 @@ def test_context_after_failed_read(copy_case):
             c.call("py_eval", code="x=77;print(x)", context_id=ctx)["stdout"].strip()
             == "77"
         )
+        # This private registry is deliberately unreadable during request 43.
+        # Full capture must still record the actual routing failure once.
+        trace = c.server.debug_logs
+        enabled = trace.configure(dict(action="enable", scope="global", level="full"), None)
+        assert enabled["ok"], enabled
         with (
             FileLock(c.server.registry.lock_path),
             patch.object(
@@ -115,6 +120,16 @@ def test_context_after_failed_read(copy_case):
                 }
             )
             assert "lock_timeout" in str(result)
+        pair = [
+            event
+            for path in trace.root.glob("*/" + enabled["session_id"] + ".jsonl")
+            for event in map(json.loads, path.read_text(encoding="utf-8").splitlines())
+            if event["payload"].get("id") == 43
+        ]
+        assert [event["event"] for event in pair] == ["request", "response"]
+        assert pair[0]["payload"]["params"]["arguments"]["code"] == "x=1"
+        assert pair[1]["failed"] and pair[1]["payload"] == result
+        assert pair[0]["call"] == pair[1]["call"] and not trace.last_error
         for i in range(2):
             assert (
                 c.call("py_eval", code="print(x)", context_id=ctx, timeout_sec=10)[

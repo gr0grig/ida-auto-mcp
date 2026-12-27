@@ -352,9 +352,12 @@ class DebugLogs:
                 result["inherited"] = key not in databases
             else:
                 result["databases"] = databases.copy()
+                instances = self.registry.peek_instances()
+                if instances is None:
+                    result["registry_unavailable"] = True
                 result["overrides"] = {
                     id_: databases[db]
-                    for id_, info in self.registry.list_instances().items()
+                    for id_, info in (instances or {}).items()
                     if (db := _database(info.get("idb_path"))) in databases
                 }
             if self.last_error:
@@ -379,16 +382,21 @@ class DebugLogs:
                 return (), ()
             iid, path = owner
             if not path and iid and iid != "unknown":
-                path = (self.registry.get_instance(iid) or {}).get("idb_path")
+                path = (self.registry.peek_instances() or {}).get(iid, {}).get("idb_path")
             return ((iid,) if iid else ()), (_database(path),)
-        ids = self._targets(tool, args)
-        return ids, tuple(_database((self.registry.get_instance(i) or {}).get("idb_path")) for i in ids)
+        # Only the router may wait for registry recovery. An unknown owner
+        # applies the strictest configured level, including any exclusions.
+        instances = self.registry.peek_instances() if tool else {}
+        ids = self._targets(tool, args, instances or {})
+        if instances is None:
+            return ids, (None,)
+        return ids, tuple(_database(instances.get(i, {}).get("idb_path")) for i in ids)
 
-    def _targets(self, tool, args):
+    def _targets(self, tool, args, instances):
         if tool == "similar_functions":
             targets = [args.get("instance_id")]
             if args.get("scope") == "all":
-                targets.extend(self.registry.list_instances())
+                targets.extend(instances)
             elif args.get("scope") == "instances":
                 targets.extend(args.get("instances") or [])
         elif tool == "compare_functions":
@@ -427,8 +435,7 @@ class DebugLogs:
         ):
             return known
         # Older clients may omit the only registered target.
-        ids = self.registry.list_instances()
-        return tuple(ids) if len(ids) == 1 else ()
+        return tuple(instances) if len(instances) == 1 else ()
 
     def _write(self, path, record, settings, connection):
         text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
