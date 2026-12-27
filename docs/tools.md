@@ -24,7 +24,7 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Session logging
 
-`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.34](.ssot/contracts/tool_contract.md#session-logging).
+`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.36](.ssot/contracts/tool_contract.md#session-logging).
 
 | Goal | Arguments for `debug_logs` |
 | --- | --- |
@@ -41,6 +41,10 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 | Stop all logging and clear overrides | `{"action":"disable","scope":"global"}` |
 
 For multiple clients, start a [shared local host](cli.md#shared-local-host) and use `--connect` for each client. Run `debug_logs` on any connection. The same `server_pid` and distinct `session_id` values confirm that the clients use one server with separate journals. IDA workers do not need to be restarted.
+
+If the log contains only discovery traffic, check `debug_logs` in the client doing the work. An already running server keeps its original code after an update. Reconnect that client to load the updated stdio server. Existing IDA databases can stay open.
+
+A [worker started with 1.36 or later](../src/ida_auto_mcp/tools/debug_logs.py) also logs direct tool calls and calls from older routers to `worker-<uuid>.jsonl` in the same directory. Check `source="worker"` and `instances`. These files group downstream requests by IDA listener, possibly from several chats. The worker sees only the forwarded arguments and replies. Hot replacement of individual tools keeps the existing listener. A 1.36 central server marks its traffic so the worker skips it. Earlier servers that already log without this marker can produce both traces until reconnected. If neither endpoint has logging support, reconnect the central client first.
 
 The server returns `settings_file`, normally `%USERPROFILE%\.ida-mcp\instances.json.debug.json` on Windows. The global status lists saved overrides by path in `databases` and current registrations in `overrides`. If `registry_unavailable` is true, use `databases` to inspect saved settings while IDA registrations are unavailable. A database keeps its level across restarts. Use the registered path returned by the tool. A different directory or renamed file has a separate setting. A replacement at the same path inherits the saved setting. For a raw input opened by IDA Library the registered path can be the input file.
 
@@ -162,7 +166,7 @@ The [worker](../src/ida_auto_mcp/idalib_worker.py) disables tools marked unsafe 
 
 Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open. The [worker](../src/ida_auto_mcp/ida_mcp/api_core.py) stages each copy and checks it with the matching idat before replacing an older backup. Review verification and data_integrity. Reserve enough time for a second process to open the file. See [recovery changes](recovery-10.md) for automatic protection of physical structures during type propagation.
 
-The default `verify_decompilation="all"` needs two complete comparisons. If autoanalysis changes the function set during preparation, wait for analysis to finish and start a fresh strict save. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.34](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
+The default `verify_decompilation="all"` needs two complete comparisons. If autoanalysis changes the function set during preparation, wait for analysis to finish and start a fresh strict save. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.36](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
 
 In the [compiler tests](../tests/test_decomp_scan_gui.py), the harness marks inferred declarations as explicit on disposable fixtures to keep recursive type inference from changing them between visits. It checks type equality when doing this. The [save command](../src/ida_auto_mcp/ida_mcp/api_core.py) never promotes these declarations itself. A passing negative test establishes refusal and original IDB persistence only.
 

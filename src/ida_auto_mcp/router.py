@@ -38,6 +38,7 @@ class InstanceRouter:
             registry: The instance registry
         """
         self.registry = registry
+        self.central_logging = False
         self._binary_path_cache: dict[str, tuple[tuple, dict, float]] = {}
         self._cache_lock = threading.Lock()
         self._cache_timeout = 5.0  # seconds
@@ -351,7 +352,12 @@ class InstanceRouter:
                     return dict(error="Protected edit timed out before transmission.", status="timeout",
                                 timed_out=True, pending=False, applied=False, ok=False)
             phase = "send"
-            conn.request("POST", "/mcp", request_body, {"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if self.central_logging:
+                # The central policy covers the entire request, including
+                # excluded multi-database calls and their nested operations.
+                headers["X-IDA-MCP-Logging"] = "central"
+            conn.request("POST", "/mcp", request_body, headers)
             phase = "response"
             response = conn.getresponse()
             response_data = json.loads(response.read().decode())

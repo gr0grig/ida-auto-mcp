@@ -1,4 +1,4 @@
-"""Opt-in, per-connection MCP diagnostics for the central stdio server."""
+"""Central session diagnostics and a fallback for unmarked worker calls."""
 
 import json
 import os
@@ -23,7 +23,8 @@ SCHEMA = {
         "or scope='global' for this registry. "
         "enable sets level (default normal), disable stops recording, inherit clears one override. "
         "Global disable clears all overrides unless keep_overrides=true. Full logs complete requests and responses including "
-        "code, secrets and database contents, without truncation or automatic deletion."
+        "code, secrets and database contents, without truncation or automatic deletion. "
+        "Direct and legacy tool requests can appear in separate worker-*.jsonl files in directory."
     ),
     "inputSchema": {
         "type": "object",
@@ -508,9 +509,10 @@ class DebugLogs:
                     }
                 frame = parsed if isinstance(parsed, dict) else {}
                 tool, args = _tool(frame)
-                targets, keys = self._scope(frame, tool, args, conn)
+                scope = self._scope(frame, tool, args, conn)
+                targets, keys = scope or ((), ())
                 settings = dict(settings, _keys=keys)
-                level = self._effective(settings, keys)
+                level = self._effective(settings, keys) if scope is not None else "off"
                 if level != "off":
                     start = time.monotonic()
                     now = _now()
@@ -525,6 +527,8 @@ class DebugLogs:
                         instances=targets,
                         level=level,
                     )
+                    if conn.get("source"):
+                        base["source"] = conn["source"]
                     if level == "full":
                         self._write(
                             path,
@@ -538,7 +542,7 @@ class DebugLogs:
                             conn,
                         )
                 # Even an excluded target must suppress its cancellation notification.
-                if tool and isinstance(frame.get("id"), (int, str)):
+                if tool and client is not None and isinstance(frame.get("id"), (int, str)):
                     with self.pending_lock:
                         self.pending[frame["id"]] = (targets, keys)
                         registered = True
@@ -576,3 +580,35 @@ class DebugLogs:
                         self.last_error = str(exc)
 
         return logged
+
+
+class WorkerDebugLogs(DebugLogs):
+    """Observe only tool calls that arrived without a central logging owner."""
+
+    def __init__(self, registry, port):
+        super().__init__(registry)
+        self.port = port
+        # A listener can serve multiple older clients. Never impersonate a
+        # client session or mix its request IDs with the central pending map.
+        self.fallback.update(source="worker", id="worker-" + self.fallback["id"])
+
+    def _scope(self, frame, tool, args, connection):
+        if not tool:
+            return None
+        # Do not trust caller-supplied paths or IDs. HTTP handlers cannot
+        # query IDA's SDK, including while a foreground SDK call is running.
+        owners = [
+            (iid, _database(info.get("idb_path")))
+            for iid, info in (self.registry.peek_instances() or {}).items()
+            if info.get("pid") == os.getpid() and info.get("port") == self.port
+        ]
+        if len(owners) != 1 or not owners[0][1]:
+            return None
+        iid, key = owners[0]
+        return (iid,), (key,)
+
+
+def worker_observer(dispatch, port):
+    from ..registry import InstanceRegistry
+
+    return WorkerDebugLogs(InstanceRegistry(), port).wrap(dispatch, None)

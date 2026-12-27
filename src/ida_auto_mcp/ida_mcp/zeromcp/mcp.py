@@ -243,6 +243,12 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
             with self.mcp_server._sse_lock:
                 self.mcp_server._sse_connections.pop(conn.session_id, None)
 
+    def _dispatch_post(self, body):
+        observer = getattr(self.server, "observe_dispatch", None)
+        if observer and self.headers.get("X-IDA-MCP-Logging") != "central":
+            return observer(body)
+        return self.mcp_server.dispatch_http(body)
+
     def _handle_sse_post(self, body: bytes):
         query_params = parse_qs(urlparse(self.path).query)
         session_id = query_params.get("session", [None])[0]
@@ -257,7 +263,7 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
         # Dispatch to MCP registry
         setattr(self.mcp_server._protocol_version, "data", "2024-11-05")
         try:
-            response = self.mcp_server.dispatch_http(body)
+            response = self._dispatch_post(body)
         finally:
             # Clean up thread-local state to prevent leaking between requests
             self.mcp_server._enabled_extensions.data = set()
@@ -291,7 +297,7 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
         # Dispatch to MCP registry
         setattr(self.mcp_server._protocol_version, "data", "2025-06-18")
         try:
-            response = self.mcp_server.dispatch_http(body)
+            response = self._dispatch_post(body)
         finally:
             # Clean up thread-local state to prevent leaking between requests
             self.mcp_server._enabled_extensions.data = set()
@@ -449,6 +455,16 @@ class McpServer:
             self._http_server.operation_identity = {
                 "module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint(),
             }
+
+        # Scope the observer to this listener, even if a GUI process opens
+        # another database with the same McpServer object.
+        try:
+            from ...tools.debug_logs import worker_observer
+            self._http_server.observe_dispatch = worker_observer(
+                self.dispatch_http, self._http_server.server_port
+            )
+        except Exception as exc:
+            print(f"[MCP] Cannot initialize HTTP diagnostics: {exc}")
 
         # Only start thread after successful bind
         self._running = True

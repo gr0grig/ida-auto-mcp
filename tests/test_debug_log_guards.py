@@ -669,3 +669,32 @@ def test_global_settings_remain_available_when_registry_is_busy(setup, monkeypat
         assert enabled["registry_unavailable"] and enabled["level"] == "full"
         assert not policy(s, action="disable", scope="global")["enabled"]
     assert not s.debug_logs.config.exists()
+
+
+def test_worker_uses_unique_local_owner_and_never_replays(setup, monkeypatch):
+    s, a, b = setup
+    policy(s, scope="global", action="enable", level="full")
+    policy(s, action="disable", instance_id=a)
+    instances = s.registry.list_instances()
+    owners = {i: dict(instances[i], pid=os.getpid(), port=12345) for i in (a, b)}
+    monkeypatch.setattr(s.registry, "peek_instances", lambda: owners)
+    observer = debug_logs.WorkerDebugLogs(s.registry, 12345)
+    reply = dict(jsonrpc="2.0", id=1, result={})
+    dispatch = Mock(return_value=reply)
+    invoke = observer.wrap(dispatch, None)
+    frame = request("decompile", instance_id=b, addr="sensitive")
+    before = len(rows(s))
+    assert invoke(frame) is reply  # ambiguous
+    owners[b]["pid"] += 1
+    assert invoke(frame) is reply  # excluded even with forged instance_id
+    owners[a]["port"] += 1
+    assert invoke(frame) is reply  # unregistered
+    owners[b]["pid"] = os.getpid()
+    assert invoke(dict(jsonrpc="2.0", id=1, method="ping")) is reply
+    assert len(rows(s)) == before
+    assert invoke(frame) is reply
+    assert [r["instances"] for r in rows(s) if r.get("source")] == [[b], [b]]
+    monkeypatch.setattr(observer, "_write", Mock(side_effect=OSError("disk full")))
+    assert invoke(frame) is reply
+    assert observer.last_error == "disk full"
+    assert dispatch.call_count == 6 and not observer.pending

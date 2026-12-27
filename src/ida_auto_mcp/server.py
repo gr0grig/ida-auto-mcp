@@ -417,6 +417,7 @@ class IdaAutoMcpServer:
         self.registry = InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
         self.debug_logs = debug_logs.DebugLogs(self.registry)
+        self.router.central_logging = True
         self.server = McpServer(
             "ida-auto-mcp", version=__version__, instructions=_SERVER_INSTRUCTIONS
         )

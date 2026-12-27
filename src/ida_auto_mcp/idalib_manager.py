@@ -269,6 +269,7 @@ class IdalibManager:
         cmd.append(resolved_path)
 
         worker_env = dict(os.environ, IDA_AUTO_MCP_OPEN_EVIDENCE=str(evidence))
+        worker_env["IDA_AUTO_MCP_REGISTRY_PATH"] = os.path.abspath(self.registry.registry_path)
         creation_flags = 0
         if sys.platform == "win32":
             from .idalib_win_close import ENV_NAME
