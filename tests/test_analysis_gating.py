@@ -269,6 +269,12 @@ def test_instructions_are_advertised_on_initialize(srv):
     for placeholder in ("unknown_libname_*", "sub_401A20_ReadHeader", "ReadHeader_sub_401A20"):
         assert placeholder in result["instructions"]
     assert "backup_module.dll.i64" in result["instructions"]
+    assert 'Use `verify_decompilation="sample"` for every 15-minute backup' in opening
+    assert 'Use `verify_decompilation="all"` only at the end of recovery' in opening
+    rolling, final = guide.split("**Rolling backup.**", 1)[1].split("**Final verification.**", 1)
+    assert 'Every 15 minutes during recovery, call `idb_save(instance_id=..., path=..., verify_decompilation="sample"' in rolling
+    assert 'verify_decompilation="all"' not in rolling
+    assert 'idb_save(instance_id=..., path=..., verify_decompilation="all", timeout_sec=' in final
     assert "Relaunch in the original mode" in result["instructions"]
     assert "Fix every decompilation failure" in result["instructions"]
     assert 'kinds="decompile_failed", include_reviewed=True' in result["instructions"]

@@ -1,6 +1,6 @@
 # Recovery workflows
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 Status: Active
 
 The [tool guide](tools.md#recovery-tools) covers basic operation. The examples below omit the required `instance_id` on routed calls. Use the interactive IDA GUI for the primary database by default. Follow the user's explicit choice of mode, including CLI or headless operation. Select the matching instance, verify its identity and use one agent per database. Test uncertain changes on an isolated copy. Keep a saved backup. A successful SDK call alone does not establish that the recovered code is correct.
@@ -10,7 +10,7 @@ The [tool guide](tools.md#recovery-tools) covers basic operation. The examples b
 The [guide served by MCP](../src/ida_auto_mcp/recovery-guide.md) assigns backup and hang checks to the agent. The plugin does not schedule periodic saves or monitor a five-minute restart timer.
 
 1. Record the PID, mode and exact absolute `idb_path` from `list_instances` and `server_health`. Wait for [analysis](tools.md#analysis-readiness) before using counts or cross-references.
-2. Start a 15-minute timer after the first edit. At each interval with pending changes, use `idb_save(instance_id="ID", path="C:/work/backup_module.dll.i64")` for an original at `C:/work/module.dll.i64`. Overwrite that same sibling file. Confirm `ok=true` and `mode="copy"` before marking the backup current. Report and retry a failed backup.
+2. Start a 15-minute timer after the first edit. At each interval with pending changes, use `idb_save(instance_id="ID", path="C:/work/backup_module.dll.i64", verify_decompilation="sample", timeout_sec=240)` for an original at `C:/work/module.dll.i64`. Overwrite that same sibling file. Confirm `ok=true` and `mode="copy"` before marking the backup current. Report and retry a failed backup. Only at the end of recovery, repeat the backup on the same path with `verify_decompilation="all"` and an explicit timeout long enough for both full comparisons, even if the last sampled backup is current.
 3. Recheck affected functions and callers. Save in place with `idb_save(instance_id="ID")` and check `ok` and `path`. Use `idb_verify` on a packed copy when saved-state verification matters.
 4. For normal GUI exit, [ida_close](tools.md#ida_closeinstance_id-expected_path) saves in place. Pass the original `idb_path` as `expected_path` and wait for the returned PID to exit. For a managed headless worker, use `idalib_close`. Remove disposable files only after the process has released them.
 5. For a suspected hang, follow [the responsiveness checks](troubleshooting.md#an-operation-appears-stuck). Preserve the launch mode and exact database copy across a restart. Confirm the new registration before resuming.
