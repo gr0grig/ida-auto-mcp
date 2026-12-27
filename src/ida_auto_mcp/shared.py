@@ -57,8 +57,11 @@ class _Channel:
                 with self.lock:
                     self.pending.add(msg["id"])
         params = msg.get("params")
-        if msg.get("method") == "notifications/cancelled" and isinstance(params, dict) and "requestId" in params:
-            params["requestId"] = self._encode(params["requestId"])
+        if msg.get("method") == "notifications/cancelled":
+            if isinstance(params, dict) and "requestId" in params:
+                params["requestId"] = self._encode(params["requestId"])
+            elif isinstance(params, list) and params:
+                params[0] = self._encode(params[0])
         return json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode()
 
     def write(self, payload):

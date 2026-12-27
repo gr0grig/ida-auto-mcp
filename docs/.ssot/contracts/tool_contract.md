@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.30
+Version: v1.31
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -104,7 +104,10 @@ In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_m
 
 ## Session logging
 
-- The [central server](../../../src/ida_auto_mcp/server.py) exposes `debug_logs` without an IDA worker. [Settings](../../../src/ida_auto_mcp/tools/debug_logs.py) are opt-in and persist per registry. Global mutations require `scope="global"`. A single registration override takes precedence until `inherit`, a new registration, or global disable. Multi-target calls use the least verbose applicable level. Global protocol and management calls use the global level.
+- The [central server](../../../src/ida_auto_mcp/server.py) exposes `debug_logs` without an IDA worker. [Settings](../../../src/ida_auto_mcp/tools/debug_logs.py) are opt-in and persist per registry. Global mutations require `scope="global"`. `instance_id` resolves to the normalized absolute registered `idb_path`. Alternatively pass `idb_path` directly, including for closed databases. A database override survives registration and server restarts. It takes precedence until `inherit` or global disable. `disable` with `scope="global", keep_overrides=true` changes only the default. A plain global disable clears all settings, including overrides for closed databases. Multi-target calls use the least verbose applicable level. Global protocol and management calls use the global level.
 - `enable` defaults to `normal` metadata summaries. `errors` filters these to failed requests. `full` records complete JSON-RPC objects at dispatch and return, including error payloads. Scope and level are checked again before each append. Disabling capture may leave an outstanding request without a reply in the file. The initiating enable call occurs before recording starts.
 - Each [stdio connection](../../../src/ida_auto_mcp/vendor/zeromcp/mcp.py) receives a random identifier. Shared connections retain their client-visible request IDs. A logging failure must never replay a request or replace its response. The current server reports a write failure as `last_log_error` in the next status response. Logs are local and have no automatic deletion.
+- The [shared host](../../../src/ida_auto_mcp/shared.py) owns the settings snapshot and records traffic separately for each connection. Independent servers using the same registry detect replaced snapshots. The [writer lock](../../../src/ida_auto_mcp/filelock.py) serializes settings updates across threads and processes. Each change reads the latest file, flushes a temporary file in the same directory and replaces the previous snapshot atomically. The last committed change to the same key wins. Unrelated database updates retain each other.
+- Each JSONL file has a separate write lock. An append already in progress may finish. A stop followed by a restart suppresses pending replies from the previous capture period. [Cached responses](../../../src/ida_auto_mcp/cache.py) retain their original database path. Similarity galleries and queued cancellations respect database exclusions.
+- [Concurrency tests](../../../tests/test_debug_log_guards.py) cover simultaneous clients, server restart, cancellation with matching request IDs, malformed snapshots and failed writes. [Headless tests](../../../tests/test_debug_logs_concurrent.py) compare overlapping IDA calls through shared and separate servers and reopen a saved database.
 - [Transport tests](../../../tests/test_debug_logs.py) cover shared clients, cancellation and filtering. [Worker tests](../../../tests/test_debug_logs_live.py) compare the actual JSON-RPC objects with the recorded requests, error replies and cached output.

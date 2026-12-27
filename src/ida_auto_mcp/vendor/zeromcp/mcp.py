@@ -493,7 +493,7 @@ class McpServer:
                 write_all(stdout, payload)
 
         # Each shared-host client owns a separate stdio reader and pool.
-        connection = {"id": uuid.uuid4().hex, "prefix": getattr(stdin, "prefix", None)}
+        connection = {"id": uuid.uuid4().hex, "prefix": getattr(stdin, "prefix", None), "queued": {}}
 
         def handle(request: bytes, *, initializing=False) -> None:
             phase = "initialize" if initializing else "request"
@@ -547,10 +547,12 @@ class McpServer:
             reserved = None
             if obj.get("method") == "tools/call" and isinstance(request_id, (int, str)):
                 reserved = reserve_pending_request(request_id)
+                connection["queued"][request_id] = request
             try:
                 future = executor.submit(handle, request)
             except BaseException:
                 if reserved is not None:
+                    connection["queued"].pop(request_id, None)
                     unregister_pending_request(request_id, reserved)
                 raise
             with inflight_lock:
@@ -559,6 +561,7 @@ class McpServer:
                 with inflight_lock:
                     inflight.discard(f)
                 if reserved is not None:
+                    connection["queued"].pop(request_id, None)
                     unregister_pending_request(request_id, reserved)
             future.add_done_callback(finished)
 

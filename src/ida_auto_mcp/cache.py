@@ -26,6 +26,7 @@ class CacheEntry:
     created_at: float
     tool_name: str
     instance_id: str | None
+    idb_path: str | None = None
 
 
 class ResponseCache:
@@ -55,7 +56,8 @@ class ResponseCache:
         self,
         content: str,
         tool_name: str = "",
-        instance_id: str | None = None
+        instance_id: str | None = None,
+        idb_path: str | None = None,
     ) -> str:
         """Store content in the cache.
 
@@ -83,13 +85,20 @@ class ResponseCache:
                 content=content,
                 created_at=time.time(),
                 tool_name=tool_name,
-                instance_id=instance_id
+                instance_id=instance_id,
+                idb_path=idb_path,
             )
 
             # Move to end (most recently used)
             self._cache.move_to_end(cache_id)
 
             return cache_id
+
+    def logging_owner(self, cache_id: str) -> tuple[str | None, str | None] | None:
+        """Read both owner fields together, without exposing paths in public cache metadata."""
+        with self._lock:
+            entry = self._cache.get(cache_id)
+            return (entry.instance_id, entry.idb_path) if entry else None
 
     def get(
         self,

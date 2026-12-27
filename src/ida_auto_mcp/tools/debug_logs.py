@@ -19,9 +19,10 @@ SCHEMA = {
     "name": "debug_logs",
     "description": (
         "Control persistent, local JSONL logs per MCP connection. Off by default. "
-        "Pass instance_id for one IDA or scope='global' for all clients using this registry. "
+        "Use instance_id or absolute idb_path for a persistent database setting across restarts, "
+        "or scope='global' for this registry. "
         "enable sets level (default normal), disable stops recording, inherit clears one override. "
-        "Global disable clears all overrides. Full logs complete requests and responses including "
+        "Global disable clears all overrides unless keep_overrides=true. Full logs complete requests and responses including "
         "code, secrets and database contents, without truncation or automatic deletion."
     ),
     "inputSchema": {
@@ -35,10 +36,19 @@ SCHEMA = {
             },
             "scope": {
                 "type": "string",
-                "enum": ["global", "instance"],
-                "description": "Required for global changes. Omit when specifying instance_id.",
+                "enum": ["global", "instance", "database"],
+                "description": "Required for global changes. Omit with instance_id or idb_path.",
             },
             "instance_id": {"type": "string", "minLength": 1},
+            "idb_path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Absolute registered database path, even when closed. Omit instance_id.",
+            },
+            "keep_overrides": {
+                "type": "boolean",
+                "description": "Global disable only. Turn off the default but leave database-specific logging active.",
+            },
             "level": {
                 "type": "string",
                 "enum": list(_LEVELS[1:]),
@@ -47,6 +57,32 @@ SCHEMA = {
         },
     },
 }
+
+
+def _settings_io(action, *args, **kwargs):
+    # On Windows, concurrent opens and replacements can both fail transiently.
+    # Python's CRT can translate sharing errors to EACCES without winerror.
+    # Retry only snapshot I/O, never a tool call or a log record.
+    for attempt in range(6):
+        try:
+            return action(*args, **kwargs)
+        except PermissionError as exc:
+            code = getattr(exc, "winerror", None)
+            if attempt == 5 or not (code in (5, 32) or (os.name == "nt" and code is None)):
+                raise
+            time.sleep(0.005 * (2**attempt))
+
+
+def _database(path):
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
+        return None
+    # IDA may register a raw input for headless analysis. Never infer an
+    # extension or match on basename. Avoid filesystem access on every RPC.
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _empty():
+    return {"global": "off", "databases": {}, "revision": None}
 
 
 def _now():
@@ -67,10 +103,39 @@ def _client_frame(frame, prefix):
     if frame.get("method") == "notifications/cancelled" and isinstance(frame.get("params"), dict):
         obj = frame["params"] = frame["params"].copy()
         field = "requestId"
+    if frame.get("method") == "notifications/cancelled" and isinstance(frame.get("params"), list):
+        positional = frame["params"] = frame["params"].copy()
+        if positional and isinstance(positional[0], str) and positional[0].startswith(prefix):
+            positional[0] = json.loads(positional[0][len(prefix) :])
     value = obj.get(field)
     if isinstance(value, str) and value.startswith(prefix):
         obj[field] = json.loads(value[len(prefix) :])
     return frame
+
+
+def _params(frame):
+    # Match the positional and JSON-string forms accepted by JsonRpcRegistry.
+    params = frame.get("params")
+    if isinstance(params, list):
+        names = (
+            ("name", "arguments", "_meta") if frame.get("method") == "tools/call" else ("requestId", "reason")
+        )
+        return dict(zip(names, params))
+    return params if isinstance(params, dict) else {}
+
+
+def _tool(frame):
+    params = _params(frame)
+    name = params.get("name") if frame.get("method") == "tools/call" else None
+    if not isinstance(name, str):
+        return None, {}
+    args = params.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {}
+    return name, args if isinstance(args, dict) else {}
 
 
 def _failed(reply):
@@ -83,15 +148,19 @@ def _failed(reply):
         return False
     if result.get("isError"):
         return True
-    body = result.get("structuredContent")
-    if isinstance(body, dict):
-        if body.get("ok") is False or body.get("error") or body.get("timed_out") or body.get("stderr"):
-            return True
-        body = body.get("result")
-    return isinstance(body, list) and any(
-        isinstance(row, dict) and (row.get("ok") is False or row.get("error") or row.get("timed_out"))
-        for row in body
-    )
+    # Batch errors can be in separate local/function groups or a result wrapper.
+    pending = [result.get("structuredContent")]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            if item.get("ok") is False or any(
+                item.get(k) for k in ("error", "errors", "timed_out", "stderr", "failed", "isError")
+            ):
+                return True
+            pending.extend(v for v in item.values() if isinstance(v, (list, dict)))
+    return False
 
 
 class DebugLogs:
@@ -108,43 +177,98 @@ class DebugLogs:
         self.pending = {}
         self.pending_lock = threading.Lock()
 
+        # All bridge clients use the same central server and immutable snapshot.
+        self._settings_lock = threading.Lock()
+        self._snapshot = None
+
     def _read(self):
         try:
-            settings = json.loads(self.config.read_bytes())
+            with self._settings_lock:
+                try:
+                    stat = self.config.stat()
+                except FileNotFoundError:
+                    self._snapshot = None
+                    return _empty()
+                sig = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                if self._snapshot is not None and sig == self._snapshot[0]:
+                    return self._snapshot[1]
+                settings = self._load()
+                self._snapshot = (sig, settings)
+                return settings
+        except PermissionError:
+            # A different server is publishing a snapshot on Windows. Release
+            # the local lock first, then use the same lock order as writers.
+            with FileLock(self.lock), self._settings_lock:
+                return self._load(retry=True)
+
+    def _load(self, *, retry=False):
+        try:
+            data = _settings_io(self.config.read_bytes) if retry else self.config.read_bytes()
+            settings = json.loads(data)
         except FileNotFoundError:
-            return {"global": "off", "overrides": {}, "revision": None}
+            return _empty()
         if (
-            settings["global"] not in _LEVELS
-            or not isinstance(settings["revision"], str)
-            or any(row["level"] not in _LEVELS for row in settings["overrides"].values())
+            not isinstance(settings, dict)
+            or settings.get("global") not in _LEVELS
+            or not isinstance(settings.get("revision"), str)
         ):
             raise ValueError("Invalid logging settings")
+        if "databases" not in settings:
+            # 1.30 overrides were valid only for the original registration.
+            # Do not transfer a stale full-capture rule to a reused ID.
+            databases = {}
+            for iid, row in settings.pop("overrides").items():
+                info = self.registry.get_instance(iid)
+                if info and row["identity"] == _identity(info):
+                    key = _database(info.get("idb_path"))
+                    if not key or row["level"] not in _LEVELS:
+                        raise ValueError("Invalid legacy logging override")
+                    databases[key] = min(row["level"], databases.get(key, "full"), key=_LEVELS.index)
+            settings["databases"] = databases
+        databases = settings["databases"]
+        changes = settings.get("changes", {})
+        if (
+            not isinstance(databases, dict)
+            or any(_database(k) != k or v not in _LEVELS for k, v in databases.items())
+            or not isinstance(changes, dict)
+            or any(not isinstance(v, str) for v in changes.values())
+            or not isinstance(settings.get("generation", ""), str)
+        ):
+            raise ValueError("Invalid database logging settings")
         return settings
 
-    def _save(self, settings):
+    def _save(self, settings, key):
         settings["revision"] = uuid.uuid4().hex
-        if settings["global"] == "off" and not settings["overrides"]:
-            self.config.unlink(missing_ok=True)
+        settings.setdefault("generation", uuid.uuid4().hex)
+        # Empty string denotes the default inherited by unconfigured databases.
+        settings.setdefault("changes", {})[key or ""] = settings["revision"]
+        if settings["global"] == "off" and not settings["databases"]:
+            _settings_io(self.config.unlink, missing_ok=True)
             return
         out = tempfile.NamedTemporaryFile(dir=self.config.parent, delete=False)
         tmp = Path(out.name)
         try:
             with out:
-                out.write(json.dumps(settings).encode())
-            os.replace(tmp, self.config)
+                out.write(json.dumps(settings, ensure_ascii=False).encode("utf-8"))
+                out.flush()
+                os.fsync(out.fileno())
+            _settings_io(os.replace, tmp, self.config)
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _level(self, settings, iid):
-        override = settings["overrides"].get(iid)
-        if override:
-            current = self.registry.get_instance(iid)
-            if current and override["identity"] == _identity(current):
-                return override["level"]
-        return settings["global"]
-
-    def _effective(self, settings, targets):
-        return min((self._level(settings, i) for i in targets), key=_LEVELS.index, default=settings["global"])
+    @staticmethod
+    def _effective(settings, keys):
+        levels = settings["databases"]
+        default = settings["global"]
+        # A detached cache entry without a known owner must not bypass opt-outs.
+        return min(
+            (
+                levels.get(k, default) if k else min([default, *levels.values()], key=_LEVELS.index)
+                for k in keys
+            ),
+            key=_LEVELS.index,
+            default=default,
+        )
 
     def _file(self, connection, day):
         return self.root / day / (connection["id"] + ".jsonl")
@@ -157,43 +281,58 @@ class DebugLogs:
             iid = args.get("instance_id")
             if "instance_id" in args and (not isinstance(iid, str) or not iid.strip()):
                 raise ValueError("Provide a nonempty instance_id")
-            scope = "instance" if iid else "global"
-            if args.get("scope", scope) != scope or (not iid and action != "status" and "scope" not in args):
-                raise ValueError("Use instance_id for one IDA or scope='global' without instance_id for all")
-            if action not in ("status", "enable", "disable", "inherit") or (action == "inherit" and not iid):
-                raise ValueError("Use status, enable, disable, or inherit for a single instance")
+            path = args.get("idb_path")
+            if "idb_path" in args and (
+                iid or not isinstance(path, str) or not os.path.isabs(path) or not _database(path)
+            ):
+                raise ValueError("Use an absolute idb_path without instance_id")
+            scope = "instance" if iid else "database" if path else "global"
+            if args.get("scope", scope) != scope or (
+                scope == "global" and action != "status" and "scope" not in args
+            ):
+                raise ValueError("Use instance_id, idb_path, or scope='global' without a target")
+            if action not in ("status", "enable", "disable", "inherit") or (
+                action == "inherit" and scope == "global"
+            ):
+                raise ValueError("Use status, enable, disable, or inherit for one database")
+            if "keep_overrides" in args and (
+                action != "disable" or scope != "global" or type(args["keep_overrides"]) is not bool
+            ):
+                raise ValueError("keep_overrides is a boolean for global disable only")
+            if iid:
+                info = self.registry.get_instance(iid)
+                if not info:
+                    raise ValueError("Unknown instance_id. Check list_instances first.")
+                path = info.get("idb_path")
+                if not _database(path):
+                    raise ValueError("No database path registered for this instance")
+            key = _database(path)
             level = args.get("level", "normal")
             if level not in _LEVELS[1:] or ("level" in args and action != "enable"):
                 raise ValueError("Only enable accepts level: errors, normal or full")
             if action == "status":
                 settings = self._read()
             else:
-                with FileLock(self.lock):
-                    # A global stop must work even if the settings file is unreadable.
-                    settings = (
-                        {"global": "off", "overrides": {}}
-                        if action == "disable" and not iid
-                        else self._read()
-                    )
-                    overrides = settings["overrides"]
+                with FileLock(self.lock), self._settings_lock:
+                    # A global stop must work even with a corrupt settings file.
+                    clear = action == "disable" and not key and not args.get("keep_overrides")
+                    settings = _empty() if clear else self._load(retry=True)
+                    value = level if action == "enable" else "off"
+                    old = settings["databases"].get(key) if key else settings["global"]
                     if action == "inherit":
-                        overrides.pop(iid, None)
-                    elif iid:
-                        info = self.registry.get_instance(iid)
-                        if not info:
-                            raise ValueError("Unknown instance_id. Check list_instances first.")
-                        overrides[iid] = dict(
-                            identity=_identity(info),
-                            level=level if action == "enable" else "off",
-                        )
-                    elif action == "enable":
-                        settings["global"] = level
+                        settings["databases"].pop(key, None)
+                    elif key:
+                        settings["databases"][key] = value
+                    else:
+                        settings["global"] = value
                     if action == "enable":
                         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    self._save(settings)
+                    if clear or old != (None if action == "inherit" else value):
+                        self._save(settings, key)
+                        self._snapshot = None
             conn = getattr(client, "connection", self.fallback)
-            effective = self._level(settings, iid)
-            overrides = settings["overrides"]
+            databases = settings["databases"]
+            effective = databases.get(key, settings["global"])
             result = dict(
                 ok=True,
                 scope=scope,
@@ -201,20 +340,22 @@ class DebugLogs:
                 level=effective,
                 global_level=settings["global"],
                 session_id=conn["id"],
+                server_pid=os.getpid(),
+                settings_file=str(self.config),
                 directory=str(self.root),
                 file=str(self._file(conn, _now()[:10])),
             )
-            if iid:
-                result["instance_id"] = iid
-                info = self.registry.get_instance(iid)
-                if not info and action == "status":
-                    raise ValueError("Unknown instance_id. Check list_instances first.")
-                result["inherited"] = not (info and overrides.get(iid, {}).get("identity") == _identity(info))
+            if key:
+                if iid:
+                    result["instance_id"] = iid
+                result["idb_path"] = key
+                result["inherited"] = key not in databases
             else:
+                result["databases"] = databases.copy()
                 result["overrides"] = {
-                    key: item["level"]
-                    for key, item in overrides.items()
-                    if item["identity"] == _identity(self.registry.get_instance(key) or {})
+                    id_: databases[db]
+                    for id_, info in self.registry.list_instances().items()
+                    if (db := _database(info.get("idb_path"))) in databases
                 }
             if self.last_error:
                 result["last_log_error"] = self.last_error
@@ -222,25 +363,38 @@ class DebugLogs:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def _targets(self, frame, tool, args):
+    def _scope(self, frame, tool, args, connection):
         if frame.get("method") == "notifications/cancelled":
+            key = _params(frame).get("requestId")
             with self.pending_lock:
-                return self.pending.get(frame["params"].get("requestId"), ())
+                if key in self.pending:
+                    return self.pending[key]
+            queued = connection.get("queued", {}).get(key)
+            if queued is None:
+                return (), ()
+            tool, args = _tool(json.loads(queued))
         if tool == "get_cached_output":
-            iid = next(
-                (
-                    e["instance_id"]
-                    for e in get_cache().list_entries()
-                    if e["cache_id"] == args.get("cache_id")
-                ),
-                None,
-            )
-            if iid == "unknown":
-                ids = self.registry.list_instances()
-                return tuple(ids) if len(ids) == 1 else ()
-            return (iid,) if iid else ()
-        if tool == "compare_functions":
-            targets = [args.get(k, {}).get("instance_id") for k in ("a", "b")]
+            owner = get_cache().logging_owner(args.get("cache_id"))
+            if not owner:
+                return (), ()
+            iid, path = owner
+            if not path and iid and iid != "unknown":
+                path = (self.registry.get_instance(iid) or {}).get("idb_path")
+            return ((iid,) if iid else ()), (_database(path),)
+        ids = self._targets(tool, args)
+        return ids, tuple(_database((self.registry.get_instance(i) or {}).get("idb_path")) for i in ids)
+
+    def _targets(self, tool, args):
+        if tool == "similar_functions":
+            targets = [args.get("instance_id")]
+            if args.get("scope") == "all":
+                targets.extend(self.registry.list_instances())
+            elif args.get("scope") == "instances":
+                targets.extend(args.get("instances") or [])
+        elif tool == "compare_functions":
+            targets = [
+                side.get("instance_id") for side in (args.get("a"), args.get("b")) if isinstance(side, dict)
+            ]
         elif tool == "compare_binaries":
             targets = [args.get(k) for k in ("instance_id_a", "instance_id_b")]
         elif tool == "transfer_functions":
@@ -276,15 +430,28 @@ class DebugLogs:
         ids = self.registry.list_instances()
         return tuple(ids) if len(ids) == 1 else ()
 
-    def _write(self, path, record, revision):
-        line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
-            "utf-8", errors="backslashreplace"
-        )
-        with FileLock(self.lock):
+    def _write(self, path, record, settings, connection):
+        text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        # Keep each JSON object on one line even for Unicode-aware splitlines().
+        text = text.replace("\u0085", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        line = (text + "\n").encode("utf-8", errors="backslashreplace")
+        # A session owns its random filename. Do not serialize unrelated MCP
+        # clients through the process-wide settings writer lock.
+        with connection.setdefault("write_lock", threading.Lock()):
             current = self._read()
-            if current["revision"] != revision:
-                # A switch for a different instance must not drop this reply.
-                if self._effective(current, record["instances"]) != record["level"]:
+            if current["revision"] != settings["revision"]:
+                targets = settings["_keys"]
+                tracked = list(targets)
+                if not targets or any(key not in settings["databases"] for key in targets):
+                    tracked.append("")
+                if (
+                    current.get("generation") != settings.get("generation")
+                    or self._effective(current, targets) != record["level"]
+                    or any(
+                        current.get("changes", {}).get(key) != settings.get("changes", {}).get(key)
+                        for key in tracked
+                    )
+                ):
                     return
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd = os.open(
@@ -292,8 +459,19 @@ class DebugLogs:
                 os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0),
                 0o600,
             )
-            with os.fdopen(fd, "ab") as stream:
-                stream.write(line)
+            with os.fdopen(fd, "ab", buffering=0):
+                start = os.fstat(fd).st_size
+                try:
+                    view = memoryview(line)
+                    while view:
+                        written = os.write(fd, view)
+                        if written <= 0:
+                            raise OSError("No progress writing debug log")
+                        view = view[written:]
+                except OSError:
+                    # An interrupted record must not corrupt the next JSON line.
+                    os.ftruncate(fd, start)
+                    raise
 
     def wrap(self, dispatch, client):
         """Observe wire envelopes. A logging failure must never replay or abort a call."""
@@ -302,7 +480,7 @@ class DebugLogs:
         def logged(request):
             try:
                 settings = self._read()
-                if settings["global"] == "off" and not settings["overrides"]:
+                if settings["global"] == "off" and not settings["databases"]:
                     settings = None
             except Exception as exc:
                 self.last_error = str(exc)
@@ -322,12 +500,10 @@ class DebugLogs:
                         else request
                     }
                 frame = parsed if isinstance(parsed, dict) else {}
-                params = frame.get("params")
-                params = params if isinstance(params, dict) else {}
-                tool = params.get("name") if frame.get("method") == "tools/call" else None
-                args = params.get("arguments")
-                targets = self._targets(frame, tool, args if isinstance(args, dict) else {})
-                level = self._effective(settings, targets)
+                tool, args = _tool(frame)
+                targets, keys = self._scope(frame, tool, args, conn)
+                settings = dict(settings, _keys=keys)
+                level = self._effective(settings, keys)
                 if level != "off":
                     start = time.monotonic()
                     now = _now()
@@ -351,12 +527,13 @@ class DebugLogs:
                                 event="request",
                                 payload=_client_frame(parsed, conn.get("prefix")),
                             ),
-                            settings["revision"],
+                            settings,
+                            conn,
                         )
                 # Even an excluded target must suppress its cancellation notification.
                 if tool and isinstance(frame.get("id"), (int, str)):
                     with self.pending_lock:
-                        self.pending[frame["id"]] = targets
+                        self.pending[frame["id"]] = (targets, keys)
                         registered = True
             except Exception as exc:
                 self.last_error = str(exc)
@@ -387,7 +564,7 @@ class DebugLogs:
                                 error = response.get("error") if isinstance(response, dict) else None
                                 if isinstance(error, dict):
                                     row["error_code"] = error.get("code")
-                            self._write(path, row, settings["revision"])
+                            self._write(path, row, settings, conn)
                     except Exception as exc:
                         self.last_error = str(exc)
 

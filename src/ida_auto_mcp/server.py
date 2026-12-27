@@ -657,6 +657,12 @@ class IdaAutoMcpServer:
                         arguments = _script_arguments(arguments)
                     except (ValueError, OSError, RecursionError) as exc:
                         return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+                # Snapshot the database before the call can close its worker.
+                owner_id = arguments.get("instance_id")
+                if not owner_id:
+                    ids = self.registry.list_instances()
+                    owner_id = next(iter(ids)) if len(ids) == 1 else "unknown"
+                owner_path = (self.registry.get_instance(owner_id) or {}).get("idb_path") if isinstance(owner_id, str) else None
                 ida_response = self.router.route_request("tools/call", {
                     "name": name,
                     "arguments": arguments
@@ -728,8 +734,8 @@ class IdaAutoMcpServer:
                 if max_output > 0 and total_chars > max_output:
                     # Cache full response text for humans (get_cached_output)
                     cache = get_cache()
-                    instance_id = arguments.get("instance_id") or "unknown"
-                    cache_id = cache.store(structured_text, tool_name=name, instance_id=instance_id)
+                    cache_id = cache.store(structured_text, tool_name=name, instance_id=owner_id,
+                                           idb_path=owner_path)
 
                     if name == "decomp_scan" and isinstance(structured, dict) and "findings" in structured:
                         summary = _scan_summary(structured, max_output, cache_id, arguments.get("finding_offset", 0))

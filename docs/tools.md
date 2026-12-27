@@ -24,7 +24,7 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Session logging
 
-`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.30](.ssot/contracts/tool_contract.md#session-logging).
+`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.31](.ssot/contracts/tool_contract.md#session-logging).
 
 | Goal | Arguments for `debug_logs` |
 | --- | --- |
@@ -36,7 +36,13 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 | Include full requests, replies and protocol notifications globally | `{"action":"enable","scope":"global","level":"full"}` |
 | Exclude one IDA even while global logging is enabled | `{"action":"disable","instance_id":"abcd"}` |
 | Restore the global setting for one IDA | `{"action":"inherit","instance_id":"abcd"}` |
+| Set a level for a closed database | `{"action":"enable","idb_path":"C:\\work\\sample.i64","level":"normal"}` |
+| Turn off the global default and keep database settings active | `{"action":"disable","scope":"global","keep_overrides":true}` |
 | Stop all logging and clear overrides | `{"action":"disable","scope":"global"}` |
+
+For multiple clients, start a [shared local host](cli.md#shared-local-host) and use `--connect` for each client. Run `debug_logs` on any connection. The same `server_pid` and distinct `session_id` values confirm that the clients use one server with separate journals. IDA workers do not need to be restarted.
+
+The server returns `settings_file`, normally `%USERPROFILE%\.ida-mcp\instances.json.debug.json` on Windows. The global status lists saved overrides by path in `databases` and current registrations in `overrides`. A database keeps its level across restarts. Use the registered path returned by the tool. A different directory or renamed file has a separate setting. A replacement at the same path inherits the saved setting. For a raw input opened by IDA Library the registered path can be the input file.
 
 The result includes `directory`, `file` and `session_id`. On Windows the default registry uses `%LOCALAPPDATA%\ida-auto-mcp\logs\YYYY-MM-DD\<session_id>.jsonl`. A custom registry uses `<registry-file>.logs` alongside the registry. A file appears on the first recorded event. Open UTF-8 JSONL in a text editor, or follow it with `Get-Content -LiteralPath 'PATH_FROM_FILE' -Encoding utf8 -Wait`. Dates are UTC.
 

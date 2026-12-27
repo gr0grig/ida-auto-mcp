@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ._release import installed
 
-__version__ = "1.30"
+__version__ = "1.31"
 BASE_VERSION = __version__
 BASE_PACKAGE = Path(__file__).resolve().parent
 __version__, _runtime = installed(BASE_PACKAGE, BASE_VERSION)
