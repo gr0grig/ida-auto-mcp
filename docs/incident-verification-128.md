@@ -1,6 +1,6 @@
 # Regression index for the 1.0 report
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 This is a test index for [Tool Federation v1.28](.ssot/contracts/tool_contract.md#regression-guards-in-128). Numbers follow the original 53 entries in document order, including unnumbered headings. Related entries can share a regression. The links point to test modules. Each label is a pytest function name. Parameterized cases count separately.
 
@@ -55,3 +55,12 @@ This is a test index for [Tool Federation v1.28](.ssot/contracts/tool_contract.m
 | 49 | Explain the default flags preview | [`test_flag_preview`](../tests/test_review_10_cases.py) |
 | 50 | Distinguish derived and stored local names | [`test_derived_local_names`](../tests/test_review_10_cases.py) |
 | 52 | Check thunk timeout, late commit and follow-up responsiveness | [`test_protected_thunk_batch`](../tests/test_review_10_cases.py), [`test_52_late_commit`](../tests/test_audit_123.py), [`test_52_late_native_return`](../tests/test_review_followup.py) |
+
+## Additional checks in 1.29
+
+The [1.29 contract](.ssot/contracts/tool_contract.md#regression-guards-in-129) extends the checks above. The original table retains its 1.28 selection.
+
+- **9** — [Bulk byte writes](../tests/test_audit_129.py) exercise `find_regex` before and after `server_health`. [Lazy cache tests](../tests/test_lazy_cache_init.py) check query reuse and counter changes. [Shared client tests](../tests/test_shared.py) exercise reuse across sessions.
+- **12 and 44** — [Short payloads](../tests/test_audit_129.py) retain the original header of a database cut to 1 MiB. [Identity checks](../tests/test_binary_identity.py) cover compressed and other-version exclusions. [Opening tests](../tests/test_review_10_cases.py) cover a truncated section, repeated idat opens, two startup failures and an isolated diagnostic.
+- **28** — [Record substitutions](../tests/test_audit_129.py) replace the same 24-byte RTTI entry with 24-byte and 8-byte UDTs. Separate checks cover an explicit restoration and a physical layout change with no explicit type information.
+- **39 and 48** — [File arguments](../tests/test_review_10.py) include a valid output directory alongside the unknown parameter. [The second packed header](../tests/test_report_sources.py) must survive saving and reopening with the exact frame member name, offset, width and type.

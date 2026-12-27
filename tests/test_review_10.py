@@ -61,6 +61,9 @@ def test_disabled_and_unknown_file_arguments(tmp_registry, monkeypatch):
         for args in ({}, {"path": "x"}, {"output_dir": "", "path": "x"}, {"output_dir": " "}):
             result = s._handle_decompile_to_file(dict(args, instance_id="abcd", addrs=["0x1000"]))
             assert "output_dir" in result["error"]
+        result = s._handle_decompile_to_file(dict(
+            instance_id="abcd", addrs=["0x1000"], output_dir="valid", path="unexpected"))
+        assert "Unknown argument 'path'" in result["error"]
         route.assert_not_called()
 
 

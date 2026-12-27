@@ -1,8 +1,8 @@
 # Recovery changes after 1.0
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
-[Tools v1.28](.ssot/contracts/tool_contract.md) / [Routing v2.7](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
+[Tools v1.29](.ssot/contracts/tool_contract.md) / [Routing v2.7](.ssot/contracts/routing_contract.md) / [Registry v1.9](.ssot/contracts/registry_contract.md)
 
 These are development builds. Restart the central server and reopen IDA workers to load all changes. Hot reload from 1.0 retains the old sync and ctree_repairs modules. Follow [the batch client guide](cli.md#batch-clients) to reuse a stdio session.
 
@@ -270,3 +270,9 @@ The [regression index](incident-verification-128.md) links the 53 original entri
 The [new reproductions](../tests/test_audit_128.py) check nine callback declaration variants after a save and reopen, a missing dependency in a callback that also uses `this`, a visitor whose argument shadows the old loop checkpoint, and a 24-byte RTTI declaration cleared within the same call that created it. The scan test modifies a cursor, clears accumulated counts and submits a valid continuation to another copy of the same input. A separate [multi-scope check](../tests/test_recovery_gaps.py) compares resumed and uninterrupted summaries after accounting for the new history available to the second run.
 
 On 2026-12-26 the indexed regression selections passed in batches on Windows with IDA Professional 9.5. The 70 test functions expand to 99 cases, including the offline checks and GUI handoff. The full offline invocation passed 949 tests and skipped 1,067 environment-dependent cases. Separate GUI runs passed 13 distinct cases on an isolated desktop without unexpected dialogs. These sets overlap. The live tool catalogue matched the bundled schemas.
+
+## 1.29 incident verification
+
+See the [tool contract](.ssot/contracts/tool_contract.md#regression-guards-in-129) and [additional checks](incident-verification-128.md#additional-checks-in-129). The [new cases](../tests/test_audit_129.py) cover a stale string after `put_bytes`, equal-width and narrower record replacements, and a damaged copy with a complete header. The damaged copy reproduced a worker exit without an actionable diagnostic. The original missing snapshots for entries 12 and 44 remain unavailable.
+
+On 2026-12-27 all 99 indexed cases passed across the Windows runs. In total the offline suite passed 951 tests with 1,072 environment-dependent skips. Separate IDA Professional 9.5 runs passed 118 distinct headless selections and six isolated GUI cases. These counts include the indexed cases and overlap across modes. The GUI observer reported no unexpected dialogs. All 128 bundled worker schemas matched the live catalogue. The new length check flagged the deliberately shortened file and did not flag any of the 60 uncompressed and 17 compressed fixture or backup files inspected.

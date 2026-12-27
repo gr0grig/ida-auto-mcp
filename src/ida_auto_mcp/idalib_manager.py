@@ -163,6 +163,9 @@ class IdalibManager:
         deadline = time.monotonic() + timeout
         from .identity import open_evidence
         before_open = open_evidence(resolved_path) if stamp is not None else None
+        if before_open and before_open["reason"] == "truncated_payload":
+            return dict(error=before_open["detail"], reason=before_open["reason"], attempts=0,
+                        open_evidence=dict(before=before_open))
         result = self._spawn_worker(resolved_path, host, timeout, unsafe, persistent)
         conflict = result.pop("_packed_conflict", False)
         if conflict or result.get("_packed_open"):

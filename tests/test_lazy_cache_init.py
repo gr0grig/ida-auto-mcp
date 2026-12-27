@@ -45,6 +45,7 @@ def ida_mcp_modules(monkeypatch):
         "ida_auto",
         "ida_funcs",
         "ida_hexrays",
+        "ida_ida",
         "ida_loader",
         "ida_kernwin",
         "ida_lines",
@@ -257,6 +258,17 @@ class TestApiCoreLazyCaches:
         core._get_strings_cache()
         assert core.idautils.Strings.call_count == 2
         core.list_funcs({"count": 10})
+        assert core.idautils.Functions.call_count == 2
+
+    def test_generation_invalidates_query_without_a_hook(self, ida_mcp_modules):
+        core, _ = ida_mcp_modules
+        core.ida_ida.inf_get_database_change_count.return_value = 41
+        core.idautils.Functions.return_value = [0x1000]
+        assert core._get_funcs_query_cache()[0]["addr"] == "0x1000"
+        core.idautils.Functions.return_value = [0x2000]
+        assert core._get_funcs_query_cache()[0]["addr"] == "0x1000"
+        core.ida_ida.inf_get_database_change_count.return_value = 42
+        assert core._get_funcs_query_cache()[0]["addr"] == "0x2000"
         assert core.idautils.Functions.call_count == 2
 
     def test_list_globals_builds_cache_once(self, ida_mcp_modules):

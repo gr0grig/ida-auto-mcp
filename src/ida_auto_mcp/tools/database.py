@@ -352,6 +352,9 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
         from ..identity import open_evidence
         before = path.stat()
         source_evidence = open_evidence(path)
+        if source_evidence["reason"] == "truncated_payload":
+            return dict(ok=False, reason=source_evidence["reason"], error=source_evidence["detail"],
+                        open_evidence=dict(source=source_evidence), opens=0)
         try:
             shutil.copyfile(path, copied)
         except OSError as exc:

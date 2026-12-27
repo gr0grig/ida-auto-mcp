@@ -296,3 +296,26 @@ def test_identity_round_trip_and_route_over_real_http(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_payload_check_only_applies_to_known_uncompressed_layout(tmp_path):
+    import struct
+    from ida_auto_mcp.identity import open_evidence
+
+    db = tmp_path / "copy.i64"
+    header = bytearray(241)
+    header[:4] = b"IDA2"
+    struct.pack_into("<QQ", header, 6, 109, 237)
+    struct.pack_into("<IH", header, 26, 0xAABBCCDD, 950)
+    struct.pack_into("<6Q", header, 33, 100, 100, 100, 0, 100, 100)
+    db.write_bytes(header + bytes(500))
+    assert open_evidence(db)["reason"] == "undetermined"
+    db.write_bytes(header + bytes(450))
+    assert open_evidence(db)["reason"] == "truncated_payload"
+    header[32] = 3
+    db.write_bytes(header + bytes(450))
+    assert open_evidence(db)["reason"] == "undetermined"
+    header[32] = 0
+    struct.pack_into("<H", header, 30, 940)
+    db.write_bytes(header + bytes(450))
+    assert open_evidence(db)["reason"] == "undetermined"

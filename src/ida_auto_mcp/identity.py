@@ -179,7 +179,7 @@ def database_open_diagnostic(path):
         if _sharing_conflict(path):
             return "sharing_conflict: Windows reports an incompatible open handle. Check the owning process."
         with path.open("rb") as stream:
-            header = stream.read(32)
+            header = stream.read(81)
         if len(header) < 32:
             return f"truncated_header: only {len(header)} header bytes. Use a fresh packed copy."
         if header[:4] not in (b"IDA0", b"IDA1", b"IDA2"):
@@ -188,6 +188,16 @@ def database_open_diagnostic(path):
             size = path.stat().st_size
             if any(int.from_bytes(header[i:i+8], "little") >= size for i in (6, 14)):
                 return "truncated_section: packed section starts outside the file. Use a fresh packed copy."
+            # IDA 9.5, uncompressed IDA2 only. The six lengths are logical
+            # sizes. Never compare them with the length of a compressed file.
+            if (len(header) == 81 and header[30:33] == b"\xb6\x03\x00"
+                    and int.from_bytes(header[6:14], "little") == 109
+                    and int.from_bytes(header[14:22], "little") == 237):
+                lengths = (int.from_bytes(header[i:i+8], "little") for i in range(33, 81, 8))
+                minimum = 237 + sum(lengths)
+                if minimum > size:
+                    return (f"truncated_payload: header and data require at least {minimum} bytes, "
+                            f"found {size}. Use a fresh packed copy.")
         sides = [path.with_suffix(ext) for ext in (".id0", ".id1", ".id2", ".nam", ".til")]
         existing = [p for p in sides if p.is_file()]
         if existing:

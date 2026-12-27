@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
-Last updated: 2026-12-26
-Version: v1.28
+Last updated: 2026-12-27
+Version: v1.29
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -95,3 +95,9 @@ In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_m
 - [Declarations](../../../src/ida_auto_mcp/ida_mcp/api_types.py) recognize comments after a parameter named `this` and report unresolved qualified dependencies. [Callback readback](../../../src/ida_auto_mcp/ida_mcp/callback_names.py) covers quoted tags, qualified typedefs, grouped pointer fields and additional indirection. The parsed ABI and physical layout remain authoritative. No-argument callbacks require no parameter names.
 - [Record integrity](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) observes the loss of an established structure declaration even when the head was created during the same monitored operation. A failed integrity check in `py_eval` reports the damage. Arbitrary Python writes have no automatic rollback.
 - [Python loop checkpoints](../../../src/ida_auto_mcp/ida_mcp/api_python.py) use no named global binding. Script arguments and persistent variables named `__mcp_tick__` remain available across calls.
+
+## Regression guards in 1.29
+
+- [Metadata caches](../../../src/ida_auto_mcp/ida_mcp/api_core.py) compare IDA's database change counter before serving a cached view or its health status. A changed counter invalidates strings, functions, function queries and globals even without an IDB notification. Each view is rebuilt on demand.
+- [Record integrity](../../../src/ida_auto_mcp/ida_mcp/data_guard.py) reports an unverified replacement of a monitored UDT with another UDT even when the new physical size matches the new declaration. The example includes the previous type and `current_type` when available. A verified global type request must match the final address, type and size. An explicit Python write can remain in the database after `integrity_failed`.
+- [Opening evidence](../../../src/ida_auto_mcp/identity.py) recognizes short uncompressed IDA 9.5 IDA2 payloads with the known header layout. [idalib_open](../../../src/ida_auto_mcp/idalib_manager.py) returns `truncated_payload` with zero worker attempts and [idb_verify](../../../src/ida_auto_mcp/tools/database.py) reports zero native opens for this condition. The check is a lower bound. Compressed payloads and other layouts still require native verification.

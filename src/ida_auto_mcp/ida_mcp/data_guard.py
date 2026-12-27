@@ -219,7 +219,8 @@ def protect_records(call):
                 struct = b.is_struct(b.get_flags(ea))
                 row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False)
                 if b.get_item_head(ea) != ea or not typed:
-                    if not typed and struct and actual == size and ea not in watch.typed and b.get_item_head(ea) == ea:
+                    if (not typed and struct and actual == size and ea not in watch.typed
+                            and b.get_item_head(ea) == ea and ida_nalt.get_strid(ea) == tid):
                         continue
                     changed.append(dict(row, declaration_lost=True, error="Original structure declaration lost"))
                     continue
@@ -233,9 +234,9 @@ def protect_records(call):
                         and r.get("stored_type") == str(current) for r in result)
                     bad_layout = (current.get_size() != actual
                                   or (same and (not struct or actual != size or ida_nalt.get_strid(ea) != tid)))
-                    if bad_layout or (not same and not requested and
-                                      (ea in created.auto or not struct or not current.is_udt())):
-                        changed.append(dict(row, error="Original declaration replaced or physical size inconsistent"))
+                    if bad_layout or (not same and not requested):
+                        changed.append(dict(row, current_type=str(current),
+                                            error="Original declaration replaced or physical size inconsistent"))
                     continue
                 row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)
             except Exception as exc:

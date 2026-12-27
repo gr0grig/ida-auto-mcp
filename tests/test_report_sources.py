@@ -193,7 +193,8 @@ def test_2_hidden_mixed(tmp_path, monkeypatch):
 
 
 def test_48_second_header(copy_case):
-    with live_session(copy_case("merge_ntheaders"), load_exports=False) as c:
+    path = copy_case("merge_ntheaders")
+    with live_session(path, load_exports=False) as c:
         r = c.call(
             "merge_stack_locals",
             addr="0x180608200",
@@ -204,6 +205,16 @@ def test_48_second_header(copy_case):
             preview=False,
         )
         assert r["applied"] and r["local"]["width"] == 265
+        assert c.call("idb_save")["ok"]
+    with live_session(path, load_exports=False) as c:
+        c.python("""f=ida_funcs.get_func(0x180608200)
+frame=ida_typeinf.tinfo_t()
+assert ida_frame.get_func_frame(frame,f)
+members=[m for m in frame.iter_udt() if m.offset < (384+265)*8 and m.offset+m.size > 384*8]
+assert len(members)==1
+m=members[0]
+assert (m.name,m.offset,m.size)==('ntHeaders',384*8,265*8), (m.name,m.offset,m.size)
+assert m.type.equals_to(ida_typeinf.get_idati().get_named_type('Gambit::PE::NT_Headers'))""")
 
 
 def test_33_missing_dependency(copy_case):

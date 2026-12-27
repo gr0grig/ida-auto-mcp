@@ -8,6 +8,7 @@ from typing import Annotated, Optional
 import ida_auto
 import ida_funcs
 import ida_hexrays
+import ida_ida
 import ida_loader
 import ida_kernwin
 import idaapi
@@ -35,6 +36,18 @@ _globals_cache: list["Global"] | None = None
 
 
 _cache_times = {}
+_cache_generation = None
+
+
+def _check_cache_generation():
+    # Bulk writes such as ida_bytes.put_bytes advance this counter without
+    # sending byte_patched. Check it before returning any cached view.
+    global _cache_generation
+    current = ida_ida.inf_get_database_change_count()
+    if current != _cache_generation:
+        if _cache_generation is not None:
+            reset_caches()
+        _cache_generation = current
 
 
 def _observe_cache_changes():
@@ -86,6 +99,7 @@ def _observe_cache_changes():
 
 
 def _cache_status():
+    _check_cache_generation()
     now = time.monotonic()
     return {key: dict(cache_dirty=value is None,
                       cache_age_sec=None if value is None else round(now - _cache_times.get(key, now), 3))
@@ -102,6 +116,7 @@ def reset_caches():
 def _get_strings_cache() -> list[tuple[int, str]]:
     """Get cached strings, building cache on first access."""
     global _strings_cache
+    _check_cache_generation()
     if _strings_cache is None:
         rows = [(s.ea, str(s)) for s in idautils.Strings() if s is not None]
         if not ida_auto.auto_is_ok():
@@ -121,6 +136,7 @@ def invalidate_strings_cache():
 def _get_funcs_cache() -> list["Function"]:
     """Get cached function list, building cache on first access."""
     global _funcs_cache
+    _check_cache_generation()
     if _funcs_cache is None:
         rows = [get_function(addr) for addr in idautils.Functions()]
         if not ida_auto.auto_is_ok():
@@ -142,6 +158,7 @@ def _get_funcs_query_cache() -> list[dict]:
     together with _funcs_cache.
     """
     global _funcs_query_cache
+    _check_cache_generation()
     if _funcs_query_cache is None:
         rows: list[dict] = []
         for fn in _get_funcs_cache():
@@ -169,6 +186,7 @@ def invalidate_funcs_cache():
 def _get_globals_cache() -> list["Global"]:
     """Get cached globals list, building cache on first access."""
     global _globals_cache
+    _check_cache_generation()
     if _globals_cache is None:
         rows = []
         for addr, name in idautils.Names():
