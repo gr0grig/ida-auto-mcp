@@ -26,7 +26,7 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Session logging
 
-`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.40](.ssot/contracts/tool_contract.md#session-logging).
+`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.41](.ssot/contracts/tool_contract.md#session-logging).
 
 | Goal | Arguments for `debug_logs` |
 | --- | --- |
@@ -61,6 +61,12 @@ Pair `request` and `response` records by `call`. Read the JSON-RPC object in `pa
 See [recovery workflows](recovery-workflows.md) for whole-database summaries, file-backed edits, type propagation, offline transfer, compiler metadata, switch tables and limits.
 
 All examples for a loaded database also require its exact `instance_id`. Inspect the result of each edit. A successful request can contain failed rows. Use a single agent per IDB, including for reads.
+
+### Measuring recovery calls
+
+The [recovery workload](../tests/test_recovery_performance.py) runs on disposable x86 DLLs. Run `pytest -s tests/test_recovery_performance.py` in the headless test environment to see wall times in milliseconds. Use a separate profile and registry per build. Compare the local type fingerprints, full page digests, counts and both strict snapshot verification passes before interpreting timings. A page digest covers findings beyond the first 500 returned rows.
+
+For a 31-local edit, a truncated success response retains the shared `undo_token` on its first row. Successful local previews retain `preview`, `applied=false` and `rolled_back=true`. Inspect the cached full response for individual types. See the [tool contract](.ssot/contracts/tool_contract.md).
 
 ### Analysis readiness
 
@@ -166,9 +172,11 @@ The [worker](../src/ida_auto_mcp/idalib_worker.py) disables tools marked unsafe 
 
 ### idb_save(instance_id, path="", create_dirs=false, timeout_sec=240)
 
+In `data_integrity`, `mismatches` includes all differences between declared and physical sizes. When nonzero, inspect `unresolved` and `categories`. `explained` counts compatible character strings and separately typed array elements. These are storage observations, not proof of program intent. Examples show conflicts first. `omitted_examples` counts all remaining differences. An incomplete audit still warns. See [save diagnostics](.ssot/contracts/tool_contract.md).
+
 Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open. The [worker](../src/ida_auto_mcp/ida_mcp/api_core.py) stages each copy and checks it with the matching idat before replacing an older backup. Review verification and data_integrity. Reserve enough time for a second process to open the file. See [recovery changes](recovery-10.md) for automatic protection of physical structures during type propagation.
 
-The default `verify_decompilation="all"` needs two complete comparisons. If autoanalysis changes the function set during preparation, wait for analysis to finish and start a fresh strict save. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.40](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
+The default `verify_decompilation="all"` needs two complete comparisons. If autoanalysis changes the function set during preparation, wait for analysis to finish and start a fresh strict save. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.41](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
 
 In the [compiler tests](../tests/test_decomp_scan_gui.py), the harness marks inferred declarations as explicit on disposable fixtures to keep recursive type inference from changing them between visits. It checks type equality when doing this. The [save command](../src/ida_auto_mcp/ida_mcp/api_core.py) never promotes these declarations itself. A passing negative test establishes refusal and original IDB persistence only.
 
@@ -296,11 +304,11 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ### Recovery diagnostics
 
-See [Tool Federation v1.40](.ssot/contracts/tool_contract.md#diagnostics-for-recovery-operations). For a partial scan, follow `coverage_warning` and the matching cursor. After the last finding on a page, reset `finding_offset` to zero when advancing. Send at most 100 IDs per `review_batch(reconfirm=...)` call. Atomic call-site previews distinguish invalid instructions from skipped edits. Check `blocked_by` before retrying.
+See [Tool Federation v1.41](.ssot/contracts/tool_contract.md#diagnostics-for-recovery-operations). For a partial scan, follow `coverage_warning` and the matching cursor. After the last finding on a page, reset `finding_offset` to zero when advancing. Send at most 100 IDs per `review_batch(reconfirm=...)` call. Atomic call-site previews distinguish invalid instructions from skipped edits. Check `blocked_by` before retrying.
 
 ### py_eval(instance_id, code, context_id="", save_as="", data=None, checkpoint="", checkpoint_action="resume", batch_size=100, timeout_sec=120, json_result=false, if_digest="")
 
-[Compact output in Tool Federation v1.40](.ssot/contracts/tool_contract.md#compact-python-output) is opt-in. For a quick input check use `server_health(instance_id=..., identity_only=true)`. Check the algorithm before comparing a stored fingerprint. For repeated reads, start with a request like this one.
+[Compact output in Tool Federation v1.41](.ssot/contracts/tool_contract.md#compact-python-output) is opt-in. For a quick input check use `server_health(instance_id=..., identity_only=true)`. Check the algorithm before comparing a stored fingerprint. For repeated reads, start with a request like this one.
 
 ```json
 {"instance_id":"abcd","code":"[ida_funcs.get_func_name(ida_funcs.getn_func(i).start_ea) for i in range(ida_funcs.get_func_qty())]","json_result":true,"if_digest":"new"}

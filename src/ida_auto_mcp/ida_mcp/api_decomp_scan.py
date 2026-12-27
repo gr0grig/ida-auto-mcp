@@ -1225,7 +1225,7 @@ class Inspection:
             e = self.parents[e.index]
         return e.ea
 
-    def global_reference(self, e, address):
+    def global_reference(self, e, address, *, filtered=False):
         if "global_name" not in self.selected:
             return
         # A stability repeat creates a new Inspection and reads the database again.
@@ -1233,18 +1233,33 @@ class Inspection:
             self.global_objects[address] = _unnamed_global(address)
         obj = self.global_objects[address]
         if obj and ("global_name", obj[0]) not in self.rows:
+            if filtered and e.ea == BAD and not self.parents:
+                # The general path indexes every parent. Here only the first
+                # reference to an actual unnamed object needs an anchor.
+                if len(self.global_objects) <= 32:
+                    while e.ea == BAD:
+                        parent = self.cf.body.find_parent_of(e)
+                        if parent is None or not parent.is_expr():
+                            break
+                        e = parent
+                else:
+                    # Bound repeated native tree walks on large functions.
+                    for item in self.cf.treeitems:
+                        if item.is_expr():
+                            expr = item.cexpr
+                            for child in _children(expr):
+                                self.parents[child.index] = expr
             ref = self.anchor(e)
             self.rows["global_name", obj[0]] = _global_row(*obj, self.ea if ref == BAD else ref, self.ea)
 
     def global_expressions(self):
         # Preserve ctree order and the enclosing expression for synthetic addresses.
-        references = []
-        needs_parents = False
         for item in self.cf.treeitems:
-            if item.op == hx.cot_obj:
+            op = item.op
+            if op == hx.cot_obj:
                 expr = item.cexpr
                 address = expr.obj_ea
-            elif item.op == hx.cot_ptr:
+            elif op == hx.cot_ptr:
                 expr = item.cexpr
                 value = _number(expr.x)
                 if value is None or _address(expr.x):
@@ -1252,16 +1267,7 @@ class Inspection:
                 address = value & BAD
             else:
                 continue
-            references.append((expr, address))
-            needs_parents |= expr.ea == BAD
-        if needs_parents:
-            for item in self.cf.treeitems:
-                if item.is_expr():
-                    expr = item.cexpr
-                    for child in _children(expr):
-                        self.parents[child.index] = expr
-        for expr, address in references:
-            self.global_reference(expr, address)
+            self.global_reference(expr, address, filtered=True)
 
     def describe_root(self, root):
         if root[0] == "local":

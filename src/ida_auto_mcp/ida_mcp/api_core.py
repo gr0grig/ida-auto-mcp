@@ -971,7 +971,7 @@ def idb_save(
     Snapshots replace the destination only after a matching idat reopen check.
     Default all verifies every decompilation. Allow enough time for two passes in each process.
     For a faster or non-decompilable backup explicitly select sample or metadata.
-    Reports physical size mismatches for typed data items in the IDB."""
+    Reports every typed data size mismatch. data_integrity separates compatible string and split array layouts from unresolved conflicts."""
     result = _save_database(path, create_dirs=create_dirs, timeout_sec=timeout_sec,
                             verify_decompilation=verify_decompilation)
     if result["ok"]:
@@ -980,21 +980,71 @@ def idb_save(
         except Exception as exc:
             result["data_integrity"] = dict(complete=False, error=str(exc))
         audit = result["data_integrity"]
-        if not audit.get("complete") or audit.get("mismatches"):
+        if not audit.get("complete") or audit.get("unresolved", audit.get("mismatches")):
             result["integrity_warning"] = "Saved with unverified data layouts. Inspect data_integrity before relying on this database."
     return result
 
 
+def _layout_difference(ea, end, tif, size, actual):
+    """Explain only bounded, observable layouts. Ambiguous cases still warn."""
+    import ida_bytes
+    if not actual or ea + max(size, actual) > end:
+        return "invalid_extent"
+    if ida_bytes.is_strlit(ida_bytes.get_flags(ea)):
+        kind = ida_nalt.get_str_type(ea)
+        width = ida_nalt.get_strtype_bpu(kind)
+        if (ida_nalt.get_str_type_code(kind) in (ida_nalt.STRTYPE_C, ida_nalt.STRTYPE_C_16, ida_nalt.STRTYPE_C_32)
+                and width == size and actual % size == 0 and size < actual <= 65536
+                and tif.is_integral() and not tif.is_bool() and not tif.is_enum()
+                and (tif.is_char() or re.fullmatch(r"(?:(?:const|volatile) )*(?:WCHAR|wchar_t|char16_t|char32_t)", str(tif)))):
+            raw = ida_bytes.get_bytes(ea, actual)
+            if raw and len(raw) == actual and raw.endswith(bytes(width)) and not any(
+                    raw[i:i + width] == bytes(width) for i in range(0, actual - width, width)):
+                return "string_units"
+        return "string_conflict"
+    if tif.is_array() and size > actual:
+        element = tif.get_array_element()
+        count = tif.get_array_nelems()
+        if (1 < count <= 4096 and element.get_size() == actual and actual * count == size
+                and not element.is_array() and not element.is_udt()):
+            member = ida_typeinf.tinfo_t()
+            for item in range(ea + actual, ea + size, actual):
+                flags = ida_bytes.get_flags(item)
+                if (not ida_bytes.is_data(flags) or ida_bytes.is_strlit(flags) or ida_bytes.is_align(flags)
+                        or ida_bytes.has_any_name(flags) or ida_bytes.has_xref(flags)
+                        or ida_bytes.get_item_size(item) != actual or not ida_nalt.get_tinfo(member, item)
+                        or not member.equals_to(element)):
+                    break
+            else:
+                return "split_array"
+        return "array_conflict"
+    if tif.is_udt() and size > actual:
+        return "aggregate_extent"
+    return "size_conflict"
+
+
 def _data_integrity():
     import ida_bytes
-    rows, total, checked = [], 0, 0
+    total = checked = explained = 0
+    categories, conflicts, notes = {}, {}, {}
+
+    def report(complete, **extra):
+        examples = (list(conflicts.values()) + list(notes.values()))[:20]
+        result = dict(complete=complete, checked=checked, mismatches=total, examples=examples, **extra)
+        if total:
+            result.update(explained=explained, unresolved=total - explained,
+                          categories=categories, omitted_examples=total - len(examples))
+        return result
+
     try:
+        # Reuse the output buffer. A failed get_tinfo never contributes a type.
+        tif = ida_typeinf.tinfo_t()
+        is_data_ea = getattr(ida_bytes, "is_data_ea", None)
         for start in idautils.Segments():
-            seg = ida_segment.getseg(start)
-            for ea in idautils.Heads(start, seg.end_ea):
-                if not ida_bytes.is_data(ida_bytes.get_flags(ea)):
+            end = ida_segment.getseg(start).end_ea
+            for ea in idautils.Heads(start, end):
+                if not (is_data_ea(ea) if is_data_ea else ida_bytes.is_data(ida_bytes.get_flags(ea))):
                     continue
-                tif = ida_typeinf.tinfo_t()
                 if not ida_nalt.get_tinfo(tif, ea) or tif.is_func():
                     continue
                 size = tif.get_size()
@@ -1002,13 +1052,23 @@ def _data_integrity():
                     continue
                 actual = ida_bytes.get_item_size(ea)
                 checked += 1
-                if actual != size:
-                    total += 1
-                    if len(rows) < 20:
-                        rows.append(dict(addr=hex(ea), declared=size, physical=actual, type=str(tif)))
+                if actual == size:
+                    continue
+                total += 1
+                category = _layout_difference(ea, end, tif, size, actual)
+                categories[category] = categories.get(category, 0) + 1
+                compatible = category in ("split_array", "string_units")
+                if compatible:
+                    explained += 1
+                group = notes if compatible else conflicts
+                if len(group) < 20:
+                    name = str(tif)
+                    key = category if compatible else (category, name, size, actual)
+                    if key not in group:
+                        group[key] = dict(addr=hex(ea), declared=size, physical=actual, type=name, category=category)
     except Exception as exc:
-        return dict(complete=False, checked=checked, mismatches=total, examples=rows, error=str(exc))
-    return dict(complete=True, checked=checked, mismatches=total, examples=rows)
+        return report(False, error=str(exc))
+    return report(True)
 
 
 def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):

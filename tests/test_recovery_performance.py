@@ -1,19 +1,30 @@
 """Reproducible MCP workloads. Use a private IDA_HEADLESS profile."""
+
 import hashlib
 import json
 import time
 
-from test_decomp_scan_gui import build as build, check_strict_save, live_session, pytestmark as pytestmark
+from test_decomp_scan_gui import (
+    build as build,
+    check_strict_save,
+    live_session,
+    pytestmark as pytestmark,
+)
 
 
 def workload(build, tmp_path):
     source = tmp_path / "recovery_work.c"
-    functions = ["__declspec(dllexport) unsigned char storage[16384]={1};",
-                 "static volatile int shared[16]={11, 12};",
-                 "__declspec(noinline) void observe(volatile int *p) { *p += shared[0]; }"]
+    functions = [
+        "__declspec(dllexport) unsigned char storage[16384]={1};",
+        "static volatile int shared[16]={11, 12};",
+        "__declspec(noinline) void observe(volatile int *p) { *p += shared[0]; }",
+    ]
     for i in range(24):
         body = [f"__declspec(dllexport) int sample{i}(int n) {{"]
-        body.extend(f"volatile int x{k}=n*{k+2} + shared[{(k+i)%16}] + {k+i};" for k in range(31))
+        body.extend(
+            f"volatile int x{k}=n*{k + 2} + shared[{(k + i) % 16}] + {k + i};"
+            for k in range(31)
+        )
         body.extend(f"observe(&x{k});" for k in range(31))
         body.append("return " + "+".join(f"x{k}" for k in range(31)) + ";}")
         functions.append("\n".join(body))
@@ -23,10 +34,21 @@ def workload(build, tmp_path):
 
 def edits_for(c, ea, ty="unsigned int"):
     rows = c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
-    selected = [r for r in rows if not r["argument"] and "stack_offset" in r and r["width"] == 4]
+    selected = [
+        r for r in rows if not r["argument"] and "stack_offset" in r and r["width"] == 4
+    ]
     assert len(selected) >= 31, (len(selected), rows[:3])
-    return [dict(kind="local", addr=ea, variable=v["name"], local_id=v["local_id"],
-                 expected_type=v["type"], ty=ty) for v in selected[:31]]
+    return [
+        dict(
+            kind="local",
+            addr=ea,
+            variable=v["name"],
+            local_id=v["local_id"],
+            expected_type=v["type"],
+            ty=ty,
+        )
+        for v in selected[:31]
+    ]
 
 
 def fingerprint(obj):
@@ -36,7 +58,7 @@ def fingerprint(obj):
 def timed(c, name, **args):
     start = time.perf_counter()
     data = c.call(name, timeout_sec=300, max_output_chars=0, **args)
-    return data, round((time.perf_counter()-start)*1000, 2)
+    return data, round((time.perf_counter() - start) * 1000, 2)
 
 
 def seed_data(c):
@@ -62,32 +84,93 @@ for j in range(16):
 def test_recovery_workload(build, tmp_path):
     with live_session(workload(build, tmp_path)) as c:
         health = c.call("server_health")
-        print("RUNTIME",health["plugin_version"],health["ida_version"])
+        print("RUNTIME", health["plugin_version"], health["ida_version"])
         entries = [c.exports[f"sample{i}"] for i in range(24)]
         for ea in entries[:3]:
             edits = edits_for(c, ea)
             result, ms = timed(c, "set_type", edits=edits)
-            rows = result["result"] if isinstance(result,dict) else result
-            assert len(rows)==31 and all(row.get("ok") for row in rows), [row for row in rows if not row.get("ok")][:1]
-            current = c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
-            types = {v["local_id"]:v["type"] for v in current if v["user_type"]}
+            rows = result["result"] if isinstance(result, dict) else result
+            assert len(rows) == 31 and all(row.get("ok") for row in rows), [
+                row for row in rows if not row.get("ok")
+            ][:1]
+            current = c.call("list_locals", addr=ea, count=500, max_output_chars=0)[
+                "locals"
+            ]
+            types = {v["local_id"]: v["type"] for v in current if v["user_type"]}
             assert all(types.get(row["local_id"]) == row["type"] for row in rows)
-            print("BATCH", ms, fingerprint(types), len({r.get("undo_token") for r in rows}),flush=True)
+            print(
+                "BATCH",
+                ms,
+                fingerprint(types),
+                len({r.get("undo_token") for r in rows}),
+                flush=True,
+            )
         for kinds in ("decompile_failed,ida_problem,function_prototype,globals", "all"):
+            pages = set()
             for _ in range(3):
-                page, ms = timed(c, "decomp_scan", addrs=entries, kinds=kinds, count=24, limit=500,
-                                 include_reviewed=True, verify_stability=True, use_cache=False)
-                assert not page["errors"] and not page["timed_out"] and page["functions_scanned"] == 24
-                print("SCAN", kinds,ms,page["findings_total"],fingerprint([page[k] for k in
-                      ("counts","findings","ctree_digests","unstable_functions","next_finding_offset")]),flush=True)
+                page, ms = timed(
+                    c,
+                    "decomp_scan",
+                    addrs=entries,
+                    kinds=kinds,
+                    count=24,
+                    limit=500,
+                    include_reviewed=True,
+                    verify_stability=True,
+                    use_cache=False,
+                )
+                assert (
+                    not page["errors"]
+                    and not page["timed_out"]
+                    and page["functions_scanned"] == 24
+                )
+                assert (
+                    not page["unstable_functions"] and len(page["ctree_digests"]) == 24
+                )
+                pages.add(page["page_digest"])
+                assert len(pages) == 1
+                print(
+                    "SCAN",
+                    kinds,
+                    ms,
+                    page["findings_total"],
+                    page["page_digest"],
+                    fingerprint(
+                        [
+                            page[k]
+                            for k in (
+                                "counts",
+                                "findings",
+                                "ctree_digests",
+                                "unstable_functions",
+                                "next_finding_offset",
+                            )
+                        ]
+                    ),
+                    flush=True,
+                )
         seed_data(c)
         for _ in range(3):
             saved, ms = timed(c, "idb_save")
             audit = saved["data_integrity"]
-            assert saved["ok"] and audit["complete"] and audit["checked"] >= 500
-            print("SAVE", ms, audit["checked"], audit["mismatches"], audit.get("categories"),
-                  len(json.dumps(audit)), flush=True)
-        snapshot, ms = timed(c, "idb_save", path=str(tmp_path / "strict.i64"), verify_decompilation="all")
+            assert (
+                saved["ok"]
+                and audit["complete"]
+                and audit["checked"] == 576
+                and audit["mismatches"] == 16
+            )
+            print(
+                "SAVE",
+                ms,
+                audit["checked"],
+                audit["mismatches"],
+                audit.get("categories"),
+                len(json.dumps(audit)),
+                flush=True,
+            )
+        snapshot, ms = timed(
+            c, "idb_save", path=str(tmp_path / "strict.i64"), verify_decompilation="all"
+        )
         check_strict_save(snapshot)
         print("STRICT", ms, snapshot["verification"]["functions"], flush=True)
 
@@ -98,7 +181,9 @@ def test_local_transaction(build, tmp_path):
         edits = edits_for(c, ea)
 
         def state():
-            return c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+            return c.call("list_locals", addr=ea, count=500, max_output_chars=0)[
+                "locals"
+            ]
 
         def apply(items):
             result, _ = timed(c, "set_type", edits=items)
@@ -107,7 +192,9 @@ def test_local_transaction(build, tmp_path):
         original = state()
         for subset in (edits, edits[:1]):
             preview = apply([dict(e, preview=True) for e in subset])
-            assert all(r["ok"] and r["rolled_back"] and not r["applied"] for r in preview), preview[:1]
+            assert all(
+                r["ok"] and r["rolled_back"] and not r["applied"] for r in preview
+            ), preview[:1]
             assert state() == original
         wrong = apply([dict(edits[0], expected_type="wrong")])
         assert not wrong[0]["ok"] and "expected_type" in wrong[0]["error"]
@@ -134,23 +221,96 @@ import ida_hexrays as hx
 hx.modify_user_lvar_info = hx._real_modify
 del hx._writes, hx._real_modify
 """)
-            assert all(not r["ok"] and r["rolled_back"] and r["rolled_back_by"] == 16 for r in failed), failed[:1]
+            assert all(
+                not r["ok"] and r["rolled_back"] and r["rolled_back_by"] == 16
+                for r in failed
+            ), failed[:1]
             assert state() == original
         changed = apply(edits)
-        assert len({r.get("undo_token") for r in changed}) == 1 and all(r.get("local_batch") and r["ok"] for r in changed), changed[:1]
+        assert len({r.get("undo_token") for r in changed}) == 1 and all(
+            r.get("local_batch") and r["ok"] for r in changed
+        ), changed[:1]
         assert state() != original
-        assert c.call("undo_annotations", undo_token=changed[0]["undo_token"])["rolled_back"]
+        assert c.call("undo_annotations", undo_token=changed[0]["undo_token"])[
+            "rolled_back"
+        ]
         assert state() == original
+        for preview in (True, False):
+            compact = c.call(
+                "set_type",
+                edits=[dict(e, preview=preview) for e in edits],
+                timeout_sec=120,
+                max_output_chars=400,
+            )
+            (summary,) = compact["result"] if isinstance(compact, dict) else compact
+            assert (
+                summary["local_batch"]
+                and summary["truncated"]
+                and summary["succeeded"] == len(edits)
+            )
+            if preview:
+                assert (
+                    summary["preview"]
+                    and summary["rolled_back"]
+                    and not summary["applied"]
+                )
+            else:
+                assert c.call("undo_annotations", undo_token=summary["undo_token"])[
+                    "rolled_back"
+                ]
+            assert state() == original
+
+        # Interrupt after 17 native writes. The next edit must not be reported as applied.
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_types as types
+import ida_hexrays as hx
+hx._real_modify = hx.modify_user_lvar_info
+types._real_budget = types.check_type_budget
+hx._writes = 0
+def count_write(*args):
+    hx._writes += 1
+    return hx._real_modify(*args)
+def budget(*args):
+    if hx._writes == 17:
+        raise types.IDASyncError("Tool timed out at a test checkpoint")
+    types._real_budget(*args)
+hx.modify_user_lvar_info = count_write
+types.check_type_budget = budget
+""")
+        try:
+            interrupted = apply(edits)
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_types as types
+import ida_hexrays as hx
+hx.modify_user_lvar_info = hx._real_modify
+types.check_type_budget = types._real_budget
+del hx._writes, hx._real_modify, types._real_budget
+""")
+        assert all(
+            not row["ok"] and row["rolled_back"] and row["timeout_at"] == 17
+            for row in interrupted
+        )
+        assert interrupted[18]["status"] == "unattempted" and state() == original
         # Rebinding by name and duplicate detection must also work on newly built IDBs.
-        named = [dict(kind="local", addr=ea, variable=e["variable"], ty=e["ty"]) for e in edits[:2]]
+        named = [
+            dict(kind="local", addr=ea, variable=e["variable"], ty=e["ty"])
+            for e in edits[:2]
+        ]
         rebound = apply(named)
         assert [r["local_id"] for r in rebound] == [e["local_id"] for e in edits[:2]]
-        assert c.call("undo_annotations", undo_token=rebound[0]["undo_token"])["rolled_back"]
+        assert c.call("undo_annotations", undo_token=rebound[0]["undo_token"])[
+            "rolled_back"
+        ]
         assert state() == original
         c.types(sample0="int __cdecl sample0(int inputValue);")
         arg = next(v for v in state() if v["argument"])
-        first, second = apply([dict(kind="local", addr=ea, variable=arg["name"], ty="unsigned int"),
-                               dict(kind="local", addr=ea, local_id=arg["local_id"], ty="int *")])
+        first, second = apply(
+            [
+                dict(kind="local", addr=ea, variable=arg["name"], ty="unsigned int"),
+                dict(kind="local", addr=ea, local_id=arg["local_id"], ty="int *"),
+            ]
+        )
         assert first["ok"] and first["prototype_synced"]
         assert not second["ok"] and "already selected" in second["error"]
 
@@ -166,23 +326,104 @@ assert ida_bytes.create_dword(0x3fc, 4)
         kinds = "decompile_failed,ida_problem,function_prototype,globals"
 
         def scan(rules):
-            page, _ = timed(c, "decomp_scan", addrs=addresses, kinds=rules, count=2,
-                            verify_stability=True, use_cache=False, include_reviewed=True)
-            assert not page["errors"] and not page["unstable_functions"] and page["functions_scanned"] == 2
+            page, _ = timed(
+                c,
+                "decomp_scan",
+                addrs=addresses,
+                kinds=rules,
+                count=2,
+                verify_stability=True,
+                use_cache=False,
+                include_reviewed=True,
+            )
+            assert (
+                not page["errors"]
+                and not page["unstable_functions"]
+                and page["functions_scanned"] == 2
+            )
             return page
 
         # First use after defining the segment can change the ctree during inspection.
-        first, _ = timed(c, "decomp_scan", addrs=addresses, kinds=kinds, count=2,
-                         verify_stability=True, use_cache=False, include_reviewed=True)
+        first, _ = timed(
+            c,
+            "decomp_scan",
+            addrs=addresses,
+            kinds=kinds,
+            count=2,
+            verify_stability=True,
+            use_cache=False,
+            include_reviewed=True,
+        )
         assert not first["errors"] and first["functions_scanned"] == 2
         if first["unstable_functions"]:
             assert first["partial"] and first["unstable_functions"] == [addresses[0]]
         narrow = scan(kinds)
-        assert narrow["ctree_digests"] == first["ctree_digests"] and narrow["findings"] == first["findings"]
+        assert (
+            narrow["ctree_digests"] == first["ctree_digests"]
+            and narrow["findings"] == first["findings"]
+        )
         full = scan(kinds + ",absolute_memory")
-        assert narrow["findings"] == [r for r in full["findings"] if r["rule"] != "absolute_memory"]
+        assert narrow["findings"] == [
+            r for r in full["findings"] if r["rule"] != "absolute_memory"
+        ]
         assert narrow["ctree_digests"] == full["ctree_digests"]
         assert any(r.get("global_ea") == "0x3fc" for r in narrow["findings"])
         c.python("import ida_name\nassert ida_name.set_name(0x3fc, 'typedLimit')")
         again = scan(kinds)
         assert not any(r.get("global_ea") == "0x3fc" for r in again["findings"])
+
+
+def test_save_layout_evidence(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        seed_data(c)
+        base = int(c.exports["storage"], 16)
+
+        def audit():
+            result, _ = timed(c, "idb_save")
+            data = result["data_integrity"]
+            assert result["ok"] and data["complete"], data
+            assert (
+                data["mismatches"]
+                == data["unresolved"] + data["explained"]
+                == sum(data["categories"].values())
+            )
+            return result, data
+
+        before, data = audit()
+        assert (
+            data["categories"] == {"split_array": 16} and data["omitted_examples"] == 15
+        ), data
+        assert data["checked"] == 576 and "integrity_warning" not in before
+        c.python(f"""
+import ida_bytes, ida_nalt, ida_typeinf
+ea = {base + 4096}
+for i, width in enumerate((1, 2)):
+    addr = ea + i*16
+    raw = 'test'.encode('ascii' if width == 1 else 'utf-16le') + bytes(width)
+    ida_bytes.put_bytes(addr, raw)
+    kind = ida_nalt.STRTYPE_C if width == 1 else ida_nalt.STRTYPE_C_16
+    assert ida_bytes.create_strlit(addr, len(raw), kind)
+    t = ida_typeinf.tinfo_t()
+    assert ida_typeinf.parse_decl(t, None, 'const char ch;' if width == 1 else 'const wchar_t ch;', ida_typeinf.PT_SIL)
+    assert ida_nalt.set_tinfo(addr, t)
+""")
+        saved, data = audit()
+        assert data["categories"] == {"split_array": 16, "string_units": 2}, data
+        assert "integrity_warning" not in saved
+        c.python(f"""
+import ida_name, ida_bytes, ida_nalt, ida_typeinf
+ea = {base}
+assert ida_name.set_name(ea+2052, "independentStorage")
+assert ida_nalt.set_tinfo(ea+2084, ida_typeinf.tinfo_t(ida_typeinf.BTF_INT32))
+assert ida_nalt.set_tinfo(ea+4096, ida_typeinf.tinfo_t(ida_typeinf.BTF_UINT32))
+""")
+        failed, data = audit()
+        assert failed["integrity_warning"] and data["unresolved"] == 3, data
+        assert data["categories"] == {
+            "array_conflict": 2,
+            "split_array": 14,
+            "string_units": 1,
+            "string_conflict": 1,
+        }
+        assert data["examples"][0]["addr"] == hex(base + 2048)
+        assert data["examples"][1]["category"] == "string_conflict"

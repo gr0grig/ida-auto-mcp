@@ -788,6 +788,33 @@ def test_short_integrity_report(name):
     assert item["data_integrity"] == out["data_integrity"] and "stdout" not in out
 
 
+@pytest.mark.parametrize("unresolved", [0, 3])
+def test_save_summary_distinguishes_compatible_layouts(unresolved):
+    report = dict(complete=True, checked=512, mismatches=16, explained=16-unresolved, unresolved=unresolved,
+                  categories=dict(split_array=16-unresolved, array_conflict=unresolved),
+                  examples=[dict(addr="0x100", declared=16, physical=4,
+                                 category="array_conflict" if unresolved else "split_array")])
+    result = dict(ok=True, data_integrity=report)
+    if unresolved:
+        result["integrity_warning"] = "Review conflicts"
+    short = server._write_summary("idb_save", result, 1, "cache")
+    assert short["data_integrity"] == report
+    assert short.get("integrity_warning") == result.get("integrity_warning")
+
+
+def test_minimal_local_batch_preserves_undo_or_preview():
+    rows = [dict(local_batch=True, ok=True, undo_token="shared") for _ in range(31)]
+    applied, = server._write_summary("set_type", rows, 1, "cache")
+    assert applied["local_batch"] and applied["undo_token"] == "shared"
+    rows[-1]["undo_token"] = "other"
+    mixed, = server._write_summary("set_type", rows, 1, "cache")
+    assert "undo_token" not in mixed
+    rows = [dict(local_batch=True, ok=True, preview=True, rolled_back=True, applied=False) for _ in range(31)]
+    preview, = server._write_summary("set_type", rows, 1, "cache")
+    assert preview["local_batch"] and preview["preview"] and preview["rolled_back"] and not preview["applied"]
+    assert "undo_token" not in preview
+
+
 def test_alignment_requires_the_saved_base():
     h = Mock(cot_band=1, cot_num=2, cot_asg=3, cot_add=4, cot_var=5, cit_expr=6)
     match = _worker_function("ctree_repairs.py", "_aligned_allocation", dict(h=h, _uncast=lambda x:x))

@@ -246,8 +246,9 @@ def _write_summary(name, value, limit, cache_id):
         failure = report.get("mismatches") or report.get("complete") is False
         if not failure and not report.get("affected"):
             continue
-        brief = {k: report[k] for k in ("complete", "checked", "affected", "protected", "mismatches") if k in report}
-        brief["examples"] = [{k: ex[k] for k in ("addr", "declared", "physical", "restored", "declaration_lost") if k in ex}
+        brief = {k: report[k] for k in ("complete", "checked", "affected", "protected", "mismatches",
+                                            "explained", "unresolved", "categories") if k in report}
+        brief["examples"] = [{k: ex[k] for k in ("addr", "declared", "physical", "restored", "declaration_lost", "category") if k in ex}
                              for ex in report.get("examples", [])[:1]]
         if report.get("error"):
             brief["error"] = str(report["error"])[:100]
@@ -260,6 +261,8 @@ def _write_summary(name, value, limit, cache_id):
             break
         item = {k: row[k] for k in ("ok", "status", "partial", "timed_out", "timeout_at", "rolled_back",
                                      "rolled_back_by", "applied", "applied_count", "operation_id") if k in row}
+        if row.get("integrity_warning"):
+            item["integrity_warning"] = row["integrity_warning"]
         item.update(truncated=True, cache_id=cache_id, data_integrity=brief)
         if row is value:
             return item
@@ -285,6 +288,13 @@ def _write_summary(name, value, limit, cache_id):
                     changed=sum(x.get("changes_total", 0) for x in changes), errors=sum("error" in x for x in changes))
             summary.append(item)
         if summary:
+            if all(row.get("local_batch") for row in rows):
+                meta["local_batch"] = True
+                token = rows[0].get("undo_token")
+                if token and all(row.get("ok") and row.get("undo_token") == token for row in rows):
+                    meta["undo_token"] = token
+            if all(row.get("preview") and row.get("rolled_back") and row.get("applied") is False for row in rows):
+                meta.update(preview=True, applied=False, rolled_back=True)
             cause = next((r["rolled_back_by"] for r in rows if r.get("rolled_back_by") is not None), None)
             if cause is not None:
                 meta.update(rolled_back=True, rolled_back_by=cause)
