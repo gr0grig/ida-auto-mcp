@@ -140,14 +140,9 @@ def decompilation_snapshot(mode, deadline=None, *, source=False):
     for ea in addresses:
         if deadline and time.monotonic() >= deadline:
             raise TimeoutError("Snapshot preparation deadline expired")
-        if fresh(ea) is None and source and mode == "all":
-            if not ida_auto.auto_wait():
-                raise ValueError("Snapshot preparation interrupted")
-            if fresh(ea) is None:
-                # The warm-up itself can discover new functions. Never publish
-                # an incomplete snapshot or misreport the current source size.
-                total = ida_funcs.get_func_qty()
-                raise SourceUnavailable(total, hex(ea))
+        # A first-pass failure may disappear after analyzing its callees.
+        # Only the complete second traversal supplies comparison evidence.
+        fresh(ea)
     settle()
     entries = {}
     for ea in addresses:

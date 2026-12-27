@@ -24,7 +24,7 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Session logging
 
-`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.33](.ssot/contracts/tool_contract.md#session-logging).
+`debug_logs` is a [central server tool](../src/ida_auto_mcp/tools/debug_logs.py). Logging starts off. Use the ID from `list_instances` in place of `abcd`. See [Tool Federation v1.34](.ssot/contracts/tool_contract.md#session-logging).
 
 | Goal | Arguments for `debug_logs` |
 | --- | --- |
@@ -162,7 +162,9 @@ The [worker](../src/ida_auto_mcp/idalib_worker.py) disables tools marked unsafe 
 
 Call `idb_save(instance_id="ID")` to save the selected database without a dialog. Check `ok` and `path`. The session keeps its working files open so later saves also include flags for sparse data. A different destination path writes a packed snapshot (`mode="copy"`) while the original stays open. The [worker](../src/ida_auto_mcp/ida_mcp/api_core.py) stages each copy and checks it with the matching idat before replacing an older backup. Review verification and data_integrity. Reserve enough time for a second process to open the file. See [recovery changes](recovery-10.md) for automatic protection of physical structures during type propagation.
 
-The default `verify_decompilation="all"` needs two complete comparisons. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.33](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
+The default `verify_decompilation="all"` needs two complete comparisons. If autoanalysis changes the function set during preparation, wait for analysis to finish and start a fresh strict save. For large inputs set `timeout_sec` explicitly. On `source_unavailable`, inspect `verification.address` in the active database. On `no_decompiler`, check whether this installation supports the target processor. An in-place save preserves work but provides no independent snapshot proof. See [Tool Federation v1.34](.ssot/contracts/tool_contract.md#strict-snapshot-preparation).
+
+In the [compiler tests](../tests/test_decomp_scan_gui.py), the harness marks inferred declarations as explicit on disposable fixtures to keep recursive type inference from changing them between visits. It checks type equality when doing this. The [save command](../src/ida_auto_mcp/ida_mcp/api_core.py) never promotes these declarations itself. A passing negative test establishes refusal and original IDB persistence only.
 
 ### ida_close(instance_id, expected_path)
 

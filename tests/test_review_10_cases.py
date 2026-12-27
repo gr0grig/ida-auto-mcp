@@ -359,6 +359,7 @@ def test_original_large_scan_budget(copy_case):
     import time
     with live_session(copy_case("dynml_before_lvar_transfer"), load_exports=False) as c:
         addr = "0x1801d5af0"
+        c.call("ida_settings", action="set", name="MAX_FUNCSIZE", value=512)
         job = _limit_disposable_worker(c) if os.getenv("IDA_TEST_CPU_RATE") else None
         start = time.monotonic()
         result = c.call("decomp_scan", addrs=[addr], timeout_sec=900, limit=500, max_output_chars=0)
@@ -1261,7 +1262,7 @@ def test_verify_root_fault(copy_case, monkeypatch, stage):
         fault = f"""
 from pathlib import Path
 marker = Path({str(marker)!r})
-if not marker.exists():
+if not marker.exists() and ida_nalt.get_root_filename() and read_input_fingerprint() and ida_segment.get_segm_qty():
     marker.touch()
     if {stage!r} == "algorithm":
         read_input_fingerprint = lambda: dict(algorithm="md5",digest="11"*16)
@@ -1277,13 +1278,13 @@ if not marker.exists():
         assert result["ok"] and 2 <= result["attempts"] <= 4 and result["functions"] == 4232, result
         attempts = result.get("failed_attempts", [result["first_attempt"]])
         assert len(attempts) == result["attempts"] - 1
-        first = attempts[0]
-        assert all(r["reason"] in ("missing_digest", "missing_module", "no_segments") for r in attempts[1:])
+        assert marker.exists()
+        fault, = [r for r in attempts if r["reason"] not in ("missing_digest", "missing_module", "no_segments")]
         if stage == "algorithm":
-            assert first["reason"] == "digest_algorithm_changed"
+            assert fault["reason"] == "digest_algorithm_changed"
         else:
-            assert first["reason"] == "metadata_read_failed" and first["field"] == "module"
-            assert first["stage"] == stage and first["segments"] == 5
+            assert fault["reason"] == "metadata_read_failed" and fault["field"] == "module"
+            assert fault["stage"] == stage and fault["segments"] == 5
 
 
 def test_null_pointer_context_does_not_reopen_layout_reviews(copy_case):

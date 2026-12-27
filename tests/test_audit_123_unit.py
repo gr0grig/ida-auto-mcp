@@ -186,6 +186,7 @@ def test_verification_requires_a_new_second_report(tmp_path, monkeypatch, fault)
         database,
         "time",
         SimpleNamespace(
+            sleep=lambda delay: None,
             monotonic=lambda: 11 if launches and fault == "deadline" else 0
         ),
     )

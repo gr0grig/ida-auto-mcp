@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.33
+Version: v1.34
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -84,9 +84,9 @@ In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_m
 
 ## Strict snapshot preparation
 
-[Snapshot preparation](../../../src/ida_auto_mcp/snapshot_sample.py) waits for queued analysis and checks the function addresses before and after fingerprinting. In default `all` mode the [worker](../../../src/ida_auto_mcp/ida_mcp/api_core.py) rejects an unavailable source decompiler (`no_decompiler`) or a failed source function (`source_unavailable`, with its address) before staging a copy. Both report `verification.opens=0`. These results never authorize publication. A successful strict copy requires complete, matching decompilations on both opens. No failed comparison selects a different mode.
+[Snapshot preparation](../../../src/ida_auto_mcp/snapshot_sample.py) waits for queued analysis and checks the function addresses before and after fingerprinting. A failed first visit can recover after callee inference. Only the subsequent fresh traversal supplies reference digests. In default `all` mode the [worker](../../../src/ida_auto_mcp/ida_mcp/api_core.py) rejects an unavailable source decompiler (`no_decompiler`) or a failed source function (`source_unavailable`, with its address) before staging a copy. Both report `verification.opens=0`. These results never authorize publication. A successful strict copy requires complete, matching decompilations on both opens. No failed comparison selects a different mode.
 
-The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source profile's `cfg/hexrays.cfg` override when present and keeps user plugins out of its private profile. An empty root on initial open can trigger up to four total attempts under one deadline, each from an unchanged source file. Additional attempts retain the failure history. A changed digest, a decompilation mismatch or a failed second open of a pair remains terminal. See [retry tests](../../../tests/test_review_10.py) and [live drift detection](../../../tests/test_review_10_live.py).
+The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source profile's `cfg/hexrays.cfg` override when present and keeps user plugins out of its private profile. The verifier allows a short settling interval after repacking when the deadline permits. An empty root on initial open can trigger up to four total attempts under one deadline, each from an unchanged source file. Additional attempts retain the failure history. A changed digest, a decompilation mismatch or a failed second open of a pair remains terminal. See [retry tests](../../../tests/test_review_10.py) and [live drift detection](../../../tests/test_review_10_live.py).
 
 ## Follow-up verification in 1.27
 

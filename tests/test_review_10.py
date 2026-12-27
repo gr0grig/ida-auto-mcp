@@ -269,6 +269,30 @@ def _worker_function(file, name, env):
     return env[name]
 
 
+def test_cpp_address_only_argument_rejects_global_pointer_load(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setitem(sys.modules, "ida_xref", SimpleNamespace(dr_O=1))
+    refs = []
+    check = _worker_function("api_cpp.py", "_address_only_argument", dict(
+        idautils=SimpleNamespace(XrefsTo=lambda ea: refs),
+        ida_funcs=SimpleNamespace(func_contains=lambda func, ea: ea in func)))
+    caller = {0x100, 0x104}
+    expr = Mock(refwidth=-1, obj_ea=0x200)
+    expr.type.is_ptr.return_value = True
+    refs.append(SimpleNamespace(frm=0x300, type=1, iscode=False))
+    assert not check(caller, expr)
+    refs.append(SimpleNamespace(frm=0x100, type=1, iscode=False))
+    assert check(caller, expr)
+    expr.refwidth = 8
+    assert not check(caller, expr)
+    expr.refwidth = -1
+    refs.append(SimpleNamespace(frm=0x104, type=3, iscode=False))
+    assert not check(caller, expr)
+    refs.pop(1)
+    assert not check(caller, expr)
+
+
 def test_autoanalysis_lost_declaration_flags_entire_batch():
     watch = Mock(before={16: (24, 123, "S", True, {})})
     created = Mock(idle=False, auto={16}, records=set())
@@ -310,6 +334,42 @@ def test_priming_resumes_without_repeating_or_inheriting_exclusions(monkeypatch)
     assert prime(3, 5, {2}) == 3
     assert prime(3, 5, set()) == 3
     assert [c.args[0] for c in hx.decompile.call_args_list] == [1, 3, 1, 2, 3]
+
+
+@pytest.mark.parametrize("failure", ["transient", "persistent", "changed"])
+def test_full_reference_requires_complete_stable_control_pass(monkeypatch, failure):
+    import sys
+    from types import SimpleNamespace
+    from ida_auto_mcp import snapshot_sample as snapshot
+
+    entries = [0x1000, 0x1100]
+    visits = []
+    def visit(ea, _, flags):
+        visits.append(ea)
+        if ea == 0x1000 and (failure == "persistent" or len(visits) == 1):
+            return None
+        if failure == "changed" and len(visits) == 4:
+            entries[0] = 0x1004  # same count, different function set
+        return Mock()
+
+    monkeypatch.setitem(sys.modules, "ida_auto", SimpleNamespace(auto_wait=lambda: True))
+    monkeypatch.setitem(sys.modules, "ida_funcs", SimpleNamespace(get_func_qty=lambda: len(entries),
+        getn_func=lambda i: SimpleNamespace(start_ea=entries[i])))
+    monkeypatch.setitem(sys.modules, "ida_hexrays", SimpleNamespace(init_hexrays_plugin=lambda: True,
+        DECOMP_NO_CACHE=1, DECOMP_NO_WAIT=2, DECOMP_GXREFS_NOUPD=4, decompile=visit,
+        DecompilationFailure=RuntimeError))
+    monkeypatch.setattr(snapshot, "ctree_digest", lambda cf, h: "digest")
+    if failure == "transient":
+        result = snapshot.decompilation_snapshot("all", source=True)
+        assert result["entries"] == {"0x1000": "digest", "0x1100": "digest"}
+        assert visits == entries * 2
+    elif failure == "persistent":
+        with pytest.raises(snapshot.SourceUnavailable, match="0x1000"):
+            snapshot.decompilation_snapshot("all", source=True)
+        assert visits == entries + [0x1000]
+    else:
+        with pytest.raises(ValueError, match="Function set changed"):
+            snapshot.decompilation_snapshot("all", source=True)
 
 
 def test_ctree_digest_normalizes_gui_literal_spelling_only():

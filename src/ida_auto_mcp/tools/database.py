@@ -480,6 +480,11 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
             artifact.unlink(missing_ok=True)
         if not copied.is_file() or any(copied.with_suffix(s).exists() for s in (".id0", ".id1", ".id2", ".nam", ".til")):
             return dict(ok=False, reason="unpacked_after_close", error="First idat left no closed packed IDB")
+        # A newly repacked IDB can yield an empty root if 9.5 reopens it
+        # immediately. Give the writer a settling interval within the original
+        # budget. Never retry a failed second comparison or replace its input.
+        if time.monotonic() + EMPTY_SNAPSHOT_BACKOFF < deadline:
+            time.sleep(EMPTY_SNAPSHOT_BACKOFF)
         second = check()
         if not second.get("ok"):
             return dict(second, ok=False, reason="second_open_failed", second_reason=second.get("reason"),

@@ -1102,29 +1102,62 @@ def prime():
     if not h.init_hexrays_plugin():
         return False
     flags = h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD
-    for _ in range(3):
+    import ida_nalt, ida_typeinf
+    # In synthetic fixtures only, retain the first inferred ABI for code and
+    # data without an explicit declaration. Recursively inferred signatures
+    # can otherwise gain another pointer on each visit to a stripped runtime.
+    def retain(ea):
+        if ida_nalt.is_userti(ea) or not ida_nalt.is_type_guessed_by_hexrays(ea):
+            return
+        before = ida_typeinf.tinfo_t()
+        if not ida_nalt.get_tinfo(before, ea):
+            return
+        ida_nalt.set_userti(ea)
+        after = ida_typeinf.tinfo_t()
+        assert ida_nalt.get_tinfo(after, ea) and before.equals_to(after)
+    for iteration in range(8):
+        incomplete = False
         h.clear_cached_cfuncs()
         addresses = [ida_funcs.getn_func(i).start_ea for i in range(ida_funcs.get_func_qty())]
         for ea in addresses:
             try:
                 cf = h.decompile(ea, None, flags)
                 if not cf:
-                    return False
+                    incomplete = True
+                    continue
                 cf.get_pseudocode()
+                for w in cf.get_warnings():
+                    if w.id == h.WARN_GUESSED_TYPE:
+                        retain(w.ea)
             except h.DecompilationFailure:
-                return False
+                incomplete = True
         assert ida_auto.auto_wait()
-    return True
-print(prime())
-assert ida_auto.auto_wait()""")
-    assert not ready["stderr"], ready
+        for ea in addresses:
+            retain(ea)
+        assert ida_auto.auto_wait()
+        if iteration and addresses == [ida_funcs.getn_func(i).start_ea for i in range(ida_funcs.get_func_qty())]:
+            return not incomplete
+    raise AssertionError("Compiler fixture is still adding functions")
+import ida_ida
+complete = prime()
+assert ida_auto.auto_wait()
+print("reload" if not complete and ida_ida.inf_get_filetype() == ida_ida.f_PE else "ready")""")
+    assert not ready["stderr"] and ready["stdout"].strip() in {"reload", "ready"}, ready
     state = c.call("idb_save")
     assert state["ok"]
-    return Path(state["path"])
+    return Path(state["path"]), ready["stdout"].strip() == "reload"
 
 
 def compiler_roundtrip(source, path):
     """Run strict verification from a freshly loaded compiler checkpoint."""
+    source, reload_needed = source
+    if reload_needed:
+        # The Windows CRT can gain new function boundaries only on the next
+        # load. Finish its deferred analysis before taking the reference.
+        with live_session(source, load_exports=False) as c:
+            source, _ = compiler_checkpoint(c)
+    if source.resolve() == path.resolve():
+        path = path.with_name("snapshot_" + path.name)
     with live_session(source, load_exports=False) as c:
         return verify_compiler_copy(c, path)
 
@@ -1133,7 +1166,15 @@ def verify_compiler_copy(c, path):
     previous = b"previous valid backup"
     assert not path.exists()
     path.write_bytes(previous)
-    result = c.call_result("idb_save", path=str(path), verify_decompilation="all", timeout_sec=1200)
+
+    def strict():
+        return c.call_result("idb_save", path=str(path), verify_decompilation="all", timeout_sec=1200)
+
+    result = strict()
+    if result.get("error", "").startswith("Function set changed during snapshot preparation"):
+        assert not result["ok"] and path.read_bytes() == previous
+        assert c.call("analysis_wait", timeout_sec=60)["finished"]
+        result = strict()
     if result["ok"]:
         check_strict_save(result)
         import hashlib

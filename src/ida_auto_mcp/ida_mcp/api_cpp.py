@@ -30,6 +30,18 @@ from .sync import idasync
 from .utils import parse_address
 
 
+def _address_only_argument(func, expr):
+    # After propagation a scalar can appear directly as a pointer (no
+    # cot_ref). A load of a global pointer is not its storage address.
+    import ida_xref
+
+    if not expr.type.is_ptr() or expr.refwidth != -1:
+        return False
+    refs = {x.type for x in idautils.XrefsTo(expr.obj_ea)
+            if not x.iscode and ida_funcs.func_contains(func, x.frm)}
+    return refs == {ida_xref.dr_O}
+
+
 def _arm32():
     return (
         ida_ida.inf_is_32bit_exactly() and ida_ida.inf_get_procname().lower() == "arm"
@@ -1066,6 +1078,8 @@ def _function_evidence(ea, parser, offset, limit):
                 address = obj.obj_ea
         elif expr.op == hx.cot_obj:
             if expr.type.is_array() or (code and ida_funcs.get_func(expr.obj_ea)):
+                address = expr.obj_ea
+            elif not code and _address_only_argument(func, expr):
                 address = expr.obj_ea
         elif expr.op == hx.cot_num:
             address = _number(expr)
