@@ -1025,8 +1025,15 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
     stamp = check_destination()
     snapshot = None
     if verify_decompilation != "metadata":
-        from ..snapshot_sample import decompilation_snapshot
-        snapshot = decompilation_snapshot(verify_decompilation, deadline)
+        from ..snapshot_sample import decompilation_snapshot, SourceUnavailable
+        try:
+            snapshot = decompilation_snapshot(verify_decompilation, deadline, source=True)
+        except SourceUnavailable as exc:
+            return dict(result, error=str(exc), verification=dict(
+                ok=False, opens=0, reason="source_unavailable" if exc.addr else "no_decompiler",
+                functions=exc.total, address=exc.addr, mode=verify_decompilation))
+        if snapshot["total"] != reference[1]:
+            raise ValueError("Source function count changed during snapshot preparation")
     with tempfile.TemporaryDirectory(dir=parent, prefix=".ida-save-") as directory:
         packed = Path(directory) / ("snapshot" + target.suffix)
         if not ida_loader.save_database(str(packed), getattr(ida_loader, "DBFL_COMP", 0)):

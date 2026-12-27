@@ -6,7 +6,7 @@ import pytest
 
 from cpp_recovery_checks import check_recovery
 from test_cpp_artifacts_gui import compile_fixture
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 from test_win_unwind_gui import link_symbols
 
 
@@ -96,7 +96,8 @@ def test_windows_ia64_descriptors(case, tmp_path, monkeypatch):
     with live_session(binary, load_exports=False) as c:
         verify(c)
         check_recovery(c, decompiler=False)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True, decompiler=False)
@@ -184,7 +185,8 @@ def test_windows_ia64_throw(case, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as c:
         verify(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         rows = verify(c)
         shared = rows[2]

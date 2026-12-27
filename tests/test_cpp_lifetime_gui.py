@@ -12,7 +12,7 @@ from test_cpp_artifacts_gui import (
     compile_open64_object,
     run,
 )
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
@@ -251,7 +251,8 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
 
     with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         registration = verify(client)
         if compiler == "zig017" and stripped:
@@ -406,7 +407,8 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
 
     with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
         if compiler.startswith("android-") and stripped:
@@ -577,7 +579,8 @@ def test_mingw_throw_types(target, stripped, static, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         scalar = verify(client)
         if static:

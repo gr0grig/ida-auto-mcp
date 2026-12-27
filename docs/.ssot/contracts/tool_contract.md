@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.32
+Version: v1.33
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -81,6 +81,12 @@ For independent snapshots in default `all` mode, [verification](../../../src/ida
 With `strict_legacy=false`, exact legacy component matches with missing global dependency evidence retain their prior visibility and contribute to `legacy_unverified`. Inspect the affected rows with `include_reviewed=true`. With the default `strict_legacy=true`, both [scan and summary](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reopen them. A whole-summary continuation binds this option. Changed legacy evidence with unverified globals always requires reconfirmation.
 
 In-place saving and explicit [headless close](../../../src/ida_auto_mcp/idalib_manager.py) require readable root metadata. If the stored identity cannot be confirmed, the explicit close request is refused. The [worker](../../../src/ida_auto_mcp/idalib_worker.py) rechecks before packing on shutdown. A missing root blocks packing. A nonzero exit of an owned or persistent worker cannot confirm a successful save. The [Windows event handler](../../../src/ida_auto_mcp/idalib_win_close.py) retains a process handle to check the persistent worker’s exit status.
+
+## Strict snapshot preparation
+
+[Snapshot preparation](../../../src/ida_auto_mcp/snapshot_sample.py) waits for queued analysis and checks the function addresses before and after fingerprinting. In default `all` mode the [worker](../../../src/ida_auto_mcp/ida_mcp/api_core.py) rejects an unavailable source decompiler (`no_decompiler`) or a failed source function (`source_unavailable`, with its address) before staging a copy. Both report `verification.opens=0`. These results never authorize publication. A successful strict copy requires complete, matching decompilations on both opens. No failed comparison selects a different mode.
+
+The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source profile's `cfg/hexrays.cfg` override when present and keeps user plugins out of its private profile. An empty root on initial open can trigger up to four total attempts under one deadline, each from an unchanged source file. Additional attempts retain the failure history. A changed digest, a decompilation mismatch or a failed second open of a pair remains terminal. See [retry tests](../../../tests/test_review_10.py) and [live drift detection](../../../tests/test_review_10_live.py).
 
 ## Follow-up verification in 1.27
 

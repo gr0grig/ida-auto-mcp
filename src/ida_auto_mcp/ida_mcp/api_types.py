@@ -883,7 +883,8 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
                              if m.offset == resize * 8), None)
         if (physical and len(candidates) == len(current) == 1
                 and not tif.is_array() and physical.get_size() > tif.get_size()
-                and physical.is_array() and physical.get_array_element().equals_to(tif)
+                and ((physical.is_array() and physical.get_array_element().equals_to(tif))
+                     or (physical.get_size() == var.width and physical.is_integral() and tif.is_integral()))
                 and resize + physical.get_size() <= fence):
             # IDA can infer an array across an alignment hole even after a
             # scalar override. Represent only the inferred tail as a genuine

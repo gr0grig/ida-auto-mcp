@@ -1274,8 +1274,11 @@ if not marker.exists():
         monkeypatch.setattr(database, "_VERIFY_SCRIPT", database._VERIFY_SCRIPT.replace(where, where + fault))
         result = database.dispatch(c.server.router, "idb_verify", dict(
             path=str(target), instance_id=c.instance, timeout=120))
-        assert result["ok"] and result["attempts"] == 2 and result["functions"] == 4232, result
-        first = result["first_attempt"]
+        assert result["ok"] and 2 <= result["attempts"] <= 4 and result["functions"] == 4232, result
+        attempts = result.get("failed_attempts", [result["first_attempt"]])
+        assert len(attempts) == result["attempts"] - 1
+        first = attempts[0]
+        assert all(r["reason"] in ("missing_digest", "missing_module", "no_segments") for r in attempts[1:])
         if stage == "algorithm":
             assert first["reason"] == "digest_algorithm_changed"
         else:

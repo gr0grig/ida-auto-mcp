@@ -140,7 +140,7 @@ def test_sh4_gnu2952(layout, endian, tmp_path, monkeypatch):
     )
     oracle = run([*wsl, emulator, "-L", sysroot, "./fixture"], tmp_path)
     binary = tmp_path / "fixture"
-    check_gnu2_vtables(
+    saved = check_gnu2_vtables(
         binary,
         oracle,
         layout,
@@ -150,7 +150,7 @@ def test_sh4_gnu2952(layout, endian, tmp_path, monkeypatch):
         big_endian=endian == "big",
     )
     if layout == "thunk":
-        with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
+        with live_session(saved, load_exports=False) as c:
             primary = next(
                 line.split()[1]
                 for line in oracle.splitlines()

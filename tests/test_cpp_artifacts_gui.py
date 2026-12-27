@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from cpp_recovery_checks import check_recovery
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 
 pytestmark = pytest.mark.skipif(
@@ -1190,7 +1190,8 @@ assert ida_funcs.get_func({entry}).start_ea == {entry}""")
         check_recovery(
             c, decompiler=not any(p in case for p in ("m68k", "hppa", "sh4"))
         )
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         if "sh4" in case:
             check_sh_dispatch(c, native, case)
@@ -1556,7 +1557,8 @@ def test_macho_cpp_evidence(target, tmp_path, monkeypatch):
     with live_session(binary, load_exports=False) as c:
         verify(c)
         check_recovery(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         verify(c)
@@ -1827,7 +1829,8 @@ def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
     with live_session(tmp_path / "fixture.out", load_exports=False) as c:
         verify(c)
         check_recovery(c, decompiler=False)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True, decompiler=False)
@@ -1971,7 +1974,8 @@ def test_ti_c6000_exceptions(endian, tmp_path, monkeypatch):
     saved = tmp_path / "ti-exceptions.i64"
     with live_session(tmp_path / "fixture.out", load_exports=False) as c:
         verify(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         table = symbols["__c6xabi_extab$catch_case"]

@@ -83,7 +83,10 @@ def test_batch_rename_keeps_original_loop_indices(build):
         assert locals_by_name() == before
         ops = [edit("i", "outer_index"), edit("j", "inner_index"), edit("inner_index", "next_index")]
         rows = c.call("rename", batch={"local": ops})["local"]
-        assert all(row["ok"] for row in rows), (before, rows)
+        assert rows[0]["ok"] and rows[1]["ok"], (before, rows)
+        assert not rows[2]["ok"] and "already selected" in rows[2]["error"], rows
+        assert locals_by_name()["inner_index"] == before["j"]
+        assert c.call("rename", batch={"local": ops[2]})["local"][0]["ok"]
         after = locals_by_name()
         assert after["outer_index"] == before["i"]
         assert after["next_index"] == before["j"]

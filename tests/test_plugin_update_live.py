@@ -97,7 +97,9 @@ def previous_release(package_path):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    return isolate_update_state(root)
+    published, contents = updater._read_release(updater._download(), "0.99", True)
+    assert contents and updater.version_key(published["version"]) > updater.version_key("0.99")
+    return isolate_update_state(root), published["version"]
 
 
 def assert_worker_version(c, expected):
@@ -114,7 +116,7 @@ def assert_worker_version(c, expected):
 
 @pytest.mark.skipif(not os.getenv("IDA_UPDATE_NETWORK"), reason="explicit GitHub publication test")
 def test_github_install_and_reopen(build, previous_release):
-    root = previous_release
+    root, published = previous_release
     target = build("decomp_callsite")
     with live_session(target, load_exports=False) as c:
         before = assert_worker_version(c, "0.99")
@@ -122,16 +124,16 @@ def test_github_install_and_reopen(build, previous_release):
         assert c.call("plugin_update")["status"] == "available"
         assert not list(root.parent.rglob("current.json"))
         result = c.call("plugin_update", action="install")
-        assert result["status"] == "updated" and result["running_version"] == __version__, result
+        assert result["status"] == "updated" and result["running_version"] == published, result
         assert result["restart_server"] is True
-        assert assert_worker_version(c, __version__)["idb_path"] == before["idb_path"]
+        assert assert_worker_version(c, published)["idb_path"] == before["idb_path"]
         assert c.server.registry.get_instance(c.instance)["pid"] == pid
         assert c.call("plugin_update", action="install")["status"] == "current"
         assert c.call("idb_save")["ok"]
     assert len(list(root.parent.rglob("current.json"))) == 1
     with live_session(Path(before["idb_path"]), load_exports=False) as c:
-        assert_worker_version(c, __version__)
-        assert c.call("plugin_update", action="reload")["running_version"] == __version__
+        assert_worker_version(c, published)
+        assert c.call("plugin_update", action="reload")["running_version"] == published
 
 
 @pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_NETWORK"), reason="interactive GitHub update")
@@ -139,10 +141,11 @@ def test_menu_update_messages(request, build, previous_release):
     from ida_auto_mcp.plugin.update_menu import ACTION
     from test_gui_exit import database
 
+    _, published = previous_release
     request.node.expected_update_messages = [
-        f"ida-auto-mcp updated to {__version__}. The tools in this IDA session are ready."
+        f"ida-auto-mcp updated to {published}. The tools in this IDA session are ready."
         "\nRestart the central MCP server to load its new code.",
-        f"ida-auto-mcp {__version__} is already up to date.",
+        f"ida-auto-mcp {published} is already up to date.",
     ]
     with database(build("decomp_callsite"), create=True) as (c, path):
         assert_worker_version(c, "0.99")
@@ -164,7 +167,7 @@ def test_menu_update_messages(request, build, previous_release):
                 time.sleep(.15)
             else:
                 pytest.fail(f"No update dialog. Observed {rows}")
-            assert_worker_version(c, __version__)
+            assert_worker_version(c, published)
             assert c.server.registry.get_instance(c.instance)["pid"] == pid
         assert c.call("server_health")["idb_path"] == str(path)
 

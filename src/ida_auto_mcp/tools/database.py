@@ -302,24 +302,31 @@ def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=N
         expected = (normalize_fingerprint(info["input_fingerprint"]), count)
     deadline = time.monotonic() + timeout
     stamp = snapshot_stamp(path)
-    previous = None
-    for attempt in (1, 2):
+    failures = []
+    for attempt in range(1, 5):
         _check_cancel()
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed before verification. Retry after saving.")
         data = _verify_once(path, exe, deadline, expected, sample, decompilation)
-        if previous is not None:
-            data["first_attempt"] = previous
+        if failures:
+            data["first_attempt"] = failures[0]
+            if len(failures) > 1:
+                data["failed_attempts"] = failures
         data["attempts"] = attempt
         if snapshot_stamp(path) != stamp:
             raise ValueError("IDB changed during verification. Retry after saving.")
-        if (attempt == 2 or data.get("reason") not in {"missing_digest", "missing_module", "no_segments",
+        # As in the IDALib worker, a fresh 9.5 packed IDB can have an
+        # empty root twice. Only extend retries for an actual missing root.
+        # A failed second open of a verified pair is always terminal.
+        empty_root = any(row.get("reason") in {"missing_digest", "missing_module", "no_segments"}
+                         for row in [*failures, data])
+        if (attempt >= (4 if empty_root else 2) or data.get("reason") not in {"missing_digest", "missing_module", "no_segments",
                 "unstable_metadata", "initialization_failed", "metadata_read_failed", "digest_algorithm_changed"}
                 or time.monotonic() + EMPTY_SNAPSHOT_BACKOFF >= deadline):
             return data
-        previous = {k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
+        failures.append({k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
                                          "segments", "checked", "mismatches", "stable_metadata",
-                                         "stage", "field", "open_evidence", "exit_code", "native_detail", "discard_requested") if k in data}
+                                         "stage", "field", "open_evidence", "exit_code", "native_detail", "discard_requested") if k in data})
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
 
 
@@ -343,6 +350,21 @@ def _log_signals(file):
 
 def _status_four(file):
     return _log_signals(file)[0]
+
+
+def _copy_decompiler_config(user):
+    # IDALib can resolve a different roaming profile than APPDATA. Copy
+    # only the active user override, never the source plugins or startup files.
+    try:
+        import ida_diskio
+    except ImportError:
+        return
+    directory = ida_diskio.get_user_idadir()
+    if directory:
+        config = Path(directory) / "cfg" / "hexrays.cfg"
+        if config.is_file():
+            (user / "cfg").mkdir()
+            shutil.copyfile(config, user / "cfg" / config.name)
 
 
 def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
@@ -370,6 +392,8 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
         log, console = tmp / "idat.log", tmp / "console.log"
         user = tmp / "user"
         user.mkdir()
+        if decompilation:
+            _copy_decompiler_config(user)
         env = _child_environment(exe, IDAUSR=str(user), IDA_VERIFY_RESULT=str(result),
                                  IDA_VERIFY_SAMPLE=str(sample_path), IDA_AUTO_MCP_REGISTRY_PATH=str(tmp / "private.json"))
         # idat may have a different Python search path from the invoking server.

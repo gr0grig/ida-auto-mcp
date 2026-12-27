@@ -80,6 +80,39 @@ def test_verify_retries_only_empty_roots(tmp_path, monkeypatch, reason):
     assert probe.call_args_list[0].args[2] == probe.call_args_list[-1].args[2]
 
 
+@pytest.mark.parametrize("final", ["success", "second_open_failed", "missing_module", "decompilation_mismatch"])
+def test_verify_repeated_empty_root_keeps_strict_boundary(tmp_path, monkeypatch, final):
+    path = tmp_path / "copy.i64"
+    path.write_bytes(b"snapshot")
+    retry = dict(ok=False, reason="missing_module")
+    last = dict(ok=True) if final == "success" else dict(ok=False, reason=final)
+    probe = Mock(side_effect=[dict(ok=False, reason="metadata_read_failed"), retry, last.copy(), last.copy()])
+    monkeypatch.setattr(database, "_verify_once", probe)
+    monkeypatch.setattr(database, "EMPTY_SNAPSHOT_BACKOFF", 0)
+    out = database._verify(None, path, None, 10, None, decompilation={"mode": "all"})
+    assert out["ok"] == (final == "success")
+    assert out["attempts"] == probe.call_count == (4 if final == "missing_module" else 3)
+    assert out["first_attempt"]["reason"] == "metadata_read_failed"
+    assert out["failed_attempts"][1] == {"reason": "missing_module"}
+    assert len({c.args[2] for c in probe.call_args_list}) == 1
+
+
+def test_verify_copies_only_decompiler_settings(tmp_path, monkeypatch):
+    import sys
+    profile = tmp_path / "profile"
+    private = tmp_path / "private"
+    (profile / "cfg").mkdir(parents=True)
+    (profile / "plugins").mkdir()
+    (profile / "plugins" / "example.py").touch()
+    (profile / "cfg" / "idauser.cfg").touch()
+    (profile / "cfg" / "hexrays.cfg").write_bytes(b"HEXOPTIONS = 0x831FF")
+    private.mkdir()
+    monkeypatch.setitem(sys.modules, "ida_diskio", Mock(get_user_idadir=lambda: str(profile)))
+    database._copy_decompiler_config(private)
+    assert list(x.relative_to(private).as_posix() for x in private.rglob("*") if x.is_file()) == ["cfg/hexrays.cfg"]
+    assert (private / "cfg" / "hexrays.cfg").read_bytes() == b"HEXOPTIONS = 0x831FF"
+
+
 def test_busy_scan_reports_running_operation(tmp_registry):
     fingerprint = dict(algorithm="sha256", digest="ab"*32)
     iid = tmp_registry.register(pid=234, port=13337, idb_path="file.i64",

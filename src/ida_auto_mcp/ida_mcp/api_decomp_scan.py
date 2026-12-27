@@ -462,6 +462,67 @@ def _address(e):
     return (root, 0, False) if root else None
 
 
+def _adjusted_temporaries(block):
+    """Match tmp = p + delta, if (!p) tmp = NULL, use(tmp) in one block."""
+    statements = list(block.cblock)
+    for init, guard, use in zip(statements, statements[1:], statements[2:]):
+        if (init.op != hx.cit_expr or init.cexpr.op != hx.cot_asg or guard.op != hx.cit_if
+                or guard.cif.ielse is not None or use.op != hx.cit_expr
+                or guard.label_num >= 0 or use.label_num >= 0):
+            continue
+        test = _bare(guard.cif.expr)
+        if test.op == hx.cot_eq and _number(test.y) == 0:
+            pointer = _root(_bare(test.x))
+        elif test.op == hx.cot_lnot:
+            pointer = _root(_bare(test.x))
+        else:
+            continue
+        temp = _root(init.cexpr.x)
+        address = _address(init.cexpr.y)
+        if (not temp or temp[0] != "local" or temp == pointer or not address
+                or address[0] != pointer or address[1] <= 0 or address[2]):
+            continue
+        zero = guard.cif.ithen
+        if zero.op == hx.cit_block and len(zero.cblock) == 1:
+            zero = zero.cblock.front()
+        if (zero.op != hx.cit_expr or zero.cexpr.op != hx.cot_asg or _root(zero.cexpr.x) != temp
+                or _number(zero.cexpr.y) != 0):
+            continue
+        call = _bare(use.cexpr.y if use.cexpr.op == hx.cot_asg else use.cexpr)
+        if call.op == hx.cot_call and any(_root(_bare(arg)) == temp for arg in call.a):
+            yield pointer, (address[1], call.index)
+
+
+def _adjusted_argument(expr):
+    """Recognize a null-preserving C++ base adjustment, including MSVC's mask."""
+    e = _bare(expr)
+    if e.op == hx.cot_tern:
+        test = _bare(e.x)
+        if test.op == hx.cot_ne and _number(e.z) == 0:
+            value = e.y
+        elif test.op == hx.cot_eq and _number(e.y) == 0:
+            value = e.z
+        else:
+            return None
+    elif e.op == hx.cot_band:
+        mask, value = _bare(e.y), e.x
+        if mask.op != hx.cot_neg:
+            mask, value = _bare(e.x), e.y
+        if mask.op != hx.cot_neg:
+            return None
+        test = _bare(mask.x)
+        if test.op != hx.cot_ne:
+            return None
+    else:
+        return None
+    pointer = test.x if _number(test.y) == 0 else test.y if _number(test.x) == 0 else None
+    address = _address(value)
+    if (pointer is not None and address and not address[2] and address[1] > 0
+            and _root(_bare(pointer)) == address[0]):
+        return address[:2]
+    return None
+
+
 def _global_destination(expr):
     expr = _bare(expr)
     if expr.op in (hx.cot_add, hx.cot_sub):
@@ -1099,6 +1160,8 @@ class Inspection:
         self.rows = {}
         self.access = defaultdict(list)
         self.prefix_arguments = {}
+        self.base_calls = {}
+        self.adjusted_calls = {}
         self.writes = set()
         self.asm_eas = set()
         self.reads = defaultdict(list)
@@ -1334,8 +1397,12 @@ class Inspection:
                 exprs.append(e)
                 for child in _children(e):
                     self.parents[child.index] = e
-            elif item.op == hx.cit_block and "type_conflict" in self.selected:
-                self.null_return_casts.update(_guarded_null_return_casts(item.cinsn))
+            elif item.op == hx.cit_block:
+                if "type_conflict" in self.selected:
+                    self.null_return_casts.update(_guarded_null_return_casts(item.cinsn))
+                if "raw_fields" in self.selected:
+                    for root, adjustment in _adjusted_temporaries(item.cinsn):
+                        self.adjusted_calls.setdefault(root, []).append(adjustment)
             elif item.op == hx.cit_asm:
                 self.asm_eas.update(item.cinsn.casm)
                 self.add(
@@ -2422,6 +2489,10 @@ class Inspection:
                 address = _address(arg) if arg.type.is_ptr() else None
                 if address and address[1] < 0 and not address[2]:
                     self.prefix_arguments.setdefault(address[:2], e)
+                elif address and address[1:] == (0, False):
+                    self.base_calls.setdefault(address[0], e.index)
+                elif arg.type.is_ptr() and (adjustment := _adjusted_argument(arg)):
+                    self.adjusted_calls.setdefault(adjustment[0], []).append((adjustment[1], e.index))
         if target.op == hx.cot_obj and "function_name" in self.selected:
             name = ida_funcs.get_func_name(target.obj_ea)
             if name and AUTO_FN.fullmatch(name):
@@ -2624,6 +2695,14 @@ class Inspection:
                                  f"{name}: {width}-byte value at byte offset {off} compared in "
                                  f"{_text(parent, self.cf)}; the same address is passed to {_text(call, self.cf)}",
                                  subject=name)
+                if root in self.base_calls:
+                    for delta, call_index in self.adjusted_calls.get(root, ()):
+                        if call_index != self.base_calls[root] and any(off > delta for off, _, _ in accesses):
+                            self.add("raw_fields", self.anchor(accesses[0][2]),
+                                     f"{name}: passed to separate calls at offsets 0 and {delta} "
+                                     f"with a null check, accessed at byte offset {max(a[0] for a in accesses)}",
+                                     subject=name)
+                            break
             offsets = sorted({off for off, _, _ in accesses})
             widths = sorted({size for _, size, _ in accesses})
             generic_receiver = (

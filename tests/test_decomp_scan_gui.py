@@ -1080,8 +1080,95 @@ print(hex(target), hex(branch))
 
 
 def save_and_verify(c, path):
-    result = c.call("idb_save", path=str(path))
+    result = c.call("idb_save", path=str(path), verify_decompilation="all", timeout_sec=1200)
     assert result["ok"] and path.is_file(), result
+    check_strict_save(result)
+
+
+def check_strict_save(result):
+    verification = result["verification"]
+    assert verification["ok"] and verification["opens"] == 2, result
+    for key in ("first_decompilation", "decompilation"):
+        proof = verification[key]
+        assert proof["mode"] == "all" and proof["status"] == "matched", proof
+        assert proof["compared"] == proof["total"] == verification["functions"]
+        assert proof["ok"] and proof["unavailable"] == proof["mismatches"] == 0
+
+
+def compiler_checkpoint(c):
+    """Materialize compiler-generated code and finish inference before closing."""
+    ready = c.call("py_eval", timeout_sec=900, code="""import ida_auto, ida_funcs, ida_hexrays as h
+def prime():
+    if not h.init_hexrays_plugin():
+        return False
+    flags = h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD
+    for _ in range(3):
+        h.clear_cached_cfuncs()
+        addresses = [ida_funcs.getn_func(i).start_ea for i in range(ida_funcs.get_func_qty())]
+        for ea in addresses:
+            try:
+                cf = h.decompile(ea, None, flags)
+                if not cf:
+                    return False
+                cf.get_pseudocode()
+            except h.DecompilationFailure:
+                return False
+        assert ida_auto.auto_wait()
+    return True
+print(prime())
+assert ida_auto.auto_wait()""")
+    assert not ready["stderr"], ready
+    state = c.call("idb_save")
+    assert state["ok"]
+    return Path(state["path"])
+
+
+def compiler_roundtrip(source, path):
+    """Run strict verification from a freshly loaded compiler checkpoint."""
+    with live_session(source, load_exports=False) as c:
+        return verify_compiler_copy(c, path)
+
+
+def verify_compiler_copy(c, path):
+    previous = b"previous valid backup"
+    assert not path.exists()
+    path.write_bytes(previous)
+    result = c.call_result("idb_save", path=str(path), verify_decompilation="all", timeout_sec=1200)
+    if result["ok"]:
+        check_strict_save(result)
+        import hashlib
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == result["sha256"]
+        return path
+
+    # A missing backend or an external stub without a body makes this
+    # fixture a negative strict-copy test. Prove it independently in IDA.
+    assert result["error"] and path.read_bytes() == previous, result
+    proof = result.get("verification", {})
+    assert proof.get("ok") is False and proof.get("opens") == 0 and proof["mode"] == "all", result
+    assert proof["reason"] in ("source_unavailable", "no_decompiler"), result
+    addr = proof["address"]
+    assert (addr is None) == (proof["reason"] == "no_decompiler")
+    c.python(f"""import ida_hexrays as h, ida_funcs
+assert ida_funcs.get_func_qty() == {proof['functions']}
+ea = {addr}
+if ea is None:
+    assert not h.init_hexrays_plugin()
+else:
+    assert h.init_hexrays_plugin() and ida_funcs.get_func(ea).start_ea == ea
+    try:
+        cf = h.decompile(ea, None, h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD)
+        if cf:
+            cf.get_pseudocode()
+            raise AssertionError("Source function is decompilable")
+    except h.DecompilationFailure:
+        pass""")
+    # Exercise in-place persistence on the original disposable IDB. The
+    # caller closes the worker and tests the actual edits in a new one.
+    saved = c.call("idb_save")
+    original = Path(saved["path"])
+    assert saved["ok"] and original != path and original.parent == path.parent
+    assert path.read_bytes() == previous
+    return original
 
 
 def test_repeated_in_place_saves_preserve_sparse_flags(build, tmp_path):
@@ -1350,7 +1437,7 @@ def test_restore_inheritance_and_nested_arrays(
         assert rejected["decl"] == invalid and "error" in rejected
         assert accepted["ok"]
         callback = "typedef int (__cdecl *SensorCallback)(int device, int channel);"
-        assert c.call("declare_type", decls=callback) == [{"decl": callback, "ok": True}]
+        assert c.call("declare_type", decls=callback) == [{"decl": callback, "ok": True, "block": 0}]
         assert c.python(
             "import ida_typeinf as ti\n"
             "details = ti.func_type_data_t()\n"
@@ -1360,7 +1447,7 @@ def test_restore_inheritance_and_nested_arrays(
         variadic = "typedef int (__cdecl *VariadicHandler)(...);"
         rejected, accepted = c.call("declare_type", decls=[invalid, variadic], language="c++")
         assert rejected["decl"] == invalid and "error" in rejected
-        assert accepted == {"decl": variadic, "ok": True}
+        assert accepted == {"decl": variadic, "ok": True, "block": 1}
         assert c.python(
             "import ida_typeinf as ti\n"
             "details = ti.func_type_data_t()\n"

@@ -5,7 +5,7 @@ import re
 import pytest
 
 from test_cpp_artifacts_gui import compile_fixture
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 
 def link_symbols(folder):
@@ -163,7 +163,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         row = verify(client)
         if model == "msvc_fh4":
@@ -297,7 +298,8 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         row = verify(client)
         client.python(
@@ -427,7 +429,8 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         row = verify(client)
         if case == "msvc-x86":
@@ -780,8 +783,9 @@ def test_windows_data_member_pointer(case, model, tmp_path, monkeypatch):
         verify(client)
         if case == "vc2010-x64":
             saved = tmp_path / "data-member.i64"
-            save_and_verify(client, saved)
+            source = compiler_checkpoint(client)
     if case == "vc2010-x64":
+        saved = compiler_roundtrip(source, saved)
         with live_session(saved) as client:
             verify(client)
 

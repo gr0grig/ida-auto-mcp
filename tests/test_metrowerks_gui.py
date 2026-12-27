@@ -10,7 +10,7 @@ import pytest
 
 from cpp_recovery_checks import check_recovery
 from test_cpp_artifacts_gui import run
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
@@ -163,7 +163,8 @@ def test_metrowerks_eabi(tmp_path, monkeypatch, stripped):
                 == "sample::Gadget"
             )
         check_recovery(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True)

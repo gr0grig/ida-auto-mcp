@@ -5,7 +5,7 @@ import os
 import pytest
 
 from test_cpp_artifacts_gui import run
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 
 pytestmark = pytest.mark.skipif(
@@ -127,7 +127,8 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
             != "coroutine_frame"
         )
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
         client.python(
@@ -272,7 +273,8 @@ def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
             f"import ida_bytes,ida_segment\nassert ida_segment.add_segm(0,{snapshot},{snapshot + 4096},'snapshots','DATA')\nida_bytes.put_bytes({snapshot},{blob!r})\nida_bytes.put_bytes({snapshot + 104},{destroy.to_bytes(8, 'little')!r})"
         )
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         store = verify(client)
         # Break an independently required part of the destroy evidence.
@@ -435,7 +437,8 @@ def test_coroutine_auxiliary_entries(compiler, tmp_path, monkeypatch):
 
     with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
         # Borrow the other coroutine's real symbol name. The references still

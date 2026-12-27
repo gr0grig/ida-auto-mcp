@@ -3,7 +3,7 @@
 import pytest
 
 from test_cpp_artifacts_gui import compile_fixture
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
@@ -127,7 +127,8 @@ def test_covariant_thunks(case, tmp_path, monkeypatch):
     saved = tmp_path / "covariant.i64"
     with live_session(binary, load_exports=False) as client:
         check_tables(client, case, native, width)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         check_tables(client, case, native, width)
 

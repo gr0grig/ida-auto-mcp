@@ -7,7 +7,7 @@ import re
 import pytest
 
 from test_cpp_artifacts_gui import compile_atfe, run
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
@@ -199,7 +199,8 @@ def test_arm_cpp_unwind(compiler, stripped, tmp_path, monkeypatch):
 
     with live_session(binary, load_exports=False) as c:
         verify(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         fn = hex(nm["catch_case"] & ~1)
@@ -320,7 +321,8 @@ def test_arm_standard_descriptors(personality, tmp_path, monkeypatch):
 
     with live_session(tmp_path / "fixture", load_exports=False) as c:
         verify(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         addr = hex(nm["compact_catch"])

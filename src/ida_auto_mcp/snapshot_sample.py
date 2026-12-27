@@ -88,7 +88,16 @@ def ctree_digest(cf, hx):
     return digest.hexdigest()[:24]
 
 
-def decompilation_snapshot(mode, deadline=None):
+class SourceUnavailable(ValueError):
+    """A strict snapshot cannot be made from an incomplete source."""
+
+    def __init__(self, total, addr=None):
+        self.total, self.addr = total, addr
+        super().__init__("Full comparison requires an available Hex-Rays decompiler" if addr is None
+                         else f"Full comparison requires source decompilation at {addr}")
+
+
+def decompilation_snapshot(mode, deadline=None, *, source=False):
     """Fingerprint fresh decompilations in IDB order, without storing source text."""
     import time
     import ida_funcs
@@ -96,38 +105,59 @@ def decompilation_snapshot(mode, deadline=None):
 
     if mode not in ("sample", "all"):
         raise ValueError("Expected sample or all for decompilation comparison")
+    import ida_auto
+    if not ida_auto.auto_wait():
+        raise ValueError("Snapshot preparation interrupted")
     total = ida_funcs.get_func_qty()
     if not h.init_hexrays_plugin():
         if mode == "all":
-            raise ValueError("Full comparison requires an available Hex-Rays decompiler")
+            raise SourceUnavailable(total)
         return dict(mode="unavailable", total=total, entries={})
     indices = range(total) if mode == "all" or total <= 8 else [i * (total - 1) // 7 for i in range(8)]
     # First visits can teach Hex-Rays about a shared callee or global.
     # Materialize the same scope in the same order on both sides.
     flags = h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD
-    for i in indices:
-        if deadline and time.monotonic() >= deadline:
-            raise TimeoutError("Snapshot preparation deadline expired")
-        try:
-            cf = h.decompile(ida_funcs.getn_func(i).start_ea, None, flags)
-            if cf:
-                cf.get_pseudocode()
-        except h.DecompilationFailure:
-            pass
-    entries = {}
-    for i in indices:
-        if deadline and time.monotonic() >= deadline:
-            raise TimeoutError("Snapshot decompilation deadline expired")
-        ea = ida_funcs.getn_func(i).start_ea
+    addresses = [ida_funcs.getn_func(i).start_ea for i in indices]
+    def fresh(ea):
         try:
             cf = h.decompile(ea, None, flags)
             if cf:
                 cf.get_pseudocode()
-                entries[hex(ea)] = ctree_digest(cf, h)
-            else:
-                entries[hex(ea)] = None
+                return cf
         except h.DecompilationFailure:
-            entries[hex(ea)] = None
+            pass
+        return None
+
+    def settle():
+        if not ida_auto.auto_wait():
+            raise ValueError("Snapshot analysis interrupted")
+        if total != ida_funcs.get_func_qty() or any(
+                ida_funcs.getn_func(i).start_ea != ea for i, ea in zip(indices, addresses)):
+            raise ValueError("Function set changed during snapshot preparation. Retry after analysis.")
+
+    # IDA can queue type propagation as a side effect of decompilation.
+    # Drain it before collecting the reference, not on the first reopen.
+    for ea in addresses:
+        if deadline and time.monotonic() >= deadline:
+            raise TimeoutError("Snapshot preparation deadline expired")
+        if fresh(ea) is None and source and mode == "all":
+            if not ida_auto.auto_wait():
+                raise ValueError("Snapshot preparation interrupted")
+            if fresh(ea) is None:
+                # The warm-up itself can discover new functions. Never publish
+                # an incomplete snapshot or misreport the current source size.
+                total = ida_funcs.get_func_qty()
+                raise SourceUnavailable(total, hex(ea))
+    settle()
+    entries = {}
+    for ea in addresses:
+        if deadline and time.monotonic() >= deadline:
+            raise TimeoutError("Snapshot decompilation deadline expired")
+        cf = fresh(ea)
+        if cf is None and source and mode == "all":
+            raise SourceUnavailable(total, hex(ea))
+        entries[hex(ea)] = ctree_digest(cf, h) if cf else None
+    settle()
     return dict(mode=mode, total=total, entries=entries)
 
 

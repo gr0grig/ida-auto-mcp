@@ -11,7 +11,7 @@ import pytest
 
 from test_cpp_artifacts_gui import run
 from cpp_recovery_checks import check_recovery
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
@@ -182,7 +182,8 @@ def test_watcom_rtti(version, target, tmp_path, monkeypatch):
                 offsets["sample::" + n] for n in ("Arm", "Other", "Shared")
             ] == native["offsets"]
         check_recovery(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert (
@@ -299,7 +300,8 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         assert page["tables"][0]["evidence"] == kind
         saved = tmp_path / "restored.i64"
         check_recovery(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["class_name"] == "sample::Diamond"
@@ -739,8 +741,9 @@ def check_gnu2_vtables(
             0
         ]["address"] == hex(ea)
         check_recovery(c, decompiler=not (m68k or sh4))
-        save_and_verify(c, tmp_path / "reopened.i64")
-    with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, tmp_path / "reopened.i64")
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True, decompiler=not (m68k or sh4))
         saved_row = c.call("cpp_evidence", addr=hex(ea))
         assert saved_row["evidence"] == "gnu2_rtti"
@@ -822,6 +825,7 @@ print(hex(idc.get_operand_value(pc,0)))""")
             assert not c.call("cpp_evidence", scope="tables", addr=hex(ea))[
                 "recognized"
             ]
+    return saved
 
 
 @pytest.mark.parametrize(
@@ -909,8 +913,9 @@ def test_turbo_cpp_101_vtables(model, data_width, code_width, tmp_path, monkeypa
             == ea
         )
         check_recovery(c)
-        save_and_verify(c, tmp_path / "turbo.i64")
-    with live_session(tmp_path / "turbo.i64", load_exports=False) as c:
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, tmp_path / "turbo.i64")
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert (
             c.call("cpp_evidence", addr=ea, include_candidates=True)["slot_encoding"]
@@ -1016,7 +1021,8 @@ def test_cfront_method_records(width, tmp_path, monkeypatch):
     with live_session(tmp_path / "fixture", load_exports=False) as c:
         verify(c)
         check_recovery(c)
-        save_and_verify(c, saved)
+        source = compiler_checkpoint(c)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True)

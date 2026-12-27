@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from test_cpp_artifacts_gui import run
-from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, compiler_checkpoint, compiler_roundtrip
 
 
 pytestmark = pytest.mark.skipif(
@@ -186,7 +186,8 @@ def test_pe_coroutines(compiler, arch, tmp_path, monkeypatch):
             f"import ida_bytes,ida_segment\nassert ida_segment.add_segm(0,{snapshot},{snapshot + 4096},'snapshots','DATA')\nida_bytes.put_bytes({snapshot},{blob!r})\nida_bytes.put_bytes({snapshot + len(blob) + width},{destroy.to_bytes(width, 'little')!r})"
         )
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
         row = client.call("cpp_evidence", addr=hex(destroy), scope="symbols")
@@ -262,6 +263,7 @@ def test_folded_destroy(compiler, arch, tmp_path, monkeypatch):
             f"import ida_bytes,ida_segment\nassert ida_segment.add_segm(0,{snapshot},{snapshot + 4096},'snapshots','DATA')\nida_bytes.put_bytes({snapshot},{blob!r})"
         )
         verify(client)
-        save_and_verify(client, saved)
+        source = compiler_checkpoint(client)
+    saved = compiler_roundtrip(source, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
