@@ -385,7 +385,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 finally:
                     integrity_failed = bool(report and (report.get("mismatches") or report.get("complete") is False))
                     if ff.__name__ == "set_type" and isinstance(result, list) and result and (
-                            absolute is not None or any(r.get("undo_token") and r.get("edit", {}).get("preserve_locals")
+                            absolute is not None or any(r.get("undo_token") and (r.get("local_batch") or r.get("edit", {}).get("preserve_locals"))
                                                        for r in result)):
                         rolled = all(row.get("rolled_back") for row in result)
                         applied = all(row.get("ok") for row in result)

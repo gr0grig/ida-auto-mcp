@@ -1,0 +1,155 @@
+"""Reproducible MCP workloads. Use a private IDA_HEADLESS profile."""
+import hashlib
+import json
+import time
+
+from test_decomp_scan_gui import build as build, check_strict_save, live_session, pytestmark as pytestmark
+
+
+def workload(build, tmp_path):
+    source = tmp_path / "recovery_work.c"
+    functions = ["__declspec(dllexport) unsigned char storage[16384]={1};",
+                 "static volatile int shared[16]={11, 12};",
+                 "__declspec(noinline) void observe(volatile int *p) { *p += shared[0]; }"]
+    for i in range(24):
+        body = [f"__declspec(dllexport) int sample{i}(int n) {{"]
+        body.extend(f"volatile int x{k}=n*{k+2} + shared[{(k+i)%16}] + {k+i};" for k in range(31))
+        body.extend(f"observe(&x{k});" for k in range(31))
+        body.append("return " + "+".join(f"x{k}" for k in range(31)) + ";}")
+        functions.append("\n".join(body))
+    source.write_text("\n".join(functions), encoding="ascii")
+    return build(str(source), optimization="/Od")
+
+
+def edits_for(c, ea, ty="unsigned int"):
+    rows = c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+    selected = [r for r in rows if not r["argument"] and "stack_offset" in r and r["width"] == 4]
+    assert len(selected) >= 31, (len(selected), rows[:3])
+    return [dict(kind="local", addr=ea, variable=v["name"], local_id=v["local_id"],
+                 expected_type=v["type"], ty=ty) for v in selected[:31]]
+
+
+def fingerprint(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def timed(c, name, **args):
+    start = time.perf_counter()
+    data = c.call(name, timeout_sec=300, max_output_chars=0, **args)
+    return data, round((time.perf_counter()-start)*1000, 2)
+
+
+def seed_data(c):
+    ea = c.exports["storage"]
+    c.python(f"""
+base = {ea}
+assert ida_bytes.del_items(base,ida_bytes.DELIT_SIMPLE,16384)
+def scalar(e):
+    assert ida_bytes.create_data(e,ida_bytes.FF_DWORD,4,idaapi.BADADDR)
+    assert ida_nalt.set_tinfo(e,ida_typeinf.tinfo_t(ida_typeinf.BTF_UINT32))
+for j in range(512):
+    scalar(base+4*j)
+for j in range(16):
+    e=base+2048+32*j
+    for i in range(4):scalar(e+i*4)
+    t=ida_typeinf.tinfo_t()
+    assert t.create_array(ida_typeinf.tinfo_t(ida_typeinf.BTF_UINT32),4)
+    assert ida_nalt.set_tinfo(e,t)
+""")
+    c.call("analysis_wait", timeout_sec=60)
+
+
+def test_recovery_workload(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        health = c.call("server_health")
+        print("RUNTIME",health["plugin_version"],health["ida_version"])
+        entries = [c.exports[f"sample{i}"] for i in range(24)]
+        for ea in entries[:3]:
+            edits = edits_for(c, ea)
+            result, ms = timed(c, "set_type", edits=edits)
+            rows = result["result"] if isinstance(result,dict) else result
+            assert len(rows)==31 and all(row.get("ok") for row in rows), [row for row in rows if not row.get("ok")][:1]
+            current = c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+            types = {v["local_id"]:v["type"] for v in current if v["user_type"]}
+            assert all(types.get(row["local_id"]) == row["type"] for row in rows)
+            print("BATCH", ms, fingerprint(types), len({r.get("undo_token") for r in rows}),flush=True)
+        for kinds in ("decompile_failed,ida_problem,function_prototype,globals", "all"):
+            for _ in range(3):
+                page, ms = timed(c, "decomp_scan", addrs=entries, kinds=kinds, count=24, limit=500,
+                                 include_reviewed=True, verify_stability=True, use_cache=False)
+                assert not page["errors"] and not page["timed_out"] and page["functions_scanned"] == 24
+                print("SCAN", kinds,ms,page["findings_total"],fingerprint([page[k] for k in
+                      ("counts","findings","ctree_digests","unstable_functions","next_finding_offset")]),flush=True)
+        seed_data(c)
+        for _ in range(3):
+            saved, ms = timed(c, "idb_save")
+            audit = saved["data_integrity"]
+            assert saved["ok"] and audit["complete"] and audit["checked"] >= 500
+            print("SAVE", ms, audit["checked"], audit["mismatches"], audit.get("categories"),
+                  len(json.dumps(audit)), flush=True)
+        snapshot, ms = timed(c, "idb_save", path=str(tmp_path / "strict.i64"), verify_decompilation="all")
+        check_strict_save(snapshot)
+        print("STRICT", ms, snapshot["verification"]["functions"], flush=True)
+
+
+def test_local_transaction(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        ea = c.exports["sample0"]
+        edits = edits_for(c, ea)
+
+        def state():
+            return c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+
+        def apply(items):
+            result, _ = timed(c, "set_type", edits=items)
+            return result["result"] if isinstance(result, dict) else result
+
+        original = state()
+        for subset in (edits, edits[:1]):
+            preview = apply([dict(e, preview=True) for e in subset])
+            assert all(r["ok"] and r["rolled_back"] and not r["applied"] for r in preview), preview[:1]
+            assert state() == original
+        wrong = apply([dict(edits[0], expected_type="wrong")])
+        assert not wrong[0]["ok"] and "expected_type" in wrong[0]["error"]
+        mixed = apply([dict(edits[0], preview=True), edits[1]])
+        assert not any(r["ok"] for r in mixed)
+        assert state() == original
+        # Simulate both a rejected SDK write and an SDK success that did not persist.
+        for reported in (False, True):
+            c.python(f"""
+import ida_hexrays as hx
+hx._real_modify = hx.modify_user_lvar_info
+hx._writes = 0
+def drop_one(*args):
+    import ida_hexrays as hx
+    hx._writes += 1
+    return {reported} if hx._writes == 17 else hx._real_modify(*args)
+hx.modify_user_lvar_info = drop_one
+""")
+            try:
+                failed = apply(edits)
+            finally:
+                c.python("""
+import ida_hexrays as hx
+hx.modify_user_lvar_info = hx._real_modify
+del hx._writes, hx._real_modify
+""")
+            assert all(not r["ok"] and r["rolled_back"] and r["rolled_back_by"] == 16 for r in failed), failed[:1]
+            assert state() == original
+        changed = apply(edits)
+        assert len({r.get("undo_token") for r in changed}) == 1 and all(r.get("local_batch") and r["ok"] for r in changed), changed[:1]
+        assert state() != original
+        assert c.call("undo_annotations", undo_token=changed[0]["undo_token"])["rolled_back"]
+        assert state() == original
+        # Rebinding by name and duplicate detection must also work on newly built IDBs.
+        named = [dict(kind="local", addr=ea, variable=e["variable"], ty=e["ty"]) for e in edits[:2]]
+        rebound = apply(named)
+        assert [r["local_id"] for r in rebound] == [e["local_id"] for e in edits[:2]]
+        assert c.call("undo_annotations", undo_token=rebound[0]["undo_token"])["rolled_back"]
+        assert state() == original
+        c.types(sample0="int __cdecl sample0(int inputValue);")
+        arg = next(v for v in state() if v["argument"])
+        first, second = apply([dict(kind="local", addr=ea, variable=arg["name"], ty="unsigned int"),
+                               dict(kind="local", addr=ea, local_id=arg["local_id"], ty="int *")])
+        assert first["ok"] and first["prototype_synced"]
+        assert not second["ok"] and "already selected" in second["error"]

@@ -785,12 +785,103 @@ def split_stack_local(
             ida_hexrays.mark_cfunc_dirty(ea)
 
 
-def _resolve_local(ea, cf, edit):
+def _is_local_edit(edit):
+    selectors = {"variable", "local_id", "position", "register", "stack_offset", "definition"}
+    return edit.get("kind") == "local" or (not edit.get("kind") and bool(selectors.intersection(edit))
+                                          and not {"signature", "field"}.intersection(edit))
+
+
+def _independent_locals(ea, cf):
+    """Exclude aliases, split bindings and parameters, including unselected neighbours."""
+    slots, independent = [], {}
+    for v in cf.get_lvars():
+        if not (v.is_stk_var() or v.is_reg1()) or v.width <= 0:
+            return {}
+        stack = v.is_stk_var()
+        start = v.get_stkoff() if stack else v.get_reg1()
+        slots.append((stack, start, start + v.width, v))
+    slots.sort(key=lambda slot: slot[:2])
+    furthest = {}
+    for i, (stack, start, end, v) in enumerate(slots):
+        prev = furthest.get(stack, start)
+        furthest[stack] = max(prev, end)
+        if prev > start or v.is_arg_var or v.is_split_var():
+            continue
+        if i + 1 == len(slots) or slots[i + 1][:2] >= (stack, end):
+            independent[local_id(ea, v)] = v
+    return independent
+
+
+def _local_plan(edits):
+    """Bind all eligible edits against a single fresh cfunc. No IDB writes here."""
+    if len(edits) < 2 or not all(map(_is_local_edit, edits)):
+        return None
+    try:
+        entries = {idaapi.get_func(parse_address(e["addr"])).start_ea for e in edits}
+        if len(entries) != 1:
+            return None
+        ea = entries.pop()
+        check_type_budget(ea)
+        cf = decompile_checked(ea, fresh=True)
+        cf.get_pseudocode()
+        slots = _independent_locals(ea, cf)
+        previous = ida_hexrays.lvar_uservec_t()
+        ida_hexrays.restore_user_lvar_settings(previous, ea)
+        plan = {}
+        for edit in edits:
+            check_type_budget()
+            var = _resolve_local(ea, cf, edit, slots)
+            key = local_id(ea, var)
+            if key not in slots or key in plan:
+                return None
+            tif = _requested_local_type(edit, var)
+            if tif.get_size() != var.width:
+                return None
+            saved = ida_hexrays.lvar_saved_info_t()
+            saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
+            saved.type = tif
+            if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
+                return None
+            plan[key] = (var.name, saved)
+        return ea, plan
+    except (CancelledError, IDASyncError):
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, IDAError):
+        # The regular path provides individual diagnostics and supports frame repair.
+        return None
+
+
+def _apply_local_plan(edits, batch, rows):
+    ea, plan = batch
+    for i, (_, saved) in enumerate(plan.values()):
+        operation_progress(ea, phase="edit", edit_index=i, edits_total=len(edits))
+        check_type_budget()
+        rows.append(dict(edit=edits[i], ok=False, local_batch=True))
+        if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
+            rows[i]["error"] = f"Could not save local type at edit {i}"
+            raise ValueError(rows[i]["error"])
+    ida_hexrays.mark_cfunc_dirty(ea)
+    check_type_budget(ea)
+    fresh = decompile_checked(ea, fresh=True)
+    fresh.get_pseudocode()
+    slots = _independent_locals(ea, fresh)
+    for i, (key, (name, saved)) in enumerate(plan.items()):
+        check_type_budget()
+        v = slots.get(key)
+        if (v is None or v.defea != saved.ll.defea or v.location.compare(saved.ll.location) != 0
+                or v.width != saved.type.get_size() or not v.has_user_type or not v.type().equals_to(saved.type)):
+            rows[i]["error"] = f"Fresh pseudocode did not confirm {saved.type} for {name} ({key})"
+            raise ValueError(rows[i]["error"])
+        rows[i].update(ok=True, error=None, local_id=key, type=str(v.type()), name_before=name, name_after=v.name)
+
+
+def _resolve_local(ea, cf, edit, slots=None):
     key = edit.get("local_id")
     name = edit.get("variable")
     selectors = {k:edit[k] for k in ("register","stack_offset","position","definition") if k in edit}
     matches = []
-    for pos,v in enumerate(cf.get_lvars()):
+    candidates = cf.get_lvars() if slots is None or not key or selectors else ([slots[key]] if key in slots else [])
+    for pos,v in enumerate(candidates):
         if not (key or name or selectors) or (key and local_id(ea,v)!=key) or (name and v.name!=name):
             continue
         if selectors:
@@ -800,13 +891,12 @@ def _resolve_local(ea, cf, edit):
         matches.append(v)
     if len(matches) != 1:
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
+    if "expected_type" in edit and str(matches[0].type()) != edit["expected_type"]:
+        raise ValueError("Current local type differs from expected_type. Refresh list_locals")
     return matches[0]
 
 
-def _set_local_type(ea, edit, *, guard_frame=False, protected=False):
-    cf = decompile_checked(ea, fresh=True)
-    cf.get_pseudocode()
-    var = _resolve_local(ea, cf, edit)
+def _requested_local_type(edit, var):
     tif = ida_typeinf.tinfo_t()
     if not tif.get_named_type(None, edit["ty"]):
         array = re.fullmatch(r"([\w:]+)\s*\[([1-9]\d*)\]", edit["ty"])
@@ -818,6 +908,14 @@ def _set_local_type(ea, edit, *, guard_frame=False, protected=False):
             tif = compat.SDK.type_info(edit["ty"])
     if not var.accepts_type(tif):
         raise ValueError("Hex-Rays cannot apply the requested type to this local")
+    return tif
+
+
+def _set_local_type(ea, edit, *, guard_frame=False, protected=False):
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    var = _resolve_local(ea, cf, edit)
+    tif = _requested_local_type(edit, var)
     if guard_frame and var.is_stk_var():
         from .api_formats import _undoable
         result = {}
@@ -1690,6 +1788,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     result. Check operation_status.recent_type_operations with the operation_id before retrying.
     Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
+    Independent same-width locals in one function share a verified undo_token. Use preview=true on every local edit for a rollback preview.
     Stack local edits require undo support. Check rolled_back on failure and use the returned
     local_id after success because the first definition can move when combining partial stores.
     To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
@@ -1709,7 +1808,11 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
             return _set_callsite_group(edits)
         except Exception as exc:
             return [{"edit": edit, "ok": False, "applied": False, "error": str(exc)} for edit in edits]
-    if any(edit.get("preserve_locals") for edit in edits):
+    preview_locals = any(_is_local_edit(e) and e.get("preview") for e in edits)
+    if preview_locals and not all(_is_local_edit(e) and e.get("preview") for e in edits):
+        return [dict(edit=e, ok=False, applied=False, error="Submit local previews separately") for e in edits]
+    batch = _local_plan(edits)
+    if batch or preview_locals or any(edit.get("preserve_locals") for edit in edits):
         from .api_formats import _undoable
         rows = []
 
@@ -1735,12 +1838,23 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 raise IDAError(str(exc)) from exc
 
         def checked():
-            checkpoint(lambda: _edit_types(edits, in_transaction=True, results=rows))
+            if batch:
+                checkpoint(lambda: _apply_local_plan(edits, batch, rows))
+            else:
+                checkpoint(lambda: _edit_types(edits, in_transaction=True, results=rows))
             for index, row in enumerate(rows):
                 if not row.get("ok"):
                     raise IDAError(f"Protected batch failed at item {index}: {row.get('error') or 'verification failed'}")
 
+            if preview_locals:
+                raise IDAError("Local preview complete")
+
         state = _undoable({}, checked, checkpoint=checkpoint)
+        if preview_locals and state.get("reason") == "Local preview complete":
+            if state.get("rolled_back"):
+                return [dict(row, applied=False, preview=True, rolled_back=True) for row in rows]
+            return [dict(edit=e, ok=False, applied=None, rolled_back=False,
+                         error="Local preview rollback unconfirmed. Verify the database") for e in edits]
         if cancelled:
             return [dict(edit=e, ok=False, status="cancelled", cancelled=True,
                          rolled_back=state["rolled_back"], applied=False if state["rolled_back"] else None,
@@ -1759,15 +1873,19 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 else:
                     row.update(applied=None, partial=True)
             return rows
+        if batch and not state["applied"]:
+            rows.extend(dict(edit=e, ok=False, local_batch=True) for e in edits[len(rows):])
         if not rows and edits:
             rows = [dict(edit=e, ok=False, error=state.get("reason", "Missing verification result")) for e in edits]
-        cause = next((i for i, r in enumerate(rows) if not r.get("ok")), None)
+        cause = next((i for i, r in enumerate(rows) if r.get("error") or (not batch and not r.get("ok"))), None)
         for row in rows:
             if not state["applied"]:
                 row.pop("stored_signature", None)
                 row.update(ok=False, rolled_back=state.get("rolled_back",False), error=row.get("error") or state["reason"])
                 if state.get("rolled_back"):
                     row.update(applied=False, rolled_back_by=cause)
+                else:
+                    row.update(applied=None, partial=True)
             else:
                 row["undo_token"] = state["undo_token"]
         return rows
@@ -1777,10 +1895,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 def _bind_local_edits(edits):
     """Resolve selectors once before any type edit can merge or renumber slots."""
     groups, bound = {}, {}
-    selectors = {"variable", "local_id", "position", "register", "stack_offset", "definition"}
     for i, edit in enumerate(edits):
-        if edit.get("kind") == "local" or (not edit.get("kind") and selectors.intersection(edit)
-                                           and not {"signature", "field"}.intersection(edit)):
+        if _is_local_edit(edit):
             try:
                 func = idaapi.get_func(parse_address(edit["addr"]))
                 if not func:
@@ -1809,6 +1925,8 @@ def _bind_local_edits(edits):
                     if key in selected:
                         raise ValueError(f"Local {key} already selected by edit {selected[key]}")
                     bound[i] = dict(local_id=key, ty=edits[i]["ty"])
+                    if "expected_type" in edits[i]:
+                        bound[i]["expected_type"] = edits[i]["expected_type"]
                     selected[key] = i
                 except (CancelledError, IDASyncError):
                     raise
