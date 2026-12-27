@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from functools import lru_cache
 from itertools import islice
 from typing import Annotated, NotRequired, TypedDict
 import re
@@ -1052,11 +1053,18 @@ def _text(expr, cf):
     return text[:200]
 
 
+@lru_cache(maxsize=256)
+def _operand_names(op):
+    # Operand arity is fixed by the SDK opcode. Never retain a ctree object here.
+    return tuple(name for name, uses in (("x", hx.op_uses_x), ("y", hx.op_uses_y), ("z", hx.op_uses_z))
+                 if uses(op))
+
+
 def _children(e):
-    for used, child in ((hx.op_uses_x, "x"), (hx.op_uses_y, "y"), (hx.op_uses_z, "z")):
-        if used(e.op):
-            yield getattr(e, child)
-    if e.op == hx.cot_call:
+    op = e.op
+    for name in _operand_names(op):
+        yield getattr(e, name)
+    if op == hx.cot_call:
         yield from e.a
 
 
@@ -1183,6 +1191,7 @@ class Inspection:
         self.definitions = {}
         self.mutable = set()
         self.parents = {}
+        self.global_objects = {}
         self.jump_warnings = set()
         self.undefined_warnings = {}
         self.callback_subjects = set()
@@ -1219,13 +1228,40 @@ class Inspection:
     def global_reference(self, e, address):
         if "global_name" not in self.selected:
             return
-        obj = _unnamed_global(address)
-        if obj:
+        # A stability repeat creates a new Inspection and reads the database again.
+        if address not in self.global_objects:
+            self.global_objects[address] = _unnamed_global(address)
+        obj = self.global_objects[address]
+        if obj and ("global_name", obj[0]) not in self.rows:
             ref = self.anchor(e)
-            self.rows.setdefault(
-                ("global_name", obj[0]),
-                _global_row(*obj, self.ea if ref == BAD else ref, self.ea),
-            )
+            self.rows["global_name", obj[0]] = _global_row(*obj, self.ea if ref == BAD else ref, self.ea)
+
+    def global_expressions(self):
+        # Preserve ctree order and the enclosing expression for synthetic addresses.
+        references = []
+        needs_parents = False
+        for item in self.cf.treeitems:
+            if item.op == hx.cot_obj:
+                expr = item.cexpr
+                address = expr.obj_ea
+            elif item.op == hx.cot_ptr:
+                expr = item.cexpr
+                value = _number(expr.x)
+                if value is None or _address(expr.x):
+                    continue
+                address = value & BAD
+            else:
+                continue
+            references.append((expr, address))
+            needs_parents |= expr.ea == BAD
+        if needs_parents:
+            for item in self.cf.treeitems:
+                if item.is_expr():
+                    expr = item.cexpr
+                    for child in _children(expr):
+                        self.parents[child.index] = expr
+        for expr, address in references:
+            self.global_reference(expr, address)
 
     def describe_root(self, root):
         if root[0] == "local":
@@ -1322,6 +1358,11 @@ class Inspection:
             self.add("decompile_failed", failure.errea, reason, status="defect")
             return reason
         self.cf.get_pseudocode()  # materializes item indexes and late warnings
+        if self.selected <= {"function_boundary", "function_inside_data", "placeholder_name", "function_name",
+                             "function_prototype", "ida_problem", "seh_target_data", "decompile_failed", "global_name"}:
+            if "global_name" in self.selected:
+                self.global_expressions()
+            return None
         self.locals = self.cf.get_lvars()
         if "callback_prototype" in self.selected:
             self.argument_types = {

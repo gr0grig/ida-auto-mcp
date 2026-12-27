@@ -319,6 +319,9 @@ def sync_wrapper(ff, timeout_override: float | None = None):
         if not isinstance(hook_codes, tuple):
             hook_codes = ()
         hook_frame = None
+        guarded_tool = getattr(ff, "__guard_records__", False) or ff.__name__ == "set_type"
+        is_cancelled = cancel_event.is_set
+        clock = time.monotonic
 
         def profilefunc(frame, event, arg):
             # Never raise into a native callback. A swallowed profile exception
@@ -328,23 +331,23 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 if frame is hook_frame and event == "return":
                     hook_frame = None
                 return
-            if event == "call" and frame.f_code in hook_codes:
+            if hook_codes and event == "call" and frame.f_code in hook_codes:
                 hook_frame = frame
                 return
             # Check deadline and cancellation between protected edits and
             # callers. Do not throw into IDA undo or the integrity cleanup.
-            if getattr(_execution, "protected_types", False):
+            if guarded_tool and getattr(_execution, "protected_types", False):
                 return
-            if cancel_event.is_set():
+            if is_cancelled():
                 raise CancelledError("Request was cancelled")
             # If native cancel just fired, give the tool a short grace
             # period to format a partial response rather than racing the
             # IDASyncError. Beyond that we still raise to bound the
             # response time.
             fired_at = cancel_fired_at[0]
-            if fired_at is not None and time.monotonic() < fired_at + grace:
+            if fired_at is not None and clock() < fired_at + grace:
                 return
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and clock() >= deadline:
                 raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
 
         old_profile = sys.getprofile()

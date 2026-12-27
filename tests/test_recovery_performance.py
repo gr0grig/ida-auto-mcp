@@ -153,3 +153,36 @@ del hx._writes, hx._real_modify
                                dict(kind="local", addr=ea, local_id=arg["local_id"], ty="int *")])
         assert first["ok"] and first["prototype_synced"]
         assert not second["ok"] and "already selected" in second["error"]
+
+
+def test_filtered_scan_retains_evidence_and_rechecks_names(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.python("""
+import ida_segment, ida_bytes
+assert ida_segment.add_segm(0, 0x300, 0x400, "test_bss", "BSS")
+assert ida_bytes.create_dword(0x3fc, 4)
+""")
+        addresses = [c.exports["fetch"], c.exports["fetch_limit"]]
+        kinds = "decompile_failed,ida_problem,function_prototype,globals"
+
+        def scan(rules):
+            page, _ = timed(c, "decomp_scan", addrs=addresses, kinds=rules, count=2,
+                            verify_stability=True, use_cache=False, include_reviewed=True)
+            assert not page["errors"] and not page["unstable_functions"] and page["functions_scanned"] == 2
+            return page
+
+        # First use after defining the segment can change the ctree during inspection.
+        first, _ = timed(c, "decomp_scan", addrs=addresses, kinds=kinds, count=2,
+                         verify_stability=True, use_cache=False, include_reviewed=True)
+        assert not first["errors"] and first["functions_scanned"] == 2
+        if first["unstable_functions"]:
+            assert first["partial"] and first["unstable_functions"] == [addresses[0]]
+        narrow = scan(kinds)
+        assert narrow["ctree_digests"] == first["ctree_digests"] and narrow["findings"] == first["findings"]
+        full = scan(kinds + ",absolute_memory")
+        assert narrow["findings"] == [r for r in full["findings"] if r["rule"] != "absolute_memory"]
+        assert narrow["ctree_digests"] == full["ctree_digests"]
+        assert any(r.get("global_ea") == "0x3fc" for r in narrow["findings"])
+        c.python("import ida_name\nassert ida_name.set_name(0x3fc, 'typedLimit')")
+        again = scan(kinds)
+        assert not any(r.get("global_ea") == "0x3fc" for r in again["findings"])
