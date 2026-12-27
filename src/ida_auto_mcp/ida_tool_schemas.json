@@ -5604,6 +5604,8 @@
               "type": "null"
             }
           ],
+          "minItems": 1,
+          "maxItems": 100,
           "description": "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."
         },
         "reconfirm": {
@@ -5618,7 +5620,9 @@
               "type": "null"
             }
           ],
-          "description": "Revalidate explicit IDs with saved notes instead of items"
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Revalidate 1..100 explicit IDs with saved notes instead of items"
         },
         "partial": {
           "type": "boolean",

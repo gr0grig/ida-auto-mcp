@@ -1,0 +1,75 @@
+"""Synthetic reproductions of repeated Hex-Rays nodes and atomic readback."""
+
+from types import SimpleNamespace as Obj
+from typing import Annotated
+from unittest.mock import Mock
+import sys
+
+import pytest
+
+from test_review_10 import _worker_function
+
+
+def test_four_callers_eight_nodes_seven_physical_sites(monkeypatch):
+    nodes = {}
+    for ea in range(4):
+        nodes[ea] = [Obj(op=1, ea=site, cexpr=Obj(x="callback")) for site in (2*ea, 2*ea+1)]
+    nodes[3][-1].ea = 6
+    m = Obj(call_analysis=lambda cf, expr: {}, call_source=lambda fn: (fn, "field"), corrected_pointer=None)
+    monkeypatch.setitem(sys.modules, "fixture.recovery_extended", m)
+    setter = Mock(return_value=[])
+    instance = dict(__package__="fixture", Annotated=Annotated, IDAError=ValueError,
+                    tool=lambda f: f, idasync=lambda f: f, _entries=lambda *a: (list(nodes), False),
+                    _tree=lambda ea: Obj(treeitems=nodes[ea]), _bare=lambda fn: fn,
+                    hx=Obj(cot_call=1), BAD=-1, ti=Obj(tinfo_t=object),
+                    ida_nalt=Obj(get_op_tinfo=lambda *a: False), _text=lambda expr, cf: expr.x,
+                    api_types=Obj(set_type=Obj(__wrapped__=setter)))
+    infer = _worker_function("api_workflow.py", "apply_call_types", instance)
+    page = infer(list(nodes))
+    assert len(page["evidence"]) == 7
+    assert [row["addr"] for row in setter.call_args.args[0]] == list(map(hex, range(7)))
+    assert setter.call_args.kwargs["atomic_calls"]
+    nodes[3][-1].cexpr.x = "other"
+    with pytest.raises(ValueError, match="Conflicting inferred calls at 0x6"):
+        infer(list(nodes), preview=False)
+    assert setter.call_count == 1
+
+
+@pytest.mark.parametrize("difference", ["", "type", "expression"])
+def test_verify_every_ctree_copy_before_accepting_operand(difference):
+    ptr = Mock()
+    ptr.get_pointed_object.return_value = Obj(is_vararg_cc=lambda: False, get_nargs=lambda: 0)
+    stored = Mock()
+    stored.equals_to.return_value = True
+    def node(second):
+        sig = Mock()
+        sig.equals_to.return_value = not (second and difference == "type")
+        class Arguments(list):
+            functype = sig
+            size = list.__len__
+        expr = Obj(a=Arguments(), dstr=lambda: "b" if second and difference == "expression" else "a")
+        return Obj(op=1, ea=10, cexpr=expr)
+    tree = Obj(treeitems=[node(False), node(True)], get_pseudocode=lambda: None)
+    nalt = Mock()
+    nalt.get_op_tinfo.return_value = True
+    env = dict(_callsite_edit=lambda e: (10, 0, ptr, None, None),
+               ida_hexrays=Obj(cot_call=1, mark_cfunc_dirty=lambda ea: None),
+               ida_typeinf=Obj(tinfo_t=lambda: stored), ida_nalt=nalt,
+               decompile_checked=lambda *a, **k: tree, IDAError=ValueError)
+    group = _worker_function("api_types.py", "_set_callsite_group", env)
+    row, = group([dict(kind="callsite", addr="0xa", ty="callback")])
+    assert row["ok"] == (not difference), row
+    if difference:
+        nalt.del_op_tinfo.assert_called_once_with(10, 0)
+    else:
+        nalt.del_op_tinfo.assert_not_called()
+
+
+def test_catalogue_review_limits(tmp_registry):
+    from ida_auto_mcp.server import IdaAutoMcpServer
+    srv = IdaAutoMcpServer(tmp_registry.registry_path)
+    tools = srv.server.registry.methods["tools/list"]()["tools"]
+    schema = next(t for t in tools if t["name"] == "review_batch")
+    for field in ("items", "reconfirm"):
+        prop = schema["inputSchema"]["properties"][field]
+        assert prop["minItems"] == 1 and prop["maxItems"] == 100

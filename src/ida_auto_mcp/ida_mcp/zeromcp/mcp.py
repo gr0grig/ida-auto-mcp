@@ -837,10 +837,13 @@ class McpServer:
         # Annotated[T, "description"]
         if origin is Annotated:
             args = get_args(py_type)
-            return {
-                **self._type_to_json_schema(args[0]),
-                "description": str(args[-1]),
-            }
+            schema = self._type_to_json_schema(args[0])
+            for hint in args[1:-1]:
+                if isinstance(hint, dict):
+                    for key in ("minItems", "maxItems"):
+                        if key in hint:
+                            schema[key] = hint[key]
+            return {**schema, "description": str(args[-1])}
 
         # NotRequired[T]
         if origin is NotRequired:

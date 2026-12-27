@@ -698,3 +698,28 @@ def test_worker_uses_unique_local_owner_and_never_replays(setup, monkeypatch):
     assert invoke(frame) is reply
     assert observer.last_error == "disk full"
     assert dispatch.call_count == 6 and not observer.pending
+
+
+@pytest.mark.parametrize("attempts", [2, 3, 4])
+def test_successful_snapshot_retry_preserves_history_without_failure(setup, attempts):
+    s, target, _ = setup
+    policy(s, action="enable", instance_id=target, level="full")
+    failed = {"reason": "missing_digest", "error": "No stored digest"}
+    check = dict(ok=True, first_attempt=failed, attempts=attempts)
+    if attempts > 2:
+        check["failed_attempts"] = [failed] * (attempts - 1)
+    body = dict(ok=True, verification=check)
+    reply = {"result": {"structuredContent": body}}
+    assert not debug_logs._failed(reply, "idb_save")
+    assert not debug_logs._failed({"result": {"structuredContent": check}}, "idb_verify")
+    assert debug_logs._failed(reply, "rename")
+    s.router.route_request.return_value = {"structuredContent": body, "content": []}
+    send(s, request("idb_save", instance_id=target))
+    last = rows(s)[-1]
+    assert not last["failed"]
+    assert last["payload"]["result"]["structuredContent"]["verification"] == check
+    check["decompilation"] = {"ok": False}
+    assert debug_logs._failed(reply, "idb_save")
+    del check["decompilation"]
+    check["ok"] = False
+    assert debug_logs._failed(reply, "idb_save")

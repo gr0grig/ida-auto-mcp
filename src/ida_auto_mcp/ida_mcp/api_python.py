@@ -581,6 +581,7 @@ def py_eval(
             "staticmethod": staticmethod, "classmethod": classmethod,
             # Exceptions (needed for try/except)
             "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
+            "AssertionError": AssertionError, "OverflowError": OverflowError, "ImportError": ImportError,
             "KeyError": KeyError, "IndexError": IndexError, "AttributeError": AttributeError,
             "RuntimeError": RuntimeError, "StopIteration": StopIteration,
             "NotImplementedError": NotImplementedError, "ZeroDivisionError": ZeroDivisionError,

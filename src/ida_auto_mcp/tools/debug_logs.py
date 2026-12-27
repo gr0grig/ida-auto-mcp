@@ -139,7 +139,7 @@ def _tool(frame):
     return name, args if isinstance(args, dict) else {}
 
 
-def _failed(reply):
+def _failed(reply, tool=None):
     if not isinstance(reply, dict):
         return False
     if "error" in reply:
@@ -150,7 +150,16 @@ def _failed(reply):
     if result.get("isError"):
         return True
     # Batch errors can be in separate local/function groups or a result wrapper.
-    pending = [result.get("structuredContent")]
+    body = result.get("structuredContent")
+    # Successful verification can include the *previous* failed attempt.
+    # Exclude only that history, never errors in the current result or edits.
+    verified = None
+    if isinstance(body, dict) and body.get("ok") is True:
+        if tool == "idb_save":
+            verified = body.get("verification")
+        elif tool == "idb_verify":
+            verified = body
+    pending = [body]
     while pending:
         item = pending.pop()
         if isinstance(item, list):
@@ -160,7 +169,10 @@ def _failed(reply):
                 item.get(k) for k in ("error", "errors", "timed_out", "stderr", "failed", "isError")
             ):
                 return True
-            pending.extend(v for v in item.values() if isinstance(v, (list, dict)))
+            recovered = (item is verified and item.get("ok") is True
+                         and type(item.get("attempts")) is int and item["attempts"] > 1)
+            pending.extend(v for k, v in item.items() if isinstance(v, (list, dict))
+                           and not (recovered and k in {"first_attempt", "failed_attempts"}))
     return False
 
 
@@ -560,7 +572,7 @@ class DebugLogs:
                         self.pending.pop(frame["id"], None)
                 if level != "off":
                     try:
-                        failed = _failed(response) or (response is None and "id" in frame)
+                        failed = _failed(response, tool) or (response is None and "id" in frame)
                         if (level != "errors" or failed) and (level != "full" or response is not None):
                             row = dict(
                                 base,

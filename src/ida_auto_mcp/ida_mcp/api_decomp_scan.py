@@ -322,6 +322,14 @@ def _check_finding_offset(offset, total):
         raise IDAError(f"finding_offset={offset} is outside the {total} findings on this page. Restart at finding_offset=0.")
 
 
+def _continuation(end, total, following, cursor):
+    if end < total:
+        return {"coverage_warning": f"{total - end} more findings on this page. Repeat with finding_offset={end} before advancing."}
+    if following is not None:
+        return {"coverage_warning": f"Continue with {cursor}={following} and finding_offset=0."}
+    return {}
+
+
 def _scan_globals(start, count, finding_offset, limit, reviews):
     heads = iter(_data_heads(start))
     rows = []
@@ -348,6 +356,7 @@ def _scan_globals(start, count, finding_offset, limit, reviews):
         reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
         data_items_scanned=checked,
         next_global_start=hex(following) if following is not None else None,
+        **_continuation(end, len(rows), hex(following) if following is not None else None, "global_start"),
     )
 
 
@@ -401,6 +410,7 @@ def _scan_unowned_code(start, count, finding_offset, limit, reviews):
         findings=rows[finding_offset:end], reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
         next_finding_offset=end if end < len(rows) else None, next_offset=None,
         next_code_start=hex(following[0]) if following else None,
+        **_continuation(end, len(rows), hex(following[0]) if following else None, "code_start"),
     )
 
 
@@ -3139,8 +3149,7 @@ def decomp_scan(
         "legacy_unverified": getattr(reviews, "legacy_unverified", 0),
         "rules_version": _rules_version(),
         "partial": bool(end < total or finding_offset + limit < seen or errors or unstable),
-        **({"coverage_warning": "More functions remain. Exhaust next_finding_offset first, then resume at next_offset."}
-           if end < total else {}),
+        **_continuation(finding_offset + limit, seen, end if end < total else None, "offset"),
         "ctree_digests": digests,
         "unstable_functions": unstable,
         "changed_ctrees": changed_ctrees,
@@ -3267,7 +3276,8 @@ def _audit_page(start, count, offset, limit, reviews, rules, deduplicate_globals
                     rules_version=_rules_version(), partial=following is not None or offset + limit < len(rows),
                     findings=rows[offset:offset + limit], counts=dict(Counter(r["rule"] for r in rows)),
                     findings_total=len(rows), reviewed_omitted=reviews.omitted, legacy_reopened=reviews.legacy_reopened,
-                    next_finding_offset=offset + limit if offset + limit < len(rows) else None, **coverage)
+                    next_finding_offset=offset + limit if offset + limit < len(rows) else None, **coverage,
+                    **_continuation(offset + limit, len(rows), cursor, "code_start" if hidden else "global_start"))
 
 
 @tool

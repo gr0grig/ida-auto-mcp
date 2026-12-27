@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-27
-Version: v1.36
+Version: v1.37
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -32,6 +32,14 @@ This contract defines the central MCP server's tool schema federation and large-
 
 ## Conditional file inputs
 [Server-side input resolution](../../../src/ida_auto_mcp/server.py) exposes `input_file` only when `IDA_AUTO_MCP_SCRIPT_DIR` is configured. A file replaces exactly one tool-specific argument. [Batch tests](../../../tests/test_workflow_gui.py) cover direct and guarded operations.
+
+## Diagnostics for recovery operations
+
+- [Scan pages](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) warn when findings, functions, global objects or code spans remain. Read the remaining findings first. The next function, global or code page starts at finding offset zero.
+- [Call inference](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) coalesces identical candidates at a single instruction. Conflicting evidence stops the group before a write. [Operand verification](../../../src/ida_auto_mcp/ida_mcp/api_types.py) checks every repeated expression and signature. Explicit duplicate edits remain invalid. Preflight reports invalid and skipped edits separately with zero-based blocking indices. All edits in the group still succeed or fail together.
+- [Review batches](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) accept 1..100 entries for either items or reconfirmation IDs. [Python](../../../src/ida_auto_mcp/ida_mcp/api_python.py) can catch AssertionError, OverflowError and ImportError.
+- [Log classification](../../../src/ida_auto_mcp/tools/debug_logs.py) ignores historical verification errors after a successful retry of idb_save or idb_verify. Full logs retain the previous attempts. Current errors still count.
+- [Regression tests](../../../tests/test_log_scenarios.py) exercise duplicate and conflicting call nodes. [Headless tests](../../../tests/test_log_scenarios_live.py) check operand state, exception handling and review limits.
 
 ## Per-call execution budgets
 - For tools exposing `timeout_sec`, the [synchronization layer](../../../src/ida_auto_mcp/ida_mcp/sync.py) uses the bound argument, including its declared default, for each request. Long-running worker operations accept whole seconds from 1 through 900. Management tools can have separate limits. The client must allow transport and queuing overhead.

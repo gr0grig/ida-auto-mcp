@@ -231,7 +231,7 @@ def _scan_summary(value, limit, cache_id, offset):
                 if key in result:
                     result[key] = None
     else:
-        result["coverage_warning"] = "Read cache_id from offset 0 for complete page metadata."
+        result["coverage_warning"] = (value.get("coverage_warning", "") + " Read cache_id from offset 0 for complete page metadata.").strip()
     return result
 
 

@@ -565,8 +565,8 @@ def _reconfirm(ids, records, **options):
 
 @tool
 @idasync
-def review_batch(items: Annotated[list[dict] | None, "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."] = None,
-                 reconfirm: Annotated[list[str] | None, "Revalidate explicit IDs with saved notes instead of items"] = None,
+def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."] = None,
+                 reconfirm: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Revalidate 1..100 explicit IDs with saved notes instead of items"] = None,
                  partial: Annotated[bool, "Skip stale, ambiguous or duplicate findings and save valid rows. Default is atomic."] = False,
                  verbose: Annotated[bool, "Include full findings and notes instead of compact per-item outcomes"] = False,
                  timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
@@ -575,7 +575,7 @@ def review_batch(items: Annotated[list[dict] | None, "1..100 current decomp_scan
     options = dict(partial=partial, use_cache=use_cache)
     if reconfirm is not None:
         if items is not None or not 1 <= len(reconfirm) <= 100:
-            raise IDAError("Provide 1..100 explicit IDs instead of items")
+            raise IDAError(f"Provide 1..100 explicit IDs instead of items (got {len(reconfirm)}). Split larger lists into separate requests.")
         rows = _reconfirm(reconfirm, _records(), **options)
     else:
         if not items or not 1 <= len(items) <= 100:

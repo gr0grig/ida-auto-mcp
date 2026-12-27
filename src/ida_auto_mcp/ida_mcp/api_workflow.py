@@ -1622,7 +1622,8 @@ def apply_call_types(
     target = parse_address(callee) if callee else None
     mapping = {int(k, 0): v for k, v in (by_value or {}).items()}
     edits, evidence = [], []
-    for ea in entries:
+    inferred = {}
+    for ea in dict.fromkeys(entries):
         cf = _tree(ea)
         for item in cf.treeitems:
             if item.op != hx.cot_call or item.ea == BAD or (allowed is not None and item.ea not in allowed):
@@ -1651,17 +1652,18 @@ def apply_call_types(
                     continue
             current = ti.tinfo_t()
             stored = ida_nalt.get_op_tinfo(current, item.ea, 0)
-            evidence.append(
-                dict(
-                    site=hex(item.ea),
-                    origin=origin,
-                    diagnosis=call_analysis(cf, expr),
-                    corrected_arguments=fixed,
-                    type=ty,
-                    current=str(current) if stored else None,
-                    expression=_text(expr, cf),
-                )
+            candidate = dict(
+                site=hex(item.ea), origin=origin, diagnosis=call_analysis(cf, expr),
+                corrected_arguments=fixed, type=ty, current=str(current) if stored else None,
+                expression=_text(expr, cf),
             )
+            previous = inferred.get(item.ea)
+            if previous is not None:
+                if previous != candidate:
+                    raise IDAError(f"Conflicting inferred calls at {item.ea:#x}. No edits attempted.")
+                continue
+            inferred[item.ea] = candidate
+            evidence.append(candidate)
             if not stored or (replace_override and str(current) != ty) or (force_abi and str(current) == ty):
                 edits.append(
                     dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview, verify_narrow=fixed)

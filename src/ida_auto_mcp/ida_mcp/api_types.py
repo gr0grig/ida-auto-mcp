@@ -728,9 +728,9 @@ def split_stack_local(
 
         return _split_storage(addr, local, at, preview, boundary, new_type)
     if new_type:
-        raise IDAError("Use new_type with constructor or argument_home")
+        raise IDAError("Use new_type with constructor, argument_home or first_store")
     if boundary != "assignment":
-        raise IDAError("Expected assignment, constructor or argument_home")
+        raise IDAError("Expected assignment, constructor, argument_home or first_store")
     if use_offset < 0 or not 1 <= use_limit <= 200:
         raise IDAError("Expected use_offset >= 0 and use_limit in 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)
@@ -1032,9 +1032,23 @@ def _discarded_scalar_return(cf, call, requested):
 def _set_callsite_group(edits):
     if not edits or any(e.get("kind") != "callsite" for e in edits):
         raise ValueError("An atomic call-site group requires only kind=callsite edits")
-    specs = [_callsite_edit(e) for e in edits]
-    if len({s[0] for s in specs}) != len(specs):
-        raise ValueError("Duplicate call site in group")
+    specs, issues, first = [], {}, {}
+    for index, edit in enumerate(edits):
+        try:
+            spec = _callsite_edit(edit)
+        except (ValueError, IDAError) as exc:
+            issues[index] = str(exc)
+            continue
+        ea = spec[0]
+        if ea in first:
+            issues[first[ea]] = issues[index] = f"Duplicate call site in group at {ea:#x}"
+        first[ea] = index
+        specs.append(spec)
+    if issues:
+        return [dict(edit=edit, addr=edit.get("addr"), ok=False, applied=False,
+                     status="invalid" if i in issues else "skipped",
+                     **({"error": issues[i]} if i in issues else {"blocked_by": sorted(issues)}))
+                for i, edit in enumerate(edits)]
     previews = {bool(e.get("preview")) for e in edits}
     if len(previews) != 1:
         raise ValueError("Set the same preview value on every call-site edit")
@@ -1070,6 +1084,12 @@ def _set_callsite_group(edits):
                                     cleared=True, effective=[str(c.a.functype) for c in calls]))
                 continue
             requested = pointer.get_pointed_object()
+            # One machine instruction may be rendered in several equivalent
+            # branches. Check every effective signature before collapsing them.
+            if (len(calls) > 1 and not edit.get("verify_narrow")
+                    and all(c.a.functype.equals_to(requested) for c in calls)
+                    and len({(c.dstr(), c.a.size()) for c in calls}) == 1):
+                calls = calls[:1]
             exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
             discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
             wrong_count=(len(calls)==1 and not requested.is_vararg_cc() and
@@ -1118,8 +1138,13 @@ def _set_callsite_group(edits):
         return results
     except Exception as exc:
         results = []
+        failed_ea = ea
         for edit, (ea, _, _, _, stack_delta) in zip(edits, specs):
-            row = {"edit": edit, "addr": hex(ea), "ok": False, "applied": False, "error": str(exc)}
+            row = {"edit": edit, "addr": hex(ea), "ok": False, "applied": False}
+            if ea == failed_ea:
+                row.update(status="failed", error=str(exc))
+            else:
+                row.update(status="aborted", blocked_by=[first[failed_ea]])
             if stack_delta is not None:
                 row["ida_sp_delta"] = stack_delta
             results.append(row)

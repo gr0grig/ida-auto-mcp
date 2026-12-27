@@ -25,7 +25,7 @@ def scanner(monkeypatch):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "Inspection":
             nodes.append(node)
-        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_data_audit_rows", "_check_finding_offset"):
+        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_data_audit_rows", "_check_finding_offset", "_continuation"):
             node.decorator_list = []
             nodes.append(node)
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
@@ -370,3 +370,28 @@ def test_first_fresh_scan_checks_unstable_findings_and_failures(scanner, failure
     if failure:
         assert page["errors"][0]["error"] == "transient decompilation failure"
     assert not scanner["_warm_state"].get("digests")
+
+
+def test_final_function_with_305_findings_and_no_next_function(scanner):
+    def inspect(self, use_cache):
+        for i in range(305):
+            self.add("placeholder_name", self.ea, str(i), subject=f"v{i}")
+    scanner["Inspection"].inspect = inspect
+    scan = scanner["decomp_scan"]
+    offset = 0
+    findings = []
+    while True:
+        page = scan(addrs=["0x40"], finding_offset=offset, limit=50)
+        assert page["findings_total"] == 305 and page["next_offset"] is None
+        findings.extend(page["findings"])
+        offset = page["next_finding_offset"]
+        if offset is None:
+            assert not page["partial"] and not page.get("coverage_warning")
+            break
+        assert offset == len(findings)
+        assert f"finding_offset={offset}" in page["coverage_warning"]
+    assert len({row["subject"] for row in findings}) == 305
+    hint = scanner["_continuation"]
+    for key in ("global_start", "code_start", "offset"):
+        assert "finding_offset=50" in hint(50, 305, 10, key)["coverage_warning"]
+        assert f"{key}=10" in hint(305, 305, 10, key)["coverage_warning"]
