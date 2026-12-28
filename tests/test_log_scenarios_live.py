@@ -501,3 +501,41 @@ ida_auto.auto_wait()
         assert c.call("union_selection", addr=owner, **args)["changed"]
         assert c.call("union_selection", addr=owner)["expressions"][0]["selected"] == 1
         assert "related_addrs" not in c.call("union_selection", addr="0x30000000")
+
+
+def test_union_line_owner_batch(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("union TestUnion { void *opaque; unsigned __int64 raw; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_union", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+code=bytes.fromhex("48 8b 42 08 48 89 01 48 8b 42 10 48 89 41 08 c3")
+ida_bytes.put_bytes(start,code)
+pos=start
+while pos<start+len(code):
+    size=ida_ua.create_insn(pos)
+    assert size>0
+    pos+=size
+assert ida_funcs.add_func(start,pos)
+assert idc.SetType(start, "void __fastcall store_values(TestUnion *out, TestUnion *base);")
+ida_auto.auto_wait()
+""")
+        sites = ["0x30000004", "0x30000000", "0x3000000b", "0x30000007", "0x30000004"]
+        singles = [c.call("union_selection", addr=a) for a in sites]
+        assert singles[0]["related_addrs"] == [sites[1]]
+        assert singles[2]["related_addrs"] == [sites[3]]
+        params = dict(addr=sites[0], inspect_addrs=sites[1:], timeout_sec=600)
+        assert c.call("union_selection", **params)["sites"] == singles
+        expr, = singles[1]["expressions"]
+        edit = dict(expression_id=expr["expression_id"], member_index=1-expr["selected"])
+        assert "expression_id" in c.call_result("union_selection", addr=sites[0], **edit)["error"]
+        import pytest
+        with pytest.raises(AssertionError, match="cannot edit"):
+            c.call("union_selection", **params, **edit)
+        with pytest.raises(AssertionError, match="same function"):
+            c.call("union_selection", addr=sites[0], inspect_addrs=["0x30000020"])
+        assert c.call("union_selection", **params)["sites"] == singles

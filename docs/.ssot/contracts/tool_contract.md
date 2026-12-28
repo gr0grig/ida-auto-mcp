@@ -1,11 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.100
+Version: v1.101
 
 ## Union expressions at indirect calls
 
-When a call uses union fields owned by other instructions, `union_selection` reports their sorted, distinct `related_addrs` on inspection. Each edit still requires the owning address and its current expression ID. Only the nearest call receives the hint. Callback analysis reuses the resolved storage for both prototype and parameter checks within the same call.
+[union_selection](../../../src/ida_auto_mcp/ida_mcp/api_types.py) returns sorted, distinct `related_addrs` for union expressions owned by another instruction on the [rendered pseudocode line](../../../src/ida_auto_mcp/ida_mcp/utils.py) or inside the nearest call. Each edit requires the owning address and its current expression ID. Supply `inspect_addrs` for 1–100 additional addresses in the same function. The read-only `sites` array starts with `addr` and preserves order and duplicates. All sites share one fresh tree. The execution budget is 1–900 seconds, default 120. Callback analysis reuses the resolved storage for both prototype and parameter checks within the same call.
 
 ## Inferred types within a local batch
 

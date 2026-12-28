@@ -8366,7 +8366,7 @@
   },
   {
     "name": "union_selection",
-    "description": "Inspect union accesses at an instruction or select a member for one expression.\n    For a member without its own address, use its nearest addressed ancestor.\n    Inspection and verification use fresh pseudocode so recent field type changes are visible.\n    At a call, related_addrs lists other instruction addresses owning its union expressions.\n    Inspect each exact address before editing. Returns the verified pseudocode line. Conflicting address-wide choices are rolled back.",
+    "description": "Inspect union accesses at an instruction or select a member for one expression.\n    For a member without its own address, use its nearest addressed ancestor.\n    Inspection and verification use fresh pseudocode so recent field type changes are visible.\n    At a call or pseudocode line address, related_addrs lists other instructions owning union expressions.\n    Inspect each exact address before editing. Returns the verified pseudocode line. Conflicting address-wide choices are rolled back.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -8381,6 +8381,26 @@
         "member_index": {
           "type": "integer",
           "description": "Member index from inspection; omit to list expressions"
+        },
+        "inspect_addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Inspect 1..100 additional addresses in this function. Returns sites including addr in input order. Read only."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [

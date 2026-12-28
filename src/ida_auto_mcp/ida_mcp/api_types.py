@@ -29,6 +29,7 @@ from .utils import (
     normalize_dict_list,
     parse_address,
     decompile_checked,
+    pseudocode_line_address,
     local_id,
     get_type_by_name,
     StructureMember,
@@ -1325,8 +1326,14 @@ def _set_callsite_group(edits):
 
 
 def _union_accesses(cf, ea, related=None):
+    hints = {ea: related} if related is not None else None
+    return _union_groups(cf, [ea], hints)[ea]
+
+
+def _union_groups(cf, addresses, hints):
     lines = cf.get_pseudocode()
-    accesses = []
+    groups = {addr: [] for addr in addresses}
+    anchors = {}
     member_indices = []
 
     class InstructionMembers(ida_hexrays.ctree_visitor_t):
@@ -1339,22 +1346,33 @@ def _union_accesses(cf, ea, related=None):
                         if parent is not None and parent.ea != idaapi.BADADDR:
                             owner_ea = parent.ea
                             break
-                if owner_ea == ea:
-                    member_indices.append(expr.index)
-                elif related is not None and owner_ea != idaapi.BADADDR:
+                if owner_ea == idaapi.BADADDR:
+                    return 0
+                if owner_ea in groups:
+                    member_indices.append((owner_ea, expr.index))
+                if hints is not None:
                     base = expr.x.type
                     if expr.op == ida_hexrays.cot_memptr:
                         base = base.get_pointed_object()
                     if base.is_union():
                         for parent in reversed(self.parents):
                             if parent is not None and parent.op == ida_hexrays.cot_call:
-                                if parent.ea == ea:
-                                    related.add(owner_ea)
+                                if parent.ea in hints and parent.ea != owner_ea:
+                                    hints[parent.ea].add(owner_ea)
                                 break
+                        if owner_ea not in groups or len(groups) > 1:
+                            coords = cf.find_item_coords(cf.treeitems[expr.index])
+                            if coords and 0 <= coords[1] < len(lines):
+                                row = coords[1]
+                                if row not in anchors:
+                                    anchors[row] = pseudocode_line_address(cf, lines[row].line)
+                                anchor = anchors[row]
+                                if anchor in hints and anchor != owner_ea:
+                                    hints[anchor].add(owner_ea)
             return 0
 
     InstructionMembers(ida_hexrays.CV_PARENTS).apply_to(cf.body, None)
-    for index in member_indices:
+    for ea, index in member_indices:
         item = cf.treeitems[index]
         expr = item.cexpr
         node = expr
@@ -1391,8 +1409,8 @@ def _union_accesses(cf, ea, related=None):
                   "line_number": row + 1, "union": str(union), "selected": expr.m,
                   "members": [{"index": j, "name": m.name, "type": str(m.type)}
                               for j, m in enumerate(members)]}
-        accesses.append((public, key, indices[::-1], ancestors))
-    return accesses
+        groups[ea].append((public, key, indices[::-1], ancestors))
+    return groups
 
 
 @tool
@@ -1401,15 +1419,34 @@ def union_selection(
     addr: Annotated[str, "Exact instruction address of a union member expression"],
     expression_id: Annotated[str, "Current expression ID from inspection; required to apply"] = "",
     member_index: Annotated[int, "Member index from inspection; omit to list expressions"] = -1,
+    inspect_addrs: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Inspect 1..100 additional addresses in this function. Returns sites including addr in input order. Read only."] = None,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Inspect union accesses at an instruction or select a member for one expression.
     For a member without its own address, use its nearest addressed ancestor.
     Inspection and verification use fresh pseudocode so recent field type changes are visible.
-    At a call, related_addrs lists other instruction addresses owning its union expressions.
+    At a call or pseudocode line address, related_addrs lists other instructions owning union expressions.
     Inspect each exact address before editing. Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
     ea = parse_address(addr)
     cf = decompile_checked(ea, fresh=True)
     entry = cf.entry_ea
+    if inspect_addrs is not None:
+        if expression_id or member_index != -1 or not 1 <= len(inspect_addrs) <= 100:
+            raise IDAError("inspect_addrs requires 1..100 addresses and cannot edit")
+        sites = [ea, *map(parse_address, inspect_addrs)]
+        for site in sites[1:]:
+            func = ida_funcs.get_func(site)
+            if not func or func.start_ea != entry:
+                raise IDAError("All inspection addresses must belong to the same function")
+        hints = {site: set() for site in sites}
+        groups = _union_groups(cf, sites, hints)
+        results = []
+        for site in sites:
+            result = dict(addr=hex(site), expressions=[a[0] for a in groups[site]])
+            if hints[site]:
+                result["related_addrs"] = [hex(a) for a in sorted(hints[site])]
+            results.append(result)
+        return {"sites": results}
     if member_index == -1 and not expression_id:
         related = set()
         accesses = _union_accesses(cf, ea, related)

@@ -1147,6 +1147,16 @@ def decompile_checked(addr: int, *, fresh: bool = False):
     return cfunc
 
 
+def pseudocode_line_address(cfunc, line):
+    """Use the same visible anchor for rendered pseudocode and inspection hints."""
+    item = ida_hexrays.ctree_item_t()
+    if cfunc.get_line_item(line, 0, False, None, item, None):
+        tree_item = item.it
+        if tree_item is not None and tree_item.ea != idaapi.BADADDR:
+            return tree_item.ea
+    return None
+
+
 def decompile_function_safe(
     ea: int, *, fresh: bool = False, line_addresses: Optional[dict[int, int]] = None,
     raise_errors: bool = False,
@@ -1164,12 +1174,7 @@ def decompile_function_safe(
         lines = []
         for sl in sv:
             sl: ida_kernwin.simpleline_t
-            item = ida_hexrays.ctree_item_t()
-            line_ea = None
-            if cfunc.get_line_item(sl.line, 0, False, None, item, None):
-                tree_item = item.it
-                if tree_item is not None and tree_item.ea != idaapi.BADADDR:
-                    line_ea = tree_item.ea
+            line_ea = pseudocode_line_address(cfunc, sl.line)
             text = compact_whitespace(compat.pseudocode_text(sl.line))
             if line_ea is not None:
                 if line_addresses is not None:
