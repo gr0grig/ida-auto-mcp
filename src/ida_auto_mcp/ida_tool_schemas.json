@@ -6374,7 +6374,7 @@
   },
   {
     "name": "review_batch",
-    "description": "Revalidate by function and save in one write. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing.",
+    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6425,6 +6425,22 @@
         "use_cache": {
           "type": "boolean",
           "description": "Allow cached ctrees. Leave off after edits."
+        },
+        "function_items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 500,
+          "description": "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."
         }
       },
       "required": []

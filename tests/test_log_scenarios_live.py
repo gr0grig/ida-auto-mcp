@@ -119,3 +119,44 @@ n.del_op_tinfo = n._rc_del
 n.del_op_tinfo({sites[1]},0)
 del n._rc_del, n._rc_set""")
         assert present() == "[False, False]"
+
+
+def test_single_function_review_batch(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes, ida_funcs, ida_problems, ida_segment, ida_ua
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_code", "CODE")
+ida_bytes.put_bytes(start, b'\\x90' * 170 + b'\\xc3')
+for i in range(171):
+    assert ida_ua.create_insn(start + i) == 1
+assert ida_funcs.add_func(start, start + 171)
+for i in range(170):
+    ida_problems.remember_problem(ida_problems.PR_ILLADDR, start + i, "fixture")
+""")
+        addr = "0x30000000"
+        def scan():
+            return c.call("decomp_scan", addrs=[addr], kinds=["ida_problem"],
+                          limit=500, include_reviewed=True, max_output_chars=0)["findings"]
+
+        items = [dict(row, note="Checked fixture boundary") for row in scan() if "fixture" in row["evidence"]]
+        assert len(items) == 170
+        def reject(**args):
+            result = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+                "instance_id": c.instance, **args}})
+            assert result["isError"], result
+
+        reject(function_items=items + [dict(items[0], function="0x30000001")], partial=True)
+        reject(function_items=items, items=items[:1])
+        reject(function_items=items, reconfirm=["invalid"])
+        reject(function_items=items * 3)
+        reject(function_items=[dict(items[0], function="0x30000001")])
+        stale = items[:-1] + [dict(items[-1], evidence="stale")]
+        reject(function_items=stale)
+        reject(function_items=items + items[:1])
+        assert not any(row.get("review_state") == "reviewed" for row in scan())
+        partial = c.call("review_batch", function_items=stale, partial=True, max_output_chars=0)
+        assert partial["saved"] == 169 and partial["skipped"] == 1
+        result = c.call("review_batch", function_items=items, max_output_chars=0)
+        assert result["saved"] == len({r["review_id"] for r in result["reviews"]}) == 170
+        assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170

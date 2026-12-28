@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.81
+Version: v1.82
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -224,3 +224,7 @@ The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source prof
 - [Registry reads](../../../src/ida_auto_mcp/registry.py) for diagnostics never take the routing lock. If the registry is unreadable, global full capture still records the original request and routing failure unless stricter database rules apply. Unknown targets use the least verbose configured level. Global status sets `registry_unavailable` if it cannot resolve live instance IDs. The saved database map remains available. The [live context test](../../../tests/test_review_followup.py) verifies the recorded error and unchanged Python context.
 - [Concurrency tests](../../../tests/test_debug_log_guards.py) cover simultaneous clients, server restart, cancellation with matching request IDs, malformed snapshots and failed writes. [Headless tests](../../../tests/test_debug_logs_concurrent.py) compare overlapping IDA calls through shared and separate servers and reopen a saved database.
 - [Transport tests](../../../tests/test_debug_logs.py) cover shared clients, cancellation and filtering. [Worker tests](../../../tests/test_debug_logs_live.py) compare the actual JSON-RPC objects with the recorded requests, error replies and cached output.
+
+### Single-function review batches
+
+[review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) accepts one of `items`, `reconfirm` or `function_items`. The latter accepts 1–500 findings with a single explicit function entry. Mixed entries are rejected even in partial mode. The same matching and persistence checks apply to all sizes. Reference hashes are shared only within the current inspection. See [headless regression](../../../tests/test_log_scenarios_live.py).

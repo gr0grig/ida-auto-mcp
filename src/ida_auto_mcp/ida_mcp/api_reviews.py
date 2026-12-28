@@ -269,13 +269,18 @@ def _components(row, related, cache, legacy=False):
         evidence.append(_range_digest(int(row["ea"], 16), int(row["end_ea"], 16)))
     parts = {"evidence": hashlib.sha256(json.dumps(evidence).encode()).hexdigest()}
     for ea in sorted(addresses):
+        if not legacy and ("refs", ea) in cache:
+            parts[f"entity:{ea:#x}"] = _entity(ea, True, cache)
+            parts[f"references:{ea:#x}"] = cache["refs", ea]
+            continue
         refs = sorted((x.frm, x.type, _entity(x.frm, False, cache, legacy)) for x in idautils.XrefsTo(ea, 0))
         entity = _entity(ea, True, cache, legacy)
         if legacy:
             evidence.append((ea, entity, refs))
             continue
         parts[f"entity:{ea:#x}"] = entity
-        parts[f"references:{ea:#x}"] = hashlib.sha256(json.dumps(refs).encode()).hexdigest()
+        cache["refs", ea] = hashlib.sha256(json.dumps(refs).encode()).hexdigest()
+        parts[f"references:{ea:#x}"] = cache["refs", ea]
     return hashlib.sha256(json.dumps(evidence).encode()).hexdigest() if legacy else parts
 
 
@@ -478,7 +483,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     for entry, rules in grouped.items():
         scan = Inspection(ida_funcs.get_func(entry), rules, rules)
         scan.inspect(use_cache=use_cache)
-        scanned[entry] = scan.rows.values()
+        index = {}
+        for finding in scan.rows.values():
+            index.setdefault((finding["ea"], finding["rule"]), []).append(finding)
+        scanned[entry] = index
         if getattr(scan, "cf", None):
             _bind_ctree(cache, entry, scan.cf)
 
@@ -497,7 +505,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if i in missing:
             rows = []
         elif entry is not None:
-            rows = scanned[entry]
+            rows = scanned[entry].get((hex(ea), rule), ())
         elif rule == "unowned_code":
             span = next(_code_spans(ea), None)
             rows = [span[1]] if span and span[0] == ea and span[1] else []
@@ -570,10 +578,27 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  partial: Annotated[bool, "Skip stale, ambiguous or duplicate findings and save valid rows. Default is atomic."] = False,
                  verbose: Annotated[bool, "Include full findings and notes instead of compact per-item outcomes"] = False,
                  timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
-                 use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False) -> dict:
-    """Revalidate by function and save in one write. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
+                 use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False,
+                 function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None) -> dict:
+    """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
     options = dict(partial=partial, use_cache=use_cache)
-    if reconfirm is not None:
+    if function_items is not None:
+        if items is not None or reconfirm is not None or not 1 <= len(function_items) <= 500:
+            raise IDAError("Provide 1..500 function_items alone")
+        entry = None
+        for item in function_items:
+            if not isinstance(item, dict) or not item.get("function"):
+                raise IDAError("Each function_items row requires a function entry")
+            addr = parse_address(item["function"])
+            if entry is None:
+                func = ida_funcs.get_func(addr)
+                if not func or func.start_ea != addr:
+                    raise IDAError("Expected an existing function entry")
+                entry = addr
+            elif addr != entry:
+                raise IDAError("function_items requires the same function entry throughout")
+        rows = _record_many(function_items, _records(), **options)
+    elif reconfirm is not None:
         if items is not None or not 1 <= len(reconfirm) <= 100:
             raise IDAError(f"Provide 1..100 explicit IDs instead of items (got {len(reconfirm)}). Split larger lists into separate requests.")
         rows = _reconfirm(reconfirm, _records(), **options)
