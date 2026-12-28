@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.89
+Version: v1.90
 
 ## Windows session lifetime
 
@@ -9,6 +9,10 @@ When Windows reuses an IDA PID, a local process created more than one second aft
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
+
+## Type edit diagnostics
+
+For a function entry, send `addr` and the complete prototype in `signature`. Missing or blank signatures, missing entry addresses, and unknown edit kinds return a per-item error with `ok=false` and `applied=false`. A `ty` value alone does not stand in for a function prototype.
 
 ## Scan progress and coverage
 

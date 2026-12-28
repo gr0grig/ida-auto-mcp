@@ -2109,11 +2109,20 @@ def _edit_types(edits, *, in_transaction=False, results=None):
             elif kind == "callsite":
                 results.extend(_set_callsite_group([edit]))
             elif kind == "function":
+                if not isinstance(edit.get("signature"), str) or not edit["signature"].strip():
+                    results.append(dict(edit=edit, ok=False, applied=False,
+                                        error="kind=function requires a nonempty signature. "
+                                              "Pass the complete prototype in signature, not ty."))
+                    continue
+                if not edit.get("addr"):
+                    results.append(dict(edit=edit, ok=False, applied=False,
+                                        error="kind=function requires addr for the function entry."))
+                    continue
                 ea = parse_address(edit["addr"])
                 func = idaapi.get_func(ea)
                 tif = compat.function_signature(edit["signature"])
                 if not tif.is_func():
-                    results.append({"edit": edit, "error": "Not a function type"})
+                    results.append(dict(edit=edit, ok=False, applied=False, error="Not a function type"))
                     continue
 
                 if not func:
@@ -2298,7 +2307,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 results.append(_set_stack_type(edit))
 
             else:
-                results.append({"edit": edit, "error": f"Unknown kind: {kind}"})
+                results.append(dict(edit=edit, ok=False, applied=False, error=f"Unknown kind: {kind}"))
 
         except (CancelledError, IDASyncError):
             raise

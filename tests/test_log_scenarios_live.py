@@ -278,3 +278,22 @@ ida_auto.auto_wait()
             else:
                 assert row["status"] == "remnant" and row["ea"] == hex(int(a, 16) + 8)
                 assert op + " defines all 32 bytes" in row["evidence"]
+
+
+def test_signature_parameter_diagnostics_do_not_edit(build):
+    with live_session(build("decomp_workflow", optimization="/Od")) as c:
+        addr = c.exports["indirect_use"]
+        ty = "int __cdecl indirect_use(int extra)"
+        def read():
+            return c.python(f"import idc; print(idc.get_type({addr}))")
+        before = read()
+        errors = c.call("set_type", edits=[
+            dict(kind="function", addr=addr, ty=ty),
+            dict(kind="function", addr=addr, signature="  "),
+            dict(kind="function", signature=ty),
+            dict(kind="bogus", addr=addr, ty=ty),
+        ])
+        assert len(errors) == 4
+        for row, hint in zip(errors, ("signature", "signature", "addr", "Unknown kind")):
+            assert row["ok"] is False and row["applied"] is False and hint in row["error"]
+        assert read() == before
