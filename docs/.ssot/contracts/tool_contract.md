@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.95
+Version: v1.96
+
+## Inferred types within a local batch
+
+For local-only `set_type` requests, `expected_type` must match the initial binding. When an earlier successful edit in the same function causes Hex-Rays to infer the exact requested type, the worker still writes and verifies the explicit local override. This requires an unchanged definition, location and width, and excludes arguments and split variables. A different inferred type or a stale initial request still fails.
 
 ## Local rename batches
 

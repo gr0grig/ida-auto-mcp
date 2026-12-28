@@ -408,3 +408,45 @@ for v in cf.get_lvars():
         assert all(r["ok"] for r in rows), rows
         names = locals_now()
         assert "neighborLocal" in names and "clearedLocal" not in names and "invalidLocal" not in names
+
+
+def test_local_inference_batch(build, tmp_path):
+    src = tmp_path / "propagation.c"
+    src.write_text("""
+__declspec(dllexport) unsigned walk(char *base, unsigned count) {
+    char *start=base+24;
+    char *limit=start+24*count;
+    char *cursor=start;
+    while(cursor<limit) {
+        *(unsigned *)cursor=0;
+        cursor+=24;
+    }
+    return *(unsigned *)start;
+}
+""")
+    with live_session(build(str(src), optimization="/Od", architecture="x64")) as c:
+        addr = c.exports["walk"]
+        c.declare("struct Entry24 { unsigned id; unsigned char remaining[20]; };")
+        def state():
+            return c.call("list_locals", addr=addr, count=50, max_output_chars=0)["locals"]
+        original = state()
+        base = next(x for x in original if x["argument"] and x["local_id"].endswith(":r24"))
+        cursor = next(x for x in original if not x["argument"] and x["name"])
+        edits = [dict(kind="local", addr=addr, local_id=x["local_id"],
+                      expected_type=x["type"], ty="Entry24 *") for x in (base, cursor)]
+        assert all(e["expected_type"] != "Entry24 *" for e in edits)
+        # A change to the argument propagates to the loop cursor before edit 2.
+        def apply(batch):
+            return c.call("set_type", edits=batch, max_output_chars=0)
+
+        trial = apply([dict(edits[0], preview=True)])
+        assert trial[0]["rolled_back"] and state() == original
+        wrong = apply([dict(edits[0], preview=True), dict(edits[1], preview=True, ty="char *")])
+        assert all(x["rolled_back"] and not x["ok"] for x in wrong), wrong
+        assert "expected_type" in wrong[1]["error"] and state() == original
+        result = apply(edits)
+        assert all(r["ok"] for r in result), result
+        observed = {x["local_id"]: x["type"] for x in state()}
+        assert all(observed[e["local_id"]] == e["ty"] for e in edits)
+        stale = apply(edits)
+        assert all(not x["ok"] and "expected_type" in x["error"] for x in stale)

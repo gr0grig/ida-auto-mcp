@@ -938,11 +938,24 @@ def _requested_local_type(edit, var):
     return tif
 
 
-def _set_local_type(ea, edit, *, guard_frame=False, protected=False):
+def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=None):
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
-    var = _resolve_local(ea, cf, edit)
-    tif = _requested_local_type(edit, var)
+    if baseline is None:
+        var = _resolve_local(ea, cf, edit)
+        tif = _requested_local_type(edit, var)
+    else:
+        # The original expected_type was checked before the first local write.
+        # Only accept inference of the exact requested type at the same slot.
+        var = _resolve_local(ea, cf, {"local_id": edit["local_id"]})
+        tif = _requested_local_type(edit, var)
+        locator, width = baseline
+        if (var.defea != locator.defea or var.location.compare(locator.location) != 0
+                or var.width != width or var.is_arg_var or var.is_split_var()):
+            raise ValueError("Local binding changed during type edits. Refresh list_locals")
+        if str(var.type()) != edit["expected_type"] and not (
+                width == tif.get_size() and var.type().equals_to(tif) and str(var.type()) == str(tif)):
+            raise ValueError("Current local type differs from expected_type. Refresh list_locals")
     if guard_frame and var.is_stk_var():
         from .api_formats import _undoable
         result = {}
@@ -2036,7 +2049,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     return _edit_types(edits)
 
 
-def _bind_local_edits(edits):
+def _bind_local_edits(edits, baselines):
     """Resolve selectors once before any type edit can merge or renumber slots."""
     groups, bound = {}, {}
     for i, edit in enumerate(edits):
@@ -2071,6 +2084,8 @@ def _bind_local_edits(edits):
                     bound[i] = dict(local_id=key, ty=edits[i]["ty"])
                     if "expected_type" in edits[i]:
                         bound[i]["expected_type"] = edits[i]["expected_type"]
+                        if not var.is_arg_var and not var.is_split_var():
+                            baselines[i] = (ida_hexrays.lvar_locator_t(var.location, var.defea), var.width)
                     selected[key] = i
                 except (CancelledError, IDASyncError):
                     raise
@@ -2082,7 +2097,10 @@ def _bind_local_edits(edits):
 def _edit_types(edits, *, in_transaction=False, results=None):
     if results is None:
         results = []
-    bound = _bind_local_edits(edits)
+    baselines = {}
+    bound = _bind_local_edits(edits, baselines)
+    local_only = bool(baselines) and all(map(_is_local_edit, edits))
+    updated_functions = set()
     for i, edit in enumerate(edits):
         if in_transaction:
             check_type_budget()
@@ -2308,7 +2326,12 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 resolved = bound.get(i, edit)
                 if isinstance(resolved, str):
                     raise ValueError(resolved)
-                result = _set_local_type(func.start_ea, resolved, guard_frame=not in_transaction, protected=in_transaction)
+                ea = func.start_ea
+                baseline = baselines.get(i) if local_only and ea in updated_functions else None
+                result = _set_local_type(ea, resolved, guard_frame=not in_transaction,
+                                         protected=in_transaction, baseline=baseline)
+                if result.get("ok"):
+                    updated_functions.add(ea)
                 results.append(dict(result, edit=edit))
 
             elif kind == "stack":
