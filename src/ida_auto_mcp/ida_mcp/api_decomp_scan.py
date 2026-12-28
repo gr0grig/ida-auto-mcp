@@ -1439,7 +1439,7 @@ class Inspection:
 
         exprs, statements, by_op = scan_loop(self._index_tree)
         if "type_conflict" in self.selected:
-            from .ctree_repairs import repeated_pointers
+            from .pointer_evidence import repeated_pointers
             for row in repeated_pointers(self.cf, by_op[hx.cot_asg]):
                 if row.get("role"):
                     self.add("type_conflict", int(row["site"], 0), row["role"],

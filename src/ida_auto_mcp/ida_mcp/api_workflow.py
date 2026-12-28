@@ -1429,7 +1429,8 @@ def split_register_local(
 ) -> dict:
     """Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register. For an automatically merged pointer reported by type_conflict, pass new_type and name to recover a distinct typed branch lifetime, retaining a copy at the join."""
     if new_type or name:
-        from .ctree_repairs import repeated_pointers, save
+        from .ctree_repairs import save
+        from .pointer_evidence import repeated_pointers
         from .api_formats import _undoable
 
         ea = parse_address(addr)

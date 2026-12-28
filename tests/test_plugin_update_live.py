@@ -138,17 +138,20 @@ def test_github_install_and_reopen(build, previous_release):
 
 @pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_NETWORK"), reason="interactive GitHub update")
 def test_menu_update_messages(request, build, previous_release):
+    check_menu_update(request, build, "0.99", previous_release[1])
+
+
+def check_menu_update(request, build, initial, published):
     from ida_auto_mcp.plugin.update_menu import ACTION
     from test_gui_exit import database
 
-    _, published = previous_release
     request.node.expected_update_messages = [
         f"ida-auto-mcp updated to {published}. The tools in this IDA session are ready."
         "\nRestart the central MCP server to load its new code.",
         f"ida-auto-mcp {published} is already up to date.",
     ]
     with database(build("decomp_callsite"), create=True) as (c, path):
-        assert_worker_version(c, "0.99")
+        assert_worker_version(c, initial)
         pid = c.server.registry.get_instance(c.instance)["pid"]
         log = Path(os.environ["MCP_TEST_DIALOG_DIR"]) / f"{pid}.jsonl"
         for index, expected in enumerate(request.node.expected_update_messages):
@@ -207,3 +210,68 @@ def test_reload_only_selected_instance(build, isolated_package):
         assert a.call("server_health")["reloaded_marker"] == 321
         assert "reloaded_marker" not in b.call("server_health")
         assert b.call("idb_save")["ok"]
+
+
+@pytest.fixture
+def local_release(package_path):
+    """Test the actual candidate ZIP against the last stable bootstrap, offline."""
+    import io
+    import subprocess
+    import zipfile
+    from scripts.prepare_update import ROOT, PACKAGE, build_archive, render
+
+    root = package_path
+    payload = subprocess.check_output(
+        ["git", "archive", "--format=zip", "v1.0", PACKAGE], cwd=ROOT
+    )
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            assert item.filename.startswith(PACKAGE)
+            dst = root / item.filename.removeprefix(PACKAGE)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(archive.read(item))
+    isolate_update_state(root)
+    manifest, text = render()
+    assert manifest.read_text("utf-8") == text
+    asset = build_archive(root.parent, text)
+    # Replace only the download source. Keep 1.0 parsing, checksums, staging,
+    # publication and the actual worker replacement path intact.
+    with (root / "updater.py").open("a", encoding="utf-8") as handle:
+        handle.write(f"\n\ndef _download():\n    return Path({str(asset)!r}).read_bytes()\n")
+    return root, __version__
+
+
+@pytest.mark.skipif(not os.getenv("IDA_UPDATE_LOCAL"), reason="requires local v1.0 tag")
+def test_local_release_install(build, local_release):
+    root, expected = local_release
+    with live_session(build("decomp_callsite"), load_exports=False) as c:
+        before = assert_worker_version(c, "1.0")
+        pid = c.server.registry.get_instance(c.instance)["pid"]
+        ctx = c.call("py_context", action="create")["context_id"]
+        c.call("py_eval", code="marker = 777", context_id=ctx)
+        assert c.call("plugin_update")["status"] == "available"
+        assert not list(root.parent.rglob("current.json"))
+        update = c.call("plugin_update", action="install")
+        assert update["status"] == "updated" and update["running_version"] == expected, update
+        assert assert_worker_version(c, expected)["idb_path"] == before["idb_path"]
+        assert c.server.registry.get_instance(c.instance)["pid"] == pid
+        assert c.call("py_eval", code="print(marker)", context_id=ctx)["stdout"].strip() == "777"
+        assert c.call("plugin_update", action="install")["status"] == "current"
+        addr = c.python("print(hex(ida_funcs.getn_func(0).start_ea))")
+        assert c.call("pseudocode_check", addrs=[addr], timeout_sec=120)["checked"] == 1
+        assert not c.call("decomp_scan", addrs=[addr], timeout_sec=120)["errors"]
+        copy = Path(before["idb_path"]).with_name("test-update.i64")
+        result = c.call("idb_save", path=str(copy), verify_decompilation="all", timeout_sec=120)
+        assert result["ok"] and result["verification"]["opens"] == 2
+        assert c.call("idb_save")["ok"]
+    assert len(list(root.parent.rglob("current.json"))) == 1
+    with live_session(Path(before["idb_path"]), load_exports=False) as c:
+        assert_worker_version(c, expected)
+        assert c.call("plugin_update", action="reload")["running_version"] == expected
+
+
+@pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_LOCAL"), reason="GUI and local v1.0 tag")
+def test_local_release_menu(request, build, local_release):
+    check_menu_update(request, build, "1.0", local_release[1])

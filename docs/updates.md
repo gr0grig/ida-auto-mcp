@@ -8,6 +8,12 @@ Last updated: 2026-12-28
 
 Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to download the [latest stable ZIP](https://github.com/gr0grig/ida-auto-mcp/releases/latest/download/ida-auto-mcp.zip) and install it if its version is newer. This command is separate from the existing server toggle. The [menu handler](../src/ida_auto_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
 
+## Testing an upgrade before publication
+
+With the `v1.0` tag available locally, set `IDA_UPDATE_LOCAL=1` for [the live update tests](../tests/test_plugin_update_live.py). They build the candidate ZIP from tracked files and redirect only the previous release's download to that file. Use a disposable headless profile for `test_local_release_install`. Use the isolated desktop runner for `test_local_release_menu`. These checks do not publish or download a release.
+
+The [worker initialization](../src/ida_auto_mcp/ida_mcp/__init__.py) loads the candidate's synchronization decorators but retains the existing HTTP listener, cancellation registry and native callbacks. [Pointer analysis](../src/ida_auto_mcp/ida_mcp/pointer_evidence.py) updates independently of the persistent Hex-Rays repair hook. This allows upgrades from 1.0 to run the new scan rules without replacing an active callback.
+
 ## Central server
 
 Use [server_status](../src/ida_auto_mcp/central.py) to compare the central PID and running version with the local installation. Filter with `instance_id`. Each worker version comes from registration or the last successful full `server_health` or `plugin_update` observed by this process. A null value means unknown. Request full worker health separately when fresh data is needed.

@@ -24,7 +24,7 @@ def _load(name: str, folder: Path):
     for key, module in list(sys.modules.items()):
         if key.startswith(prefix):
             part = key[len(prefix):]
-            if part.split(".")[0] in {"sync", "http", "zeromcp", "ctree_repairs"}:
+            if part.split(".")[0] in {"http", "zeromcp", "ctree_repairs"}:
                 sys.modules[name + ".ida_mcp." + part] = module
     importlib.invalidate_caches()
     return importlib.import_module(name + ".ida_mcp")

@@ -83,6 +83,18 @@ _last_integrity_failure = None
 _recent_types = {}
 _execution = threading.local()
 
+if __name__.startswith("_ida_mcp_runtime_"):
+    # The listener, old HTTP handler and native callbacks outlive generations.
+    # Do not mutate their module: a failed candidate must leave it untouched.
+    from ida_auto_mcp.ida_mcp import sync as _host
+
+    MCP_SERVER = _host.MCP_SERVER
+    IDAError, IDASyncError, CancelledError = _host.IDAError, _host.IDASyncError, _host.CancelledError
+    call_stack = _host.call_stack
+    _operations, _operations_lock = _host._operations, _host._operations_lock
+    _native_inflight = _host._native_inflight
+    _recent_types = getattr(_host, "_recent_types", {})
+
 
 def clear_integrity_history():
     global _last_integrity_failure

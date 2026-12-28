@@ -182,7 +182,7 @@ def test_vector_loop_requires_proven_step(step, expected):
 
 @pytest.mark.parametrize("second, expected", [("_errno()", False), ("factory(2)", True)])
 def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, second, expected):
-    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/pointer_evidence.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in {"repeated_pointers", "_uncast", "_indexed_role", "_tail_link"}]
     env = dict(__package__="fixture", ida_idaapi=Obj(BADADDR=-1),
@@ -202,7 +202,7 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
 
 
 def test_pointer_roles_preserve_cast_type_and_require_saved_result():
-    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/pointer_evidence.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
             and node.name in {"_uncast", "_indexed_role", "_tail_link"}]

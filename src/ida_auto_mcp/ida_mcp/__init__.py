@@ -11,6 +11,14 @@ Architecture:
 - api_*.py: Modular API implementations (72 tools + 24 resources)
 """
 
+# Release 1.0 pins sync under the candidate's name during hot replacement.
+# Only the listener and native coordination state are process-wide. Load the
+# candidate's decorators and deadline handling before importing any tools.
+import sys
+
+if __name__.startswith("_ida_mcp_runtime_"):
+    sys.modules.pop(__name__ + ".sync", None)
+
 # Import infrastructure modules
 from . import rpc
 from . import sync
