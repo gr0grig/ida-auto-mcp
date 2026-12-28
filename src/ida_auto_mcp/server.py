@@ -517,6 +517,14 @@ class IdaAutoMcpServer:
             if arguments is None:
                 arguments = {}
 
+            if name == "cache_control":
+                try:
+                    result = self.router.read_cache.control(self.registry, arguments)
+                except Exception as exc:
+                    result = {"error": str(exc)}
+                return {"content": [{"type":"text","text":_json_text(result)}],
+                        "structuredContent":result,"isError":"error" in result}
+
             if name == "debug_logs":
                 result = self.debug_logs.configure(arguments, self.server.stdio_client)
                 return {"content": [{"type": "text", "text": _json_text(result)}],
@@ -1055,6 +1063,8 @@ class IdaAutoMcpServer:
 
     def _build_tool_cache(self, *, discover=True) -> int:
         cache = copy.deepcopy(database.SCHEMAS)
+        from . import read_cache
+        cache["cache_control"] = copy.deepcopy(read_cache.CONTROL)
         cache["debug_logs"] = copy.deepcopy(debug_logs.SCHEMA)
 
         # Add management tools

@@ -24,3 +24,7 @@ Enable ranking at capture and lookup with structural or semantic. The latter req
 ## Read generation
 
 The [publisher](../../../src/ida_auto_mcp/read_generation.py) is limited to Windows IDALib workers. A single IDB per process, serialized SDK calls and active hooks are required. The marker is invalid throughout a call. Only passive operations can preserve the generation. Other tools and metadata changes invalidate all results. A lease expires after five seconds without a completed worker operation. Hot replacement retires the publisher until the next open. See [generation checks](../../../tests/test_reuse_live.py).
+
+## Central cache
+
+[ReadCache](../../../src/ida_auto_mcp/read_cache.py) checks the global and per-IDB settings generation at lookup and publication. The local read database stores policy, entries and bounded lease records. A short-lived worker marker and a matching registration are both necessary. Entries expire from capture. The disk budget is a payload limit with a free-space reserve. SQLite and WAL files have additional overhead. Cache control does not alter historical output pagination or knowledge. [Router integration](../../../src/ida_auto_mcp/router.py) follows normal routing checks. The allowlist is defined in [read_generation](../../../src/ida_auto_mcp/read_generation.py).

@@ -39,6 +39,8 @@ class InstanceRouter:
         """
         self.registry = registry
         self.central_logging = False
+        from .read_cache import ReadCache
+        self.read_cache = ReadCache()
         self._binary_path_cache: dict[str, tuple[tuple, dict, float]] = {}
         self._cache_lock = threading.Lock()
         self._cache_timeout = 5.0  # seconds
@@ -191,6 +193,11 @@ class InstanceRouter:
         # Route the request
         if protected is not None:
             return self._send_request(instance_info, method, forward_params, protected)
+        if method=="tools/call" and instance_info.get("type")=="idalib" and instance_info.get("idb_path"):
+            from .read_generation import READS
+            if params.get("name") in READS:
+                return self.read_cache.read(instance_info,forward_params,get_current_cancel_event(),
+                    lambda: self._send_request(instance_info,method,forward_params))
         return self._send_request(instance_info, method, forward_params)
 
     def _verify_binary_path(self, instance_id: str, instance_info: dict) -> bool:

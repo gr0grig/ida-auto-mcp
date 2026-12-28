@@ -28,3 +28,40 @@ def test_generation(build):
         c.call("analysis_wait")
         assert read() and before!=read()
     assert not read()
+
+
+def test_cache_routing(build,monkeypatch):
+    from ida_auto_mcp.server import IdaAutoMcpServer
+    with live_session(build("decomp_scan")) as c:
+        config = c.call("cache_control",action="configure",enabled=True)
+        assert config["settings"]["enabled"]
+        router = c.server.router
+        original = router._send_request
+        sent = []
+        def spy(info,method,params,*rest):
+            sent.append(params.get("name"))
+            return original(info,method,params,*rest)
+        monkeypatch.setattr(router,"_send_request",spy)
+        def read():
+            return c.call("list_funcs",queries={"count":100},max_output_chars=0)
+        first = read()
+        assert first==read()
+        stats = c.call("cache_control",action="stats")
+        assert sent.count("list_funcs")==1, (sent,stats)
+        assert stats["process_counts"]["ram_hits"]==1
+        other = IdaAutoMcpServer()
+        c.server = other
+        assert first==read()
+        assert c.call("cache_control",action="stats")["process_counts"]["disk_hits"]==1
+        c.call("cache_control",action="verify")
+        assert read()==first==read()
+        assert c.call("cache_control",action="stats")["process_counts"]["verified"]==1
+        ea = c.exports["raw_record"]
+        c.python(f"assert ida_name.set_name({ea},'knownFunction',ida_name.SN_NOWARN)")
+        c.call("analysis_wait")
+        assert read()!=first and "knownFunction" in str(read())
+        c.call("cache_control",action="configure",verify=False,disk_mb=0)
+        assert read()==read()
+        assert not c.call("cache_control",action="stats")["disk_entries"]
+        c.call("cache_control",action="stop")
+        assert not c.call("cache_control",action="status")["settings"]["enabled"]
