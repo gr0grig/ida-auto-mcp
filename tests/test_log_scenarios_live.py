@@ -349,3 +349,33 @@ def test_many_call_previews_leave_operands_unchanged(build, tmp_path):
         assert len(applied["results"]) == 90
         assert all(r["ok"] and r["applied"] and r["argument_count"] == 1 for r in applied["results"])
         assert c.python(check).strip() == "90"
+
+
+def test_cpuid_x64_full_register_outputs(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_cpuid", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Save RBX, copy leaf and output pointer, CPUID, store all four results.
+code=bytes.fromhex("55 48 8d 2c 24 53 89 d0 49 89 c9 0f a2 41 89 01 41 89 59 04 41 89 49 08 41 89 51 0c 5b 5d c3")
+ida_bytes.put_bytes(start,code)
+pos=start
+while pos<start+len(code):
+    size=ida_ua.create_insn(pos)
+    assert size>0
+    pos+=size
+assert ida_funcs.add_func(start,pos)
+assert idc.SetType(start, "void __fastcall read_leaf(unsigned int *out, unsigned int leaf);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        code = c.call("decompile", addr=addr)["code"].lower()
+        assert "cpuid" in code and all("_r"+r+"x" in code for r in "abcd"), code
+        r = c.call("decomp_scan", addrs=[addr], kinds=["uninitialized_local","inline_assembly"],
+                   verify_stability=True, include_reviewed=True, max_output_chars=0)
+        assert not r["errors"] and not r["unstable_functions"]
+        assert [x["rule"] for x in r["findings"]] == ["inline_assembly"], r["findings"]

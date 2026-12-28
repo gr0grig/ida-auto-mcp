@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.93
+Version: v1.94
+
+## CPUID register definitions
+
+On x86-64, `decomp_scan` recognizes the zero-extended RAX, RBX, RCX and RDX results of CPUID at a matching inline assembly definition. Other registers and unrelated definition sites remain subject to the usual uninitialized-local checks. The inline assembly finding stays visible.
 
 ## Batch review matching
 

@@ -98,3 +98,23 @@ def test_review_batch_same_site_matches_reference():
         assert match(duplicates, rows[0], other, indexes) == [rows[0], rows[0]]
     assert not match(rows[:2], rows[3], site, {})
     assert not match(rows, dict(subject="stale"), site, indexes)
+
+
+def test_cpuid_requires_exact_asm_output():
+    machine = Obj(inf_get_procname=lambda: "metapc", inf_is_64bit=lambda: True)
+    ua = Obj(insn_t=lambda: Obj(get_canon_mnem=lambda: "cpuid"), decode_insn=lambda *_: 2)
+    env = dict(ida_ida=machine, ida_bytes=Obj(get_item_head=lambda ea: ea & ~1),
+               ida_ua=ua, hx=Obj(get_mreg_name=lambda r, w: r), BAD=-1)
+    check = _worker_function("api_decomp_scan.py", "Inspection", env).has_machine_register_source
+    obj = Obj(asm_eas={10})
+
+    def output(reg, width=8, ea=11):
+        return check(obj, Obj(width=width, get_reg1=lambda: reg, defea=ea))
+
+    assert all(output(reg) for reg in ("rax", "rbx", "rcx", "rdx"))
+    assert not output("r8") and not output("rax", 4) and not output("rax", ea=13)
+    assert not output("rax", ea=-1)
+    machine.inf_is_64bit = lambda: False
+    assert not output("rax") and output("eax", 4)
+    ua.decode_insn = lambda *_: 0
+    assert not output("eax", 4)

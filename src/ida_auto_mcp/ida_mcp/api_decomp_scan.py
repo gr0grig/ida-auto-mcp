@@ -2788,7 +2788,11 @@ class Inspection:
             return False
         mnemonic = insn.get_canon_mnem()
         if mnemonic == "cpuid":
-            return var.width == 4 and reg in ("eax", "ebx", "ecx", "edx")
+            # In long mode each 32-bit CPUID output zero-extends its full
+            # register. Hex-Rays can model these as eight-byte asm locals.
+            return ((var.width == 4 and reg in ("eax", "ebx", "ecx", "edx"))
+                    or (var.width == 8 and ida_ida.inf_is_64bit()
+                        and reg in ("rax", "rbx", "rcx", "rdx")))
         if mnemonic in ("pmovmskb", "vpmovmskb", "movmskps", "vmovmskps", "movmskpd", "vmovmskpd"):
             dest = insn.ops[0]
             return (dest.type == ida_ua.o_reg and ida_ua.get_dtype_size(dest.dtype) == var.width
