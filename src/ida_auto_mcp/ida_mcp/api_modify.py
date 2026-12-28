@@ -672,9 +672,12 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
         actual = {}
+        targets = {}
         for var in fresh.get_lvars():
             key = local_id(ea, var)
             actual[key] = var.name if key not in actual else None
+            if key in wanted and var.is_arg_var:
+                targets[key] = var
         failed = [key for key, name in wanted.items()
                   if actual.get(key) is None or (name and actual[key] != name)]
         if failed:
@@ -709,14 +712,17 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         if "" in reserved:
             check = h.lvar_uservec_t()
             h.restore_user_lvar_settings(check, ea)
+            # Keep the SDK vector alive while comparing its borrowed locators.
+            by_definition = {}
+            for saved in check.lvvec:
+                if saved.name:
+                    by_definition.setdefault(saved.ll.defea, []).append(saved)
             for key, name in wanted.items():
                 if not name and (has_subscript_in_name(actual[key]) or any(
-                    s.name and s.ll.defea == variables[key].defea and
-                    s.ll.location.compare(variables[key].location) == 0 for s in check.lvvec)):
+                    s.ll.location.compare(variables[key].location) == 0
+                    for s in by_definition.get(variables[key].defea, ()))):
                     raise ValueError(f"Hex-Rays still renders {actual[key]!r} after clearing the saved name")
         from .api_types import _sync_arguments
-        targets = {local_id(ea, v): v for v in fresh.get_lvars()
-                   if v.is_arg_var and local_id(ea, v) in wanted}
         sync = _sync_arguments(fresh, targets.values(), names_only=True, requested=wanted, observed=actual)
         status = dict.fromkeys(targets, sync)
         for row in rows:
@@ -821,16 +827,20 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
 
     def _rename_locals(items: list[LocalRename]) -> list[dict]:
         results, groups = [], {}
+        entries = {}
         for item in items:
             row = dict(func_addr=item.get("func_addr"), old=item.get("old"), new=item.get("new"), ok=False)
             results.append(row)
             try:
-                func = idaapi.get_func(parse_address(item["func_addr"]))
-                if not func:
-                    raise ValueError("No function found")
+                address = parse_address(item["func_addr"])
+                if address not in entries:
+                    func = idaapi.get_func(address)
+                    if not func:
+                        raise ValueError("No function found")
+                    entries[address] = func.start_ea
                 if not isinstance(row["old"], (str, dict)) or not isinstance(row["new"], str):
                     raise ValueError("Expected a current name, local_id or position selector and a new string")
-                groups.setdefault(func.start_ea, []).append(row)
+                groups.setdefault(entries[address], []).append(row)
             except (CancelledError, IDASyncError):
                 raise
             except Exception as exc:

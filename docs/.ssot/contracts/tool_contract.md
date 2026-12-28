@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.94
+Version: v1.95
+
+## Local rename batches
+
+`rename` resolves repeated function addresses once per local batch. Clearing a saved name verifies the exact SDK location among entries at the same definition address. The lookup is rebuilt from the stored settings after each write and discarded before the next request.
 
 ## CPUID register definitions
 

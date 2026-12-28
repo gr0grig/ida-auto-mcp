@@ -379,3 +379,32 @@ ida_auto.auto_wait()
                    verify_stability=True, include_reviewed=True, max_output_chars=0)
         assert not r["errors"] and not r["unstable_functions"]
         assert [x["rule"] for x in r["findings"]] == ["inline_assembly"], r["findings"]
+
+
+def test_grouped_local_clear_preserves_neighbor(build):
+    with live_session(build("decomp_workflow", optimization="/Od")) as c:
+        addr = c.exports["indexed"]
+        def locals_now():
+            output = c.python(f"""
+import ida_hexrays as h
+cf = h.decompile({addr})
+cf.get_pseudocode()
+for v in cf.get_lvars():
+    if v.name and not v.is_arg_var:
+        print(v.name)
+""")
+            return output.splitlines()
+        names = locals_now()
+        assert len(names) >= 2
+        edits = [dict(func_addr=addr, old=old, new=new)
+                 for old, new in zip(names, ["retainedLocal", "clearedLocal"])]
+        edits.insert(1, dict(func_addr="0x0", old=names[0], new="invalidLocal"))
+        rows = c.call("rename", batch=dict(local=edits))["local"]
+        assert [x["ok"] for x in rows] == [True, False, True], rows
+        assert {"retainedLocal", "clearedLocal"} <= set(locals_now())
+        rows = c.call("rename", batch=dict(local=[
+            dict(func_addr=addr, old=rows[2]["local_id"], new=""),
+            dict(func_addr=addr, old=rows[0]["local_id"], new="neighborLocal")]))["local"]
+        assert all(r["ok"] for r in rows), rows
+        names = locals_now()
+        assert "neighborLocal" in names and "clearedLocal" not in names and "invalidLocal" not in names
