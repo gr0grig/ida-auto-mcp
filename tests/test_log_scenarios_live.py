@@ -1023,3 +1023,63 @@ ida_auto.auto_wait()
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == before
         assert conflicts() == sites
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_operand_enum_batch(build, tmp_path, arch):
+    source = tmp_path / "enum_immediate.c"
+    source.write_text("__declspec(dllexport) int fixture(int x) { return x == 0x02014b50 || x == 0x04034b50; }")
+    with live_session(build(str(source), architecture=arch, optimization="/Od")) as c:
+        c.declare("enum ZipMarker { ZipCentral=0x02014b50, ZipLocal=0x04034b50 };")
+        addr = c.exports["fixture"]
+        sites = c.python(f"""
+for ea in idautils.FuncItems({addr}):
+ if idc.get_operand_value(ea,1) in (0x02014b50,0x04034b50):
+  print(hex(ea),idc.get_operand_value(ea,1))
+""").splitlines()
+        labels = {0x02014b50: "ZipCentral", 0x04034b50: "ZipLocal"}
+        rows = [dict(addr=a, operand=1, member=labels[int(v)]) for a, v in (s.split() for s in sites)]
+        assert len(rows) == 2
+
+        def read():
+            return [c.call("operand_offset", addr=r["addr"], operand=1) for r in rows]
+
+        def run(items, action="apply"):
+            return c.call("operand_offset", enum_name="ZipMarker", enum_items=items, action=action)
+
+        before = read()
+        with pytest.raises(AssertionError, match="instruction address"):
+            c.call("operand_offset", operand=1)
+        with pytest.raises(AssertionError, match="existing operand"):
+            c.call("operand_offset", addr=rows[0]["addr"])
+        with pytest.raises(AssertionError, match="enum_items alone"):
+            c.call("operand_offset", addr=rows[0]["addr"], enum_name="ZipMarker",
+                   action="apply", enum_items=rows)
+        preview = run(rows, "preview")
+        assert not preview["applied"] and preview["count"] == 2 and read() == before
+        for bad in (rows[0], dict(rows[1], member=rows[0]["member"]), dict(rows[1], operand=0)):
+            with pytest.raises(AssertionError, match="Duplicate operand|differs from|Expected an immediate"):
+                run([rows[0], bad])
+            assert read() == before
+        c.python("""
+import ida_bytes as ib
+ib._real_enum = ib.op_enum
+ib._attempts = 0
+def refuse_second(*args, module=ib):
+    module._attempts += 1
+    return False if module._attempts == 2 else module._real_enum(*args)
+ib.op_enum = refuse_second
+""")
+        try:
+            failed = run(rows)
+            assert not failed["applied"] and failed["rolled_back"], failed
+            assert read() == before
+        finally:
+            c.python("""import ida_bytes as ib
+ib.op_enum = ib._real_enum
+del ib._real_enum, ib._attempts""")
+        result = run(rows)
+        assert result["applied"], result
+        assert [x["expression"] for x in read()] == [r["member"] for r in rows]
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert read() == before

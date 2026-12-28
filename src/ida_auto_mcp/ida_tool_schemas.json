@@ -5012,17 +5012,17 @@
   },
   {
     "name": "operand_offset",
-    "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Preview restores the previous operand format and checks the original references.",
+    "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Offset preview restores the old format. Enum preview validates exact immediate values without writing.\n    Enum apply verifies labels and references under one undo point.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "addr": {
           "type": "string",
-          "description": "Exact instruction address"
+          "description": "Exact instruction address unless using enum_items"
         },
         "operand": {
           "type": "integer",
-          "description": "Zero-based instruction operand"
+          "description": "Zero-based instruction operand unless using enum_items"
         },
         "action": {
           "type": "string",
@@ -5057,12 +5057,27 @@
             }
           ],
           "description": "Member names in order, with optional array indices such as _Sh[1]"
+        },
+        "enum_name": {
+          "type": "string",
+          "description": "Named non-bitmask enum for enum_items"
+        },
+        "enum_items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "1..100 {addr, operand, member} rows. Use alone with enum_name and action preview or apply."
         }
       },
-      "required": [
-        "addr",
-        "operand"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object"

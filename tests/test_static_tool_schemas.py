@@ -152,7 +152,13 @@ def test_recovery_tools_are_available_offline():
         assert tools[name]["required"] == ["addr"]
         assert "preview" in tools[name]["properties"]["action"]["description"]
     assert tools["review_finding"]["required"] == ["action"]
-    assert tools["operand_offset"]["required"] == ["addr", "operand"]
+    offsets = tools["operand_offset"]
+    assert offsets["required"] == []  # single operand or enum batch, validated by the worker
+    props = offsets["properties"]
+    assert props["addr"]["type"] == "string" and props["operand"]["type"] == "integer"
+    assert props["enum_name"]["type"] == "string"
+    assert {"type": "array", "items": {"type": "object"}} in props["enum_items"]["anyOf"]
+    assert "addr, operand, member" in props["enum_items"]["description"]
     assert tools["set_type"]["properties"]["atomic_calls"]["type"] == "boolean"
     assert "use_offset" in tools["split_stack_local"]["properties"]
     assert "abi" in tools["export_funcs"]["properties"]["format"]["description"]

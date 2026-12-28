@@ -81,20 +81,99 @@ def _member_path(type_name, members):
     return path, total, name
 
 
+def _enum_operands(enum_name, rows, action):
+    from .api_formats import _undoable
+
+    if action not in ("preview", "apply") or not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        raise IDAError("Use preview or apply with 1..100 enum_items")
+    tif = ida_typeinf.tinfo_t()
+    if not enum_name or not tif.get_named_type(enum_name) or not tif.is_enum() or tif.is_bitmask_enum():
+        raise IDAError("Expected a named non-bitmask enum")
+    tid = tif.get_tid()
+    plan, seen, members, expected_refs = [], set(), {}, {}
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or set(row) != {"addr", "operand", "member"}:
+            raise IDAError(f"Item {i} requires exactly addr, operand and member")
+        label, op = row["member"], row["operand"]
+        if not isinstance(label, str) or not label.strip() or type(row["addr"]) not in (str, int):
+            raise IDAError(f"Invalid member or address in item {i}")
+        ea = parse_address(row["addr"])
+        ins = ida_ua.insn_t()
+        flags = ida_bytes.get_flags(ea)
+        if (type(op) is not int or not 0 <= op < len(ins.ops) or not ida_bytes.is_code(flags)
+                or not ida_ua.decode_insn(ins, ea) or ins.ops[op].type != ida_ua.o_imm):
+            raise IDAError(f"Expected an immediate at an instruction head in item {i}")
+        if (ea, op) in seen:
+            raise IDAError(f"Duplicate operand in item {i}")
+        seen.add((ea, op))
+        if label not in members:
+            idx, edm = compat.SDK.enum_member(tif, label)
+            if idx < 0 or not edm or edm.name != label:
+                raise IDAError(f"Unknown enum member in item {i}")
+            serial = next((s for s in range(256)
+                           if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, s)[0] == idx), None)
+            if serial is None:
+                raise IDAError(f"Missing member serial in item {i}")
+            members[label] = edm.value, serial, idx
+        value, serial, _ = members[label]
+        actual = idc.get_operand_value(ea, op)
+        if actual != value:
+            raise IDAError(f"Item {i} immediate {actual:#x} differs from {label} ({value:#x})")
+        before = _describe(ea, op)
+        if ida_bytes.is_off(flags, op) or ida_bytes.is_stroff(flags, op) or idc.get_forced_operand(ea, op):
+            raise IDAError(f"Item {i} has a reference or forced operand")
+        if ida_bytes.is_enum(flags, op) and before["expression"] != label:
+            raise IDAError(f"Item {i} already has another enum annotation")
+        expected_refs.setdefault(ea, set(before["references"])).add(hex(tif.get_edm_tid(members[label][2])))
+        plan.append((ea, op, label, serial, before))
+
+    result = dict(enum_name=enum_name, count=len(plan))
+    if action == "preview":
+        return dict(result, applied=False, rows=[dict(addr=hex(ea), operand=op,
+                    before=old["expression"], member=label) for ea, op, label, _, old in plan])
+
+    def apply():
+        for ea, op, label, serial, _ in plan:
+            if not ida_bytes.op_enum(ea, op, tid, serial):
+                raise IDAError(f"IDA rejected {label} at {ea:#x}")
+        if not ida_auto.auto_wait():
+            raise IDAError("Autoanalysis interrupted")
+        for ea, op, label, _, old in plan:
+            after = _describe(ea, op)
+            if (not ida_bytes.is_enum(ida_bytes.get_flags(ea), op)
+                    or not re.search(r"\b" + re.escape(label) + r"\b", after["expression"])
+                    or set(after["references"]) != expected_refs[ea]):
+                raise IDAError(f"Failed to verify {label} or references at {ea:#x}")
+
+    outcome = _undoable(result, apply)
+    if not outcome["applied"] and any(_describe(ea, op) != old for ea, op, _, _, old in plan):
+        raise IDAError("Rollback verification failed. Inspect the affected operands.")
+    return outcome
+
+
 @tool
 @idasync
 def operand_offset(
-    addr: Annotated[str, "Exact instruction address"],
-    operand: Annotated[int, "Zero-based instruction operand"],
+    addr: Annotated[str, "Exact instruction address unless using enum_items"] = "",
+    operand: Annotated[int, "Zero-based instruction operand unless using enum_items"] = -1,
     action: Annotated[str, "inspect, preview or apply"] = "inspect",
     target: Annotated[str, "Offset reference target address"] = "",
     delta: Annotated[int, "Signed bias in bytes; for a structure, displacement plus bias selects the member"] = 0,
     base: Annotated[str, "Offset reference base address"] = "0",
     struct: Annotated[str, "Root type for a structure displacement"] = "",
     members: Annotated[list[str] | None, "Member names in order, with optional array indices such as _Sh[1]"] = None,
+    enum_name: Annotated[str, "Named non-bitmask enum for enum_items"] = "",
+    enum_items: Annotated[list[dict] | None, "1..100 {addr, operand, member} rows. Use alone with enum_name and action preview or apply."] = None,
 ) -> dict:
     """Inspect an operand or verify a signed address reference or a named structure-member path.
-    Preview restores the previous operand format and checks the original references."""
+    Offset preview restores the old format. Enum preview validates exact immediate values without writing.
+    Enum apply verifies labels and references under one undo point."""
+    if enum_items is not None or enum_name:
+        if addr or operand != -1 or target or struct or members is not None or delta or base != "0":
+            raise IDAError("Use enum_items alone with enum_name and action")
+        return _enum_operands(enum_name, enum_items, action)
+    if not addr:
+        raise IDAError("Expected an instruction address")
     ea = parse_address(addr)
     ins = ida_ua.insn_t()
     if (not 0 <= operand < len(ins.ops) or not ida_bytes.is_code(ida_bytes.get_flags(ea))
