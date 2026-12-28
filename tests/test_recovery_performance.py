@@ -427,3 +427,185 @@ assert ida_nalt.set_tinfo(ea+4096, ida_typeinf.tinfo_t(ida_typeinf.BTF_UINT32))
         }
         assert data["examples"][0]["addr"] == hex(base + 2048)
         assert data["examples"][1]["category"] == "string_conflict"
+
+
+def test_full_scan_rechecks_every_tree_and_discards_interrupted_repeat(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        addresses = [c.exports["sample0"], c.exports["sample1"]]
+
+        def scan(**args):
+            return timed(
+                c,
+                "decomp_scan",
+                addrs=addresses,
+                kinds="all",
+                count=2,
+                verify_stability=True,
+                use_cache=False,
+                include_reviewed=True,
+                limit=500,
+                **args,
+            )[0]
+
+        before = scan()
+        assert not before["partial"] and before["functions_scanned"] == 2
+        # Modify only the observations made by the second pass. Keep the IDB unchanged.
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._decompile = m.hx.decompile
+m._index = m.Inspection._index_tree
+m._walk = m.Inspection._inspect_expressions
+m._digest = m._ctree_digest
+def fresh(ea, failure, flags):
+    assert flags & m.hx.DECOMP_NO_CACHE
+    m._fresh.append(hex(ea))
+    return m._decompile(ea, failure, flags)
+def index(self, check):
+    m._indexed.append(hex(self.ea))
+    return m._index(self, check)
+def walk(self, check, exprs):
+    m._walked.append(hex(self.ea))
+    def probe():
+        check()
+        if m._fault == "timeout" and len(m._walked) == 4:
+            raise m.IDASyncError("Tool timed out inside second inspection")
+    m._walk(self, probe, exprs)
+    if m._fault == "finding" and len(m._walked) == 4:
+        self.add("warning", self.ea, "Injected second pass warning")
+def digest(cf):
+    m._digested.append(hex(cf.entry_ea))
+    result = m._digest(cf)
+    if m._fault == "digest" and len(m._digested) == 4:
+        return "f"*len(result)
+    return result
+m.hx.decompile = fresh
+m.Inspection._index_tree = index
+m.Inspection._inspect_expressions = walk
+m._ctree_digest = digest
+""")
+        try:
+            for fault in ("none", "digest", "finding", "timeout"):
+                c.python(f"""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._fault = {fault!r}
+m._fresh, m._indexed, m._walked, m._digested = [], [], [], []
+""")
+                page = scan()
+                c.python(f"""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+expected = {addresses[:1] * 2 + addresses[1:] * 2!r}
+assert m._indexed == m._walked == expected, (m._indexed, m._walked)
+assert m._fresh == expected, m._fresh
+assert m._digested == (expected[:-1] if m._fault == "timeout" else expected)
+""")
+                if fault == "none":
+                    assert (
+                        not page["partial"]
+                        and page["page_digest"] == before["page_digest"]
+                    )
+                elif fault == "timeout":
+                    assert (
+                        page["partial"]
+                        and page["timed_out"]
+                        and page["next_offset"] == 1
+                    )
+                    assert (
+                        page["functions_scanned"] == 1
+                        and list(page["ctree_digests"]) == addresses[:1]
+                    )
+                    assert page["findings"] == [
+                        x for x in before["findings"] if x["function"] == addresses[0]
+                    ]
+                else:
+                    assert (
+                        page["partial"] and page["unstable_functions"] == addresses[1:]
+                    )
+                    assert (
+                        not page["errors"]
+                        and page["page_digest"] != before["page_digest"]
+                    )
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m.hx.decompile = m._decompile
+m.Inspection._index_tree = m._index
+m.Inspection._inspect_expressions = m._walk
+m._ctree_digest = m._digest
+""")
+        resumed = scan(offset=1)
+        assert not resumed["errors"] and list(resumed["ctree_digests"]) == addresses[1:]
+        assert resumed["findings"] == [
+            x for x in before["findings"] if x["function"] == addresses[1]
+        ]
+
+
+def test_mcp_cancel_during_full_scan_walk(build):
+    import concurrent.futures
+
+    with live_session(build("decomp_scan")) as c:
+        addr = c.exports["raw_record"]
+        # Hold a single traversal at a real checkpoint until cancellation reaches it.
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._original_index = m.Inspection._index_tree
+def held(self, check):
+    m.operation_progress(phase="index_test")
+    end = m.time.monotonic() + 8
+    while m.time.monotonic() < end:
+        check()
+    raise AssertionError("Cancellation never reached the ctree walk")
+m.Inspection._index_tree = held
+""")
+        try:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                call = pool.submit(
+                    c.server.router.route_request,
+                    "tools/call",
+                    {
+                        "name": "decomp_scan",
+                        "arguments": dict(
+                            instance_id=c.instance,
+                            addrs=[addr],
+                            timeout_sec=20,
+                            kinds="all",
+                            verify_stability=True,
+                            use_cache=False,
+                        ),
+                    },
+                )
+                for _ in range(100):
+                    active = [
+                        op
+                        for op in c.call("operation_status")["operations"]
+                        if op["tool"] == "decomp_scan"
+                        and op.get("phase") == "index_test"
+                    ]
+                    if active or call.done():
+                        break
+                    time.sleep(0.025)
+                assert len(active) == 1
+                assert c.call(
+                    "cancel_operation", operation_id=active[0]["operation_id"]
+                )["cancel_requested"]
+                result = call.result(timeout=4)
+                assert result["isError"] and "cancel" in str(result).lower(), result
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m.Inspection._index_tree = m._original_index
+del m._original_index
+""")
+        assert not c.call("operation_status")["operations"]
+        page, _ = timed(
+            c,
+            "decomp_scan",
+            addrs=[addr],
+            kinds="all",
+            verify_stability=True,
+            use_cache=False,
+        )
+        assert (
+            not page["errors"]
+            and not page["timed_out"]
+            and page["functions_scanned"] == 1
+        )

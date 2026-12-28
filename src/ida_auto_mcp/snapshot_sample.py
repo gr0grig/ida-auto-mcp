@@ -60,7 +60,7 @@ def compare(sample):
     return dict(checked=len(sample), mismatches=differences)
 
 
-def ctree_digest(cf, hx):
+def ctree_digest(cf, hx, *, checkpoint=None):
     import hashlib
     digest = hashlib.sha256()
     # GUI and idat render typed null and Boolean literals symbolically.
@@ -74,16 +74,23 @@ def ctree_digest(cf, hx):
     tokens = re.findall(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*[\s\S]*?\*/|\w+|[^\s{}]""", text)
     digest.update(repr([substitutions.get(t, t) for t in tokens]).encode("utf-8"))
     for item in getattr(cf, "treeitems", ()):
+        if checkpoint:
+            checkpoint()
         # A printed 0/1 can use int in IDALib but the contextual pointer
         # or bool type in idat. Preserve the value and the enclosing types.
+        op = item.op
         detail = None
         if item.is_expr():
             expr = item.cexpr
-            detail = expr.numval() if item.op == hx.cot_num else str(expr.type)
-        digest.update(repr((item.op, item.ea, detail)).encode("utf-8"))
+            detail = expr.numval() if op == hx.cot_num else str(expr.type)
+        digest.update(repr((op, item.ea, detail)).encode("utf-8"))
     for v in cf.get_lvars():
+        if checkpoint:
+            checkpoint()
         digest.update(repr((v.defea, hx.print_vdloc(v.location, v.width), v.name, str(v.type()))).encode("utf-8"))
     for w in cf.get_warnings():
+        if checkpoint:
+            checkpoint()
         digest.update(repr((w.ea, w.id, w.text)).encode("utf-8"))
     return digest.hexdigest()[:24]
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 Status: Active
 
 ## Scope Synchronization
@@ -14,10 +14,10 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 
 ## Implemented
 - [C++ registration arguments](../../src/ida_auto_mcp/ida_mcp/api_cpp.py) handle an address rendered as a bare scalar after type propagation. [Regression checks](../../tests/test_review_10.py) require address-only references in the caller and reject pointer loads.
-- [Strict snapshot checks](../.ssot/contracts/tool_contract.md#strict-snapshot-preparation) distinguish unsupported targets from copy drift. The [compiler matrix](../../tests/test_decomp_scan_gui.py) checks strict publication or independently reproduces a source refusal and tests original IDB persistence separately. See Tool Federation v1.41.
-- [Compact reads](../.ssot/contracts/tool_contract.md#compact-python-output) support IDB identity, native JSON and conditional Python output. See Tool Federation v1.41 and [headless tests](../../tests/test_log_scenarios_live.py).
-- [Recovery diagnostics](../.ssot/contracts/tool_contract.md#diagnostics-for-recovery-operations) cover repeated calls, verification retries and scan cursors. See Tool Federation v1.41 and [tests](../../tests/test_log_scenarios.py).
-- [Session logging](../tools.md#session-logging) supports persistent per-database overrides, shared settings and optional full JSON-RPC capture. The [worker observer](../../src/ida_auto_mcp/tools/debug_logs.py) covers older routers and direct calls. [Headless tests](../../tests/test_debug_logs_concurrent.py) cover concurrent workers and database reopen. See [Tool Federation v1.41](../.ssot/contracts/tool_contract.md#session-logging) and the [worker round trip](../../tests/test_debug_logs_live.py).
+- [Strict snapshot checks](../.ssot/contracts/tool_contract.md#strict-snapshot-preparation) distinguish unsupported targets from copy drift. The [compiler matrix](../../tests/test_decomp_scan_gui.py) checks strict publication or independently reproduces a source refusal and tests original IDB persistence separately. See Tool Federation v1.42.
+- [Compact reads](../.ssot/contracts/tool_contract.md#compact-python-output) support IDB identity, native JSON and conditional Python output. See Tool Federation v1.42 and [headless tests](../../tests/test_log_scenarios_live.py).
+- [Recovery diagnostics](../.ssot/contracts/tool_contract.md#diagnostics-for-recovery-operations) cover repeated calls, verification retries and scan cursors. See Tool Federation v1.42 and [tests](../../tests/test_log_scenarios.py).
+- [Session logging](../tools.md#session-logging) supports persistent per-database overrides, shared settings and optional full JSON-RPC capture. The [worker observer](../../src/ida_auto_mcp/tools/debug_logs.py) covers older routers and direct calls. [Headless tests](../../tests/test_debug_logs_concurrent.py) cover concurrent workers and database reopen. See [Tool Federation v1.42](../.ssot/contracts/tool_contract.md#session-logging) and the [worker round trip](../../tests/test_debug_logs_live.py).
 - [1.29 follow-up](../recovery-10.md#129-incident-verification) covers metadata after unannounced writes, structure substitution and short database payloads. See the [tool contract](../.ssot/contracts/tool_contract.md#regression-guards-in-129) and [fixture coverage](../incident-verification-128.md#additional-checks-in-129).
 - [1.28 regression index](../incident-verification-128.md) maps the 53 report entries to tests for [Tool Federation v1.28](../.ssot/contracts/tool_contract.md#regression-guards-in-128). It distinguishes original fixtures from reconstructed failures.
 - [1.27 incident verification](../recovery-10.md#127-incident-verification) covers record integrity, callback arrays, local edit conflicts, scan consistency, startup diagnostics and protected rollback. See the [regression cases](../../tests/test_audit_127.py).

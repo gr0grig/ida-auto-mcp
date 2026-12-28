@@ -543,17 +543,16 @@ def _aligned_allocation(found, width):
         return f"{alignment}-byte aligned allocation with original pointer saved at [-{width}]"
 
 
-def repeated_pointers(cf):
+def repeated_pointers(cf, assignment_exprs=None):
     from .utils import local_id
 
     by_var = {}
     sources = {}
     assignments = {}
     discriminators = set()
-    for item in cf.treeitems:
-        if item.op != h.cot_asg:
-            continue
-        a = item.cexpr
+    if assignment_exprs is None:
+        assignment_exprs = (item.cexpr for item in cf.treeitems if item.op == h.cot_asg)
+    for a in assignment_exprs:
         if a.x.op == h.cot_var and a.x.type.is_ptr() and a.ea != ida_idaapi.BADADDR:
             by_var.setdefault(a.x.v.idx, []).append(a.ea)
             # Compare entire sources, including factory arguments and casts.

@@ -307,9 +307,11 @@ def test_request_cancellation_reaches_native_call_and_cannot_be_swallowed(sync_m
 
 
 def test_queued_cancel_does_not_touch_the_native_cancel_flag(sync_mod):
-    event=threading.Event();event.set()
+    event = threading.Event()
+    event.set()
     sync_mod.get_current_cancel_event=lambda:event
-    kernwin=sys.modules['ida_kernwin'];kernwin.reset_mock()
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.reset_mock()
     @sync_mod.idasync
     def never_started():
         pytest.fail('A queued cancelled tool must not execute')
@@ -322,7 +324,8 @@ def test_queued_cancel_does_not_touch_the_native_cancel_flag(sync_mod):
 def test_completed_operation_never_sets_cancel_flag_later(sync_mod):
     event=threading.Event()
     sync_mod.get_current_cancel_event=lambda:event
-    kernwin=sys.modules['ida_kernwin'];kernwin.reset_mock()
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.reset_mock()
     @sync_mod.idasync
     def fast():return 'done'
     assert _call_without_hanging(fast)=='done'
@@ -463,3 +466,86 @@ def test_protected_batch_never_started(sync_mod, cancel):
     last, = sync_mod.operations_snapshot()["recent_type_operations"]
     assert last["applied"] is False and last["total"] == 2 and last["applied_count"] == 0
     assert last["timed_out"] and last["cancelled"] == cancel
+
+
+@pytest.mark.parametrize("exit_mode", ["normal", "error", "cancel", "timeout"])
+def test_scan_loop_restores_profile_and_honors_interrupts(sync_mod, monkeypatch, exit_mode):
+    event = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: event
+    clock = [10.0]
+    monkeypatch.setattr(sync_mod, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    seen = []
+
+    def walk(check):
+        assert sys.getprofile() is None
+        for index in range(10):
+            if index == 3:
+                if exit_mode == "cancel":
+                    event.set()
+                elif exit_mode == "timeout":
+                    clock[0] += 11
+                elif exit_mode == "error":
+                    raise ValueError("fixture")
+            check()
+            seen.append(index)
+        return "ok"
+
+    @sync_mod.idasync
+    def decomp_scan(timeout_sec=10):
+        profile = sys.getprofile()
+        assert profile is not None
+        try:
+            return sync_mod.scan_loop(walk)
+        finally:
+            if exit_mode in ("normal", "error"):
+                assert sys.getprofile() is profile
+
+    old = sys.getprofile()
+    if exit_mode == "normal":
+        assert decomp_scan() == "ok" and seen == list(range(10))
+    else:
+        expected = {"cancel": sync_mod.CancelledError, "timeout": sync_mod.IDASyncError, "error": ValueError}
+        with pytest.raises(expected[exit_mode]):
+            decomp_scan()
+        assert seen == [0, 1, 2]
+    assert sys.getprofile() is old
+    assert sync_mod._execution.scan_profile is None
+    assert not sync_mod.operations_snapshot()["operations"]
+
+
+def test_scan_loop_keeps_foreign_profiler(sync_mod):
+    old = sys.getprofile()
+
+    def observer(*args):
+        pass
+
+    @sync_mod.idasync
+    def decomp_scan():
+        sys.setprofile(observer)
+        assert sync_mod.scan_loop(lambda check: sys.getprofile()) is observer
+        assert sys.getprofile() is observer
+
+    decomp_scan()
+    assert sys.getprofile() is old
+
+
+def test_scan_loop_keeps_native_watchdog(sync_mod):
+    event = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: event
+    native = threading.Event()
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.set_cancelled.side_effect = native.set
+
+    def blocked(check):
+        event.set()
+        assert native.wait(2)
+        check()
+        pytest.fail("cancel was ignored")
+
+    @sync_mod.idasync
+    def decomp_scan():
+        return sync_mod.scan_loop(blocked)
+
+    with pytest.raises(sync_mod.CancelledError):
+        _call_without_hanging(decomp_scan)
+    assert native.is_set() and kernwin.clr_cancelled.call_count >= 2

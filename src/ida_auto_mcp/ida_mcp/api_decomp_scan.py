@@ -29,7 +29,7 @@ import idautils
 
 from . import compat
 from .rpc import tool
-from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, tool_timeout
+from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, scan_loop, tool_timeout
 from .utils import enclosing_named_aggregate, has_subscript_in_name, parse_address
 
 BAD = ida_idaapi.BADADDR
@@ -315,7 +315,7 @@ def _rules_version():
 
 def _ctree_digest(cf):
     from ..snapshot_sample import ctree_digest
-    return ctree_digest(cf, hx)
+    return scan_loop(lambda check: ctree_digest(cf, hx, checkpoint=check))
 
 
 def _check_finding_offset(offset, total):
@@ -1364,7 +1364,8 @@ class Inspection:
             self.add("decompile_failed", failure.errea, reason, status="defect")
             return reason
         self.cf.get_pseudocode()  # materializes item indexes and late warnings
-        if self.selected <= {"function_boundary", "function_inside_data", "placeholder_name", "function_name",
+        # function_name also checks callees and therefore needs expression traversal.
+        if self.selected <= {"function_boundary", "function_inside_data", "placeholder_name",
                              "function_prototype", "ida_problem", "seh_target_data", "decompile_failed", "global_name"}:
             if "global_name" in self.selected:
                 self.global_expressions()
@@ -1432,9 +1433,10 @@ class Inspection:
         }:
             return None
 
+        exprs, statements, by_op = scan_loop(self._index_tree)
         if "type_conflict" in self.selected:
             from .ctree_repairs import repeated_pointers
-            for row in repeated_pointers(self.cf):
+            for row in repeated_pointers(self.cf, by_op[hx.cot_asg]):
                 if row.get("role"):
                     self.add("type_conflict", int(row["site"], 0), row["role"],
                              subject=row["local"], status="remnant")
@@ -1447,14 +1449,8 @@ class Inspection:
                 self.add("type_conflict",int(row["site"],0),
                          f"Repeated {row['register']} pointer definition with field offsets {row['offsets']}. Check split_register_local at {row['site']}",
                          subject=row["local"])
-        exprs = []
-        for item in self.cf.treeitems:
-            if item.is_expr():
-                e = item.cexpr
-                exprs.append(e)
-                for child in _children(e):
-                    self.parents[child.index] = e
-            elif item.op == hx.cit_block:
+        for item in statements:
+            if item.op == hx.cit_block:
                 if "type_conflict" in self.selected:
                     self.null_return_casts.update(_guarded_null_return_casts(item.cinsn))
                 if "raw_fields" in self.selected:
@@ -1507,23 +1503,24 @@ class Inspection:
                 from .recovery_evidence import inspect as inspect_machine
                 inspect_machine(self,exprs)
         if "missing_nan_call" in self.selected and ida_ida.inf_get_procname() == "metapc":
-            self.check_nan_calls(exprs)
+            self.check_nan_calls(by_op[hx.cot_call])
         if ("missing_x87_env_store" in self.selected and ida_ida.inf_is_32bit_exactly()
                 and ida_ida.inf_get_procname() == "metapc"):
             self.check_x87_env_stores(exprs)
         if ("folded_x87_word" in self.selected and ida_ida.inf_is_32bit_exactly()
                 and ida_ida.inf_get_procname() == "metapc"):
-            self.check_folded_x87_words(exprs)
+            self.check_folded_x87_words(by_op[hx.cot_call])
         if ("x87_rounding_cast" in self.selected and ida_ida.inf_is_32bit_exactly()
                 and ida_ida.inf_get_procname() == "metapc"):
-            self.check_x87_rounding_casts(exprs)
+            self.check_x87_rounding_casts(by_op[hx.cot_cast])
         if "callback_prototype" in self.selected:
-            self.local_occurrences = Counter(e.v.idx for e in exprs if e.op == hx.cot_var)
+            self.local_occurrences = Counter(e.v.idx for e in by_op[hx.cot_var])
             sources = defaultdict(list)
-            for e in exprs:
-                if e.op == hx.cot_asg and e.x.op == hx.cot_var:
+            for e in by_op[hx.cot_asg]:
+                if e.x.op == hx.cot_var:
                     sources[e.x.v.idx].append(_bare(e.y))
-                elif e.op == hx.cot_ref and e.x.op == hx.cot_var:
+            for e in by_op[hx.cot_ref]:
+                if e.x.op == hx.cot_var:
                     sources[e.x.v.idx].append(None)
             self.field_callbacks = {}
             for idx, values in sources.items():
@@ -1534,12 +1531,37 @@ class Inspection:
                 types = [self.callback_storage(v)[1] for v in values]
                 if all(t is not None and t.is_funcptr() and t.equals_to(var.type()) for t in types):
                     self.field_callbacks[idx] = types[0]
-        for e in exprs:
-            self.expression(e)
+        scan_loop(self._inspect_expressions, exprs)
         if self.conditions:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    def _index_tree(self, checkpoint):
+        # Keep only references owned by this freshly materialized cfunc.
+        # Do not publish or reuse an index across inspections.
+        exprs, statements, by_op = [], [], defaultdict(list)
+        for item in self.cf.treeitems:
+            checkpoint()
+            if not item.is_expr():
+                statements.append(item)
+                continue
+            e = item.cexpr
+            op = item.op
+            exprs.append(e)
+            by_op[op].append(e)
+            for name in _operand_names(op):
+                self.parents[getattr(e, name).index] = e
+            if op == hx.cot_call:
+                for arg in e.a:
+                    checkpoint()
+                    self.parents[arg.index] = e
+        return exprs, statements, by_op
+
+    def _inspect_expressions(self, checkpoint, exprs):
+        for e in exprs:
+            checkpoint()
+            self.expression(e)
 
     @staticmethod
     def image_root(expr, base):
@@ -1648,50 +1670,59 @@ class Inspection:
             self.add("x87_rounding_cast", site, f"{op.upper()} rounds according to the x87 control word. "
                      "Hex-Rays shows a floating-to-integer cast, which truncates in C. Verify the rounding mode.")
 
+    def _structure_refs(self, checkpoint):
+        # Same ascending dref chain as DataRefsFrom, without allocating an
+        # xrefblk and generator for each instruction without a reference.
+        seen = {}
+        for ea in idautils.FuncItems(self.ea):
+            checkpoint()
+            table = ida_xref.get_first_dref_from(ea)
+            while table != BAD:
+                checkpoint()
+                if table not in seen and ida_bytes.is_struct(ida_bytes.get_flags(table)):
+                    seen[table] = None
+                table = ida_xref.get_next_dref_from(ea, table)
+        return seen
+
     def check_seh_target_data(self):
         if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly():
             return
-        seen = set()
-        for ea in idautils.FuncItems(self.ea):
-            for table in idautils.DataRefsFrom(ea):
-                if table in seen or not ida_bytes.is_struct(ida_bytes.get_flags(table)):
+        for table in scan_loop(self._structure_refs):
+            table_type = ida_typeinf.tinfo_t()
+            if not ida_nalt.get_tinfo(table_type, table) or table_type.get_final_type_name() != "_EH4_SCOPETABLE":
+                continue
+            # Four cookie offsets followed by 12-byte x86 EH4 scope records.
+            size = ida_bytes.get_item_size(table)
+            if size < 28 or (size - 16) % 12:
+                continue
+            slots = [(record + off, role, ida_bytes.get_dword(record + off))
+                     for record in range(table + 16, table + size, 12)
+                     for off, role in ((4, "filter"), (8, "handler"))]
+            targets = sorted({target for _, _, target in slots})
+            for slot, role, target in slots:
+                seg = ida_segment.getseg(target)
+                if not seg or not (seg.perm & ida_segment.SEGPERM_EXEC):
                     continue
-                seen.add(table)
-                table_type = ida_typeinf.tinfo_t()
-                if not ida_nalt.get_tinfo(table_type, table) or table_type.get_final_type_name() != "_EH4_SCOPETABLE":
+                head = ida_bytes.get_item_head(target)
+                if not ida_bytes.is_data(ida_bytes.get_flags(head)):
                     continue
-                # Four cookie offsets followed by 12-byte x86 EH4 scope records.
-                size = ida_bytes.get_item_size(table)
-                if size < 28 or (size - 16) % 12:
-                    continue
-                slots = [(record + off, role, ida_bytes.get_dword(record + off))
-                         for record in range(table + 16, table + size, 12)
-                         for off, role in ((4, "filter"), (8, "handler"))]
-                targets = sorted({target for _, _, target in slots})
-                for slot, role, target in slots:
-                    seg = ida_segment.getseg(target)
-                    if not seg or not (seg.perm & ida_segment.SEGPERM_EXEC):
-                        continue
-                    head = ida_bytes.get_item_head(target)
-                    if not ida_bytes.is_data(ida_bytes.get_flags(head)):
-                        continue
-                    following = bisect_right(targets, target)
-                    limit = min(seg.end_ea, target + 16)
-                    if following < len(targets):
-                        limit = min(limit, targets[following])
-                    preview = []
-                    pc = target
-                    while pc < limit and len(preview) < 4:
-                        insn = ida_ua.insn_t()
-                        length = ida_ua.decode_insn(insn, pc)
-                        if length <= 0 or pc + length > limit:
-                            break
-                        preview.append(f"{pc:#x} {insn.get_canon_mnem()}")
-                        pc += length
-                    detail = ", ".join(preview) or "no complete instruction"
-                    self.add("seh_target_data", target, f"EH4 {role} pointer at {slot:#x} in table "
-                             f"{table:#x} refers to data in an executable segment. Preview: {detail}.",
-                             subject=f"{slot:#x}")
+                following = bisect_right(targets, target)
+                limit = min(seg.end_ea, target + 16)
+                if following < len(targets):
+                    limit = min(limit, targets[following])
+                preview = []
+                pc = target
+                while pc < limit and len(preview) < 4:
+                    insn = ida_ua.insn_t()
+                    length = ida_ua.decode_insn(insn, pc)
+                    if length <= 0 or pc + length > limit:
+                        break
+                    preview.append(f"{pc:#x} {insn.get_canon_mnem()}")
+                    pc += length
+                detail = ", ".join(preview) or "no complete instruction"
+                self.add("seh_target_data", target, f"EH4 {role} pointer at {slot:#x} in table "
+                         f"{table:#x} refers to data in an executable segment. Preview: {detail}.",
+                         subject=f"{slot:#x}")
 
     def check_folded_x87_words(self, exprs):
         for call in exprs:

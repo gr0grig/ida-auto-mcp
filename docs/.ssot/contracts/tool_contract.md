@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
-Last updated: 2026-12-27
-Version: v1.41
+Last updated: 2026-12-28
+Version: v1.42
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -12,6 +12,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - The installed static catalogue is authoritative for bundled tools' descriptions and schemas. An older connected peer must not remove current documented parameters. Dynamic discovery may add extension tools absent from that catalogue.
 
 - Startup and ordinary catalogue requests read the bundled schemas locally. An explicit refresh probes peer extensions. [Server](../../../src/ida_auto_mcp/server.py) tests cover initialization under registry contention. The [ordinary CLI](../../../src/ida_auto_mcp/stdio_startup.py) buffers the first initialize and starts a private worker. It allows up to three attempts with a ten-second handshake timeout per worker. [Shared stdio](../../../src/ida_auto_mcp/shared.py) can reconnect before the first initialize response. Only the initialize frame may be repeated. The optional [SDK client](../../../src/ida_auto_mcp/client.py) uses the same boundary for a closed startup connection.
+- Each [full scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) builds a fresh expression index per inspection. Calls, assignments, casts and local references retain their original order within each group. Function name checks include named callees. During bounded read-only walks [execution control](../../../src/ida_auto_mcp/ida_mcp/sync.py) checks cancellation and the deadline explicitly at each item. Native cancellation stays active. The [digest](../../../src/ida_auto_mcp/snapshot_sample.py) still includes every tree item, local and warning. A strict repeat independently decompiles, inspects, fingerprints and compares both findings and trees.
 - [Function scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) results indicate partial coverage for outstanding cursors, errors or differing repeated inspections. Fresh all-rules scans prime the IDB once, or a bounded neighborhood for requested addresses. Use stabilize=false to skip this step. Inferred type changes may explain a reopened review. An older name review can match a different inferred array width only if reconstructing the previous view at the same storage size reproduces the complete stored digest. Explicit type changes remain significant. A contextual pointer type on a zero literal alone does not establish a [layout dependency](../../../src/ida_auto_mcp/ida_mcp/api_analysis.py). A dereference, index or member access still does.
 - [Save diagnostics](../../../src/ida_auto_mcp/ida_mcp/api_core.py) count every physical size mismatch. Only matching terminated character units and bounded arrays of contiguous, separately typed elements without interior names or incoming references qualify as explained. Incomplete checks and unresolved mismatches retain integrity_warning. Examples group repeated layouts and prioritize unresolved differences. The [server summary](../../../src/ida_auto_mcp/server.py) preserves counts and warning status. These categories never relax record protection or snapshot verification.
 - [Filtered scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) can inspect global references without unrelated expression checks. Object resolution is local to one inspection. Stability repeats acquire fresh results, including the complete ctree digest and the first reference address for each global.

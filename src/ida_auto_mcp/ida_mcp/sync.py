@@ -91,6 +91,43 @@ def clear_integrity_history():
         _recent_types.clear()
 
 
+def scan_loop(walk, *args):
+    """Use explicit per-item cancellation for bounded, read-only ctree walks.
+
+    Only replace our own hook on the active scan thread. The native watchdog
+    stays active. Nested commands, SDK hooks and external profilers retain
+    their ordinary behavior. A profile exception normally disarms the hook
+    so decomp_scan can finish its partial page without a second exception.
+    """
+    profile = getattr(_execution, "scan_profile", None)
+    if profile is None:
+        return walk(lambda: None, *args)
+
+    interrupted = False
+
+    def checkpoint():
+        nonlocal interrupted
+        try:
+            profile(None, None, None)
+        except (CancelledError, IDASyncError):
+            interrupted = True
+            raise
+
+    # An SDK callback can change the profiler. Keep checking the original
+    # budget explicitly without replacing a foreign hook.
+    own_hook = sys.getprofile() is profile
+    if own_hook:
+        sys.setprofile(None)
+    try:
+        checkpoint()
+        result = walk(checkpoint, *args)
+        checkpoint()
+        return result
+    finally:
+        if own_hook and not interrupted:
+            sys.setprofile(profile)
+
+
 def begin_protected_types():
     if getattr(_execution, "check_type_budget", None) is not None:
         _execution.protected_types = True
@@ -358,6 +395,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
             if ff.__name__ == "set_type":
                 _execution.check_type_budget = check_type_deadline
+            if ff.__name__ == "decomp_scan":
+                _execution.scan_profile = profilefunc
             sys.setprofile(profilefunc)
             if getattr(ff, "__guard_records__", False):
                 from .data_guard import protect_records, _Created, _Records
@@ -450,6 +489,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 # arrives during teardown. Native cleanup must still run.
                 sys.setprofile(old_profile)
             finally:
+                _execution.scan_profile = None
                 _execution.check_type_budget = None
                 _execution.protected_types = False
                 with _operations_lock:
