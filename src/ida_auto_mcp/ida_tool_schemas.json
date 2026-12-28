@@ -4044,6 +4044,269 @@
     }
   },
   {
+    "name": "knowledge_control",
+    "description": "Manage local signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "collection": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "include_material": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_index",
+    "description": "Inventory function fingerprints without publishing annotations. Page by next_offset.\n    Removed entries are reconciled on the final whole-IDB page.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_lookup",
+    "description": "Look up selected functions in a reviewed collection. details includes source annotations without bytes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "details": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection",
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_restore",
+    "description": "Read-only library survey. Omit addrs to search every function. Resolve ambiguity over the whole scope.\n    summary returns counts only. legacy reads a name_library for review only. Follow next_offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": "boolean"
+        },
+        "legacy": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_stats",
+    "description": "Show local pack state, retained material, indexed targets and application history.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_store",
+    "description": "Capture explicitly reviewed functions into one local collection. Specify external_library only for\n    confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.\n    Metadata includes user types, globals and locals. Keep options consistent when following next_offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "retain_material": {
+          "type": "boolean"
+        },
+        "metadata": {
+          "type": "boolean"
+        },
+        "external_library": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "compiler": {
+          "type": "string"
+        },
+        "supersede": {
+          "type": "boolean"
+        },
+        "types": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection",
+        "reviewer",
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "list_funcs",
     "description": "List functions in the binary, paginated.\n\n    Requires auto-analysis to be finished — call analysis_wait() first on a\n    freshly opened binary or this returns a partial list. On large binaries use\n    count/offset rather than fetching everything; count=0 with a glob filter is\n    a full scan.",
     "inputSchema": {

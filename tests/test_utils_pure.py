@@ -31,7 +31,7 @@ for _name in _IDA_MODULES:
 _PKG = "ida_auto_mcp.ida_mcp"
 _SUBMODULES = [
     "http", "framework", "api_settings",
-    "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_scenarios", "api_analysis", "api_annotations", "api_operand_offset", "api_reviews", "api_cpp", "api_decomp_scan", "api_name_audit", "api_pseudocode", "api_bulk", "api_memory", "api_types",
+    "api_core", "api_recovery", "api_workflow", "api_formats", "api_coverage", "api_scenarios", "api_analysis", "api_annotations", "api_operand_offset", "api_reviews", "api_cpp", "api_decomp_scan", "api_name_audit", "api_pseudocode", "api_bulk", "api_knowledge", "api_memory", "api_types",
     "api_modify", "api_stack", "api_debug", "api_python", "api_resources",
     "api_survey", "api_composite", "api_similarity", "compat",
 ]

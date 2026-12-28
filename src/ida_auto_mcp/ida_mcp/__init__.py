@@ -43,6 +43,7 @@ from . import api_workflow
 from . import api_formats
 from . import api_coverage
 from . import api_scenarios
+from . import api_knowledge
 
 # Re-export key components for external use
 from .sync import idasync, IDAError, IDASyncError, CancelledError
@@ -81,6 +82,7 @@ __all__ = [
     "api_formats",
     "api_coverage",
     "api_scenarios",
+    "api_knowledge",
     "api_similarity",
     # Re-exported components
     "idasync",
