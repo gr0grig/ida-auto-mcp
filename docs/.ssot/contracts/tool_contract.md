@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.102
+Version: v1.103
+
+## Repeated review writes
+
+[review_batch and review_finding](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) validate each finding and rebuild its fingerprints before comparing the complete record. An identical retry counts as accepted without rewriting the database blob. A changed record, a moved review key or a missing migration marker still requires a write. [Live tests](../../../tests/test_log_scenarios_live.py) check retries, changed evidence and migration.
 
 ## Two assignments to the same stack slot
 

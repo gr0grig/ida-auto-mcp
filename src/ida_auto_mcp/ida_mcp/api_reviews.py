@@ -569,6 +569,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                     pass
 
     result, seen = [], set()
+    changed = False
     indexes = {}
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
         if i in missing:
@@ -616,6 +617,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 if key in records:
                     raise IDAError(f"Item {i} already has a newer review. Inspect it before reconfirming.")
                 records.pop(reconfirm_ids[i])
+                changed = True
+            previous = records.get(key)
             from .rpc import MCP_SERVER
             records[key] = {"finding": row, "note": note, "related": related,
                             "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
@@ -624,8 +627,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 records[key]["name_signature"] = signature
             if ("diagnostic", entry) in cache:
                 records[key]["diagnostic"] = cache["diagnostic", entry]
+            # Compare only after rebuilding every fingerprint and diagnostic.
+            # Unchanged retries need no rewrite of the entire IDB review blob.
+            changed = changed or previous != records[key]
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
-    if persist and seen:
+    if persist and seen and (changed or not ida_netnode.netnode(_NODE).altval(0)):
         _save(records)
     return result
 

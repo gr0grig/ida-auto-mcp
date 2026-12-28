@@ -126,6 +126,54 @@ del n._rc_del, n._rc_set""")
         assert present() == "[False, False]"
 
 
+def test_review_batch_retries_validate_without_rewriting(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        item = dict(row, note="Verified fixture name")
+        key = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        c.python("""
+import ida_netnode as nn
+nn._original_write = nn.netnode.setblob
+nn._writes = 0
+def count_write(self, *args, module=nn):
+    if len(args) >= 3 and args[2] == "R":
+        module._writes += 1
+    return module._original_write(self, *args)
+nn.netnode.setblob = count_write
+""")
+        try:
+            def writes():
+                return int(c.python("import ida_netnode as nn; print(nn._writes)"))
+            assert c.call("review_batch", reconfirm=[key])["saved"] == 1
+            assert c.call("review_batch", items=[item], failures_only=True)["saved"] == 1
+            assert writes() == 0
+            stale = dict(item, evidence="stale")
+            assert c.call("review_batch", items=[stale], partial=True)["skipped"] == 1
+            assert writes() == 0
+            changed = dict(item, note="Updated fixture note")
+            assert c.call("review_batch", items=[changed])["saved"] == 1
+            assert writes() == 1
+            assert c.call("review_finding", action="reconfirm", review_id=key)["note"] == changed["note"]
+            assert writes() == 1
+            c.edit("set_type", edits={"kind": "function", "addr": addr, "signature": "int __cdecl sample(int test)"})
+            assert c.scan(addrs=addr, kinds="placeholder_name")["findings"][0]["review_state"] == "reopened"
+            assert c.call("review_batch", reconfirm=[key])["saved"] == 1
+            assert writes() == 2
+            c.python("""import ida_netnode as nn
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+node.altset(0, 0)
+assert not node.altval(0)""")
+            assert c.call("review_batch", reconfirm=[key])["saved"] == 1
+            assert writes() == 3
+            c.python('import ida_netnode as nn; assert nn.netnode("$ ida_auto_mcp.finding_reviews.v1").altval(0)')
+        finally:
+            c.python("""import ida_netnode as nn
+nn.netnode.setblob = nn._original_write
+del nn._writes, nn._original_write""")
+
+
 def test_single_function_review_batch(build):
     with live_session(build("decomp_callsite")) as c:
         c.python("""
