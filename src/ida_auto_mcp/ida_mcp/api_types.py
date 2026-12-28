@@ -1323,7 +1323,7 @@ def _set_callsite_group(edits):
                                rollback_errors={hex(k): v for k, v in rollback_errors.items()})
 
 
-def _union_accesses(cf, ea):
+def _union_accesses(cf, ea, related=None):
     lines = cf.get_pseudocode()
     accesses = []
     member_indices = []
@@ -1335,11 +1335,21 @@ def _union_accesses(cf, ea):
                 if owner_ea == idaapi.BADADDR:
                     # A global union store can put the address on the assignment.
                     for parent in reversed(self.parents):
-                        if parent.ea != idaapi.BADADDR:
+                        if parent is not None and parent.ea != idaapi.BADADDR:
                             owner_ea = parent.ea
                             break
                 if owner_ea == ea:
                     member_indices.append(expr.index)
+                elif related is not None and owner_ea != idaapi.BADADDR:
+                    base = expr.x.type
+                    if expr.op == ida_hexrays.cot_memptr:
+                        base = base.get_pointed_object()
+                    if base.is_union():
+                        for parent in reversed(self.parents):
+                            if parent is not None and parent.op == ida_hexrays.cot_call:
+                                if parent.ea == ea:
+                                    related.add(owner_ea)
+                                break
             return 0
 
     InstructionMembers(ida_hexrays.CV_PARENTS).apply_to(cf.body, None)
@@ -1394,13 +1404,19 @@ def union_selection(
     """Inspect union accesses at an instruction or select a member for one expression.
     For a member without its own address, use its nearest addressed ancestor.
     Inspection and verification use fresh pseudocode so recent field type changes are visible.
-    Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
+    At a call, related_addrs lists other instruction addresses owning its union expressions.
+    Inspect each exact address before editing. Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
     ea = parse_address(addr)
     cf = decompile_checked(ea, fresh=True)
     entry = cf.entry_ea
-    accesses = _union_accesses(cf, ea)
     if member_index == -1 and not expression_id:
-        return {"addr": hex(ea), "expressions": [a[0] for a in accesses]}
+        related = set()
+        accesses = _union_accesses(cf, ea, related)
+        result = {"addr": hex(ea), "expressions": [a[0] for a in accesses]}
+        if related:
+            result["related_addrs"] = [hex(addr) for addr in sorted(related)]
+        return result
+    accesses = _union_accesses(cf, ea)
     selected = [a for a in accesses if a[0]["expression_id"] == expression_id]
     if len(selected) != 1:
         return {"error": "Select a current expression_id from this instruction"}

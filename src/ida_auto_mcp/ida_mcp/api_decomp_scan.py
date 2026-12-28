@@ -2604,8 +2604,8 @@ class Inspection:
             return subject, None
         return subject, ida_typeinf.tinfo_t(declared)
 
-    def check_callback(self, expr, use, expected=None, *, assigned_from=""):
-        subject, declared = self.callback_storage(expr)
+    def check_callback(self, expr, use, expected=None, *, assigned_from="", storage=None):
+        subject, declared = self.callback_storage(expr) if storage is None else storage
         if not subject:
             return
         if declared is not None and (declared.is_funcptr() or declared.is_func()):
@@ -2715,11 +2715,11 @@ class Inspection:
             func = (
                 ida_funcs.get_func(callee.obj_ea) if callee.op == hx.cot_obj else None
             )
-            if func is None or func.start_ea != callee.obj_ea:
-                self.check_callback(callee, e)
-            callee_type = operand
-            if callee_type is None:
-                _, callee_type = self.callback_storage(callee)
+            indirect = func is None or func.start_ea != callee.obj_ea
+            storage = self.callback_storage(callee) if indirect or operand is None else None
+            if indirect:
+                self.check_callback(callee, e, storage=storage)
+            callee_type = operand if operand is not None else storage[1]
             params = _function_details(callee_type) if callee_type is not None else None
             if params is not None:
                 for arg, param in zip(e.a, params):

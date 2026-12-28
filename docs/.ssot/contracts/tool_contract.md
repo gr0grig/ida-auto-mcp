@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.97
+Version: v1.98
+
+## Union expressions at indirect calls
+
+When a call uses union fields owned by other instructions, `union_selection` reports their sorted, distinct `related_addrs` on inspection. Each edit still requires the owning address and its current expression ID. Only the nearest call receives the hint. Callback analysis reuses the resolved storage for both prototype and parameter checks within the same call.
 
 ## Inferred types within a local batch
 

@@ -167,7 +167,7 @@ def test_union_requires_current_expression_id_before_mutating():
     row = {"expression_id": "current", "members": [{"index": 0}], "selected": 0, "line": "a.x"}
     select = load_operation("api_types.py", "union_selection", parse_address=int,
                             decompile_checked=lambda ea, *, fresh: cf if fresh else None,
-                            _union_accesses=lambda cf, ea: [(row, "key", [0], [1])])
+                            _union_accesses=lambda cf, ea, related=None: [(row, "key", [0], [1])])
     assert select("16")["expressions"] == [row]
     assert "error" in select("16", "stale", 0)
     assert "error" in select("16", "current", 2)

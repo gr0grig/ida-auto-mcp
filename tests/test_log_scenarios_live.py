@@ -450,3 +450,38 @@ __declspec(dllexport) unsigned walk(char *base, unsigned count) {
         assert all(observed[e["local_id"]] == e["ty"] for e in edits)
         stale = apply(edits)
         assert all(not x["ok"] and "expected_type" in x["error"] for x in stale)
+
+
+def test_union_call_owner(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("union TestUnion { void *opaque; unsigned __int64 raw; };",
+                  "struct TestObject { int kind; TestUnion value; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_union", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+code=bytes.fromhex("48 83 ec 28 48 8b 49 08 48 8b 01 ba 01 00 00 00 ff 10 48 83 c4 28 c3")
+ida_bytes.put_bytes(start,code)
+pos=start
+while pos<start+len(code):
+    size=ida_ua.create_insn(pos)
+    assert size>0
+    pos+=size
+assert ida_funcs.add_func(start,pos)
+assert idc.SetType(start, "void __fastcall release_value(TestObject *object);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000010"
+        call = c.call("union_selection", addr=addr)
+        assert call["related_addrs"] == ["0x30000004"]
+        owner = call["related_addrs"][0]
+        expr, = c.call("union_selection", addr=owner)["expressions"]
+        assert expr["union"] == "TestUnion" and expr["selected"] == 0
+        args = dict(expression_id=expr["expression_id"], member_index=1)
+        assert "expression_id" in c.call_result("union_selection", addr=addr, **args)["error"]
+        assert c.call("union_selection", addr=owner, **args)["changed"]
+        assert c.call("union_selection", addr=owner)["expressions"][0]["selected"] == 1
+        assert "related_addrs" not in c.call("union_selection", addr="0x30000000")
