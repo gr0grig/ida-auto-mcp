@@ -1843,6 +1843,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
     Use kind=local for Hex-Rays selectors. Function signature preview is unsupported.
+    For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
@@ -2162,11 +2163,17 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     raise ValueError(f"{ea:#x} has a function declaration; use kind=function")
 
                 tif = get_type_by_name(edit["ty"])
-                if "expected_size" in edit and edit["expected_size"] != tif.get_size():
-                    raise ValueError(f"Expected {edit['expected_size']} bytes but {tif} occupies {tif.get_size()}")
+                mismatch = "expected_size" in edit and edit["expected_size"] != tif.get_size()
                 if edit.get("preview"):
-                    results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
+                    preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
+                    if "expected_size" in edit:
+                        preview.update(expected_size=edit["expected_size"], size_matches=not mismatch)
+                        if mismatch:
+                            preview.update(can_apply=False, warning="expected_size must match the proposed type size")
+                    results.append(preview)
                     continue
+                if mismatch:
+                    raise ValueError(f"Expected {edit['expected_size']} bytes but {tif} occupies {tif.get_size()}")
                 old_name = idc.get_name(ea) if ida_bytes.has_user_name(ida_bytes.get_flags(ea)) else ""
                 applied, reference_slot = _apply_global_tinfo(ea, tif)
                 if old_name and idc.get_name(ea) != old_name:

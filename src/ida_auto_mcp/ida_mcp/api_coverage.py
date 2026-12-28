@@ -585,6 +585,7 @@ def audit_vtables(
         list[VtableAudit],
         "Rows with name (table type), optional base (reference table type), addr (first slot) and expected (byte offset to method name)",
     ],
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Identify stale or generated virtual slot names by comparing table members with a base, an explicit map and named implementations. Conflicting evidence stays a review candidate. Read-only."""
     import ida_name
@@ -594,7 +595,9 @@ def audit_vtables(
     if not 1 <= len(tables) <= 100:
         raise IDAError("Select 1..100 table types")
     rows = []
+    from .sync import operation_progress
     for index, spec in enumerate(tables):
+        operation_progress(table_index=index, total_tables=len(tables))
         prefix = f"tables[{index}]"
         if not isinstance(spec, dict) or not isinstance(spec.get("name"), str) or not spec["name"].strip():
             raise IDAError(f"{prefix}.name must be a table structure type name")

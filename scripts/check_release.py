@@ -62,6 +62,7 @@ def check(work):
     assert config.read_bytes() == content
 
     frames = [
+        dict(id=0, method="server/discover", params={"_meta": {}}),
         dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18", capabilities={},
                                                    clientInfo=dict(name="release-test", version="1"))),
         dict(method="notifications/initialized"),
@@ -73,7 +74,9 @@ def check(work):
     output = run(settings["command"], *settings["args"], stdin=stream)
     responses = [json.loads(line) for line in output.splitlines()]
     replies = {row["id"]: row["result"] for row in responses if "id" in row}
-    assert sorted(replies) == [1, 2, 3, 4]
+    assert sorted(replies) == [0, 1, 2, 3, 4]
+    assert replies[1]["protocolVersion"] in replies[0]["supportedVersions"]
+    assert replies[0]["capabilities"] == replies[1]["capabilities"]
     assert replies[1]["serverInfo"]["version"] == version
     names = [row["name"] for row in replies[2]["tools"]]
     bundled = json.loads((pkg / "ida_tool_schemas.json").read_text("utf-8"))

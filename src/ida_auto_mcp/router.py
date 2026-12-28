@@ -181,6 +181,14 @@ class InstanceRouter:
                             reason="instance_busy", transient=True, operation_id=active.get("operation_id"),
                             tool=active.get("tool"), elapsed_sec=active.get("elapsed_sec"),
                             hint="Check operation_status and retry when this instance is free.")
+        if problem == "identity_unavailable" and method == "tools/call" and params.get("name") == "server_health":
+            from .health import missing_local_process
+            if missing_local_process(instance_info):
+                return dict(error="Registered IDA process unavailable.", reason="instance_unavailable",
+                            hint="Refresh list_instances and select the current instance_id.")
+            # Retry only the identity read, never the actual MCP request.
+            if not busy_operation(instance_info):
+                problem = self._identity_error(instance_id, instance_info)
         if problem:
             hints = {
                 "registration_missing_identity": "Wait for IDA startup or re-register the database with a stored input digest.",

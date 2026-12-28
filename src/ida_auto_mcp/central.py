@@ -104,14 +104,16 @@ class Central:
                 )
             if iid and iid not in rows:
                 return dict(error="Unknown instance_id")
-            workers = {}
+            from .health import missing_local_process
+            workers, stale_workers = {}, {}
             for key, info in rows.items():
                 if iid and iid != key:
                     continue
                 identity, last = self.observed.get(key, (None, None))
                 seen = identity == _identity(info)
                 version = last if seen else _version(info.get("plugin_version"))
-                workers[key] = dict(
+                bucket = stale_workers if missing_local_process(info) else workers
+                bucket[key] = dict(
                     pid=info.get("pid"),
                     type=info.get("type", "gui"),
                     version=version,
@@ -126,7 +128,7 @@ class Central:
                 active_requests=max(0, self.active - 1),
                 last_error=diagnostic,
                 auto_update=True,
-                workers=workers,
+                workers=workers, stale_workers=stale_workers,
             )
 
     @staticmethod

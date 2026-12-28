@@ -463,7 +463,7 @@ def xrefs_to_field(
     queries: list[StructFieldQuery] | StructFieldQuery,
     limit: Annotated[int, "Max xrefs per field (default: 100, max: 1000)"] = 100,
 ) -> list[dict]:
-    """Get cross-references to structure fields"""
+    """Get cross-references to named structure or union fields"""
     if isinstance(queries, dict):
         queries = [queries]
 
@@ -495,9 +495,7 @@ def xrefs_to_field(
 
         try:
             tif = ida_typeinf.tinfo_t()
-            if not tif.get_named_type(
-                til, struct_name, ida_typeinf.BTF_STRUCT, True, False
-            ):
+            if not tif.get_named_type(til, struct_name) or not tif.is_udt():
                 results.append(
                     {
                         "struct": struct_name,
@@ -508,7 +506,7 @@ def xrefs_to_field(
                 )
                 continue
 
-            idx = ida_typeinf.get_udm_by_fullname(None, struct_name + "." + field_name)
+            idx = next((i for i, member in enumerate(tif.iter_udt()) if member.name == field_name), -1)
             if idx == -1:
                 results.append(
                     {

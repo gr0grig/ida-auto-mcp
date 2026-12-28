@@ -139,11 +139,9 @@ seen=0
         cc, alternative = ("details.cc", "details.get_explicit_cc()") if legacy else ("details.get_explicit_cc()", "details.cc")
         for line, hint in [
             (alternative, cc),
-            ("ida_typeinf.get_ordinal_qty(None)", "get_ordinal_limit(None)"),
             ("ida_typeinf.reg_info_t()", "ida_idp.reg_info_t()"),
             ("ida_typeinf.get_tinfo(tif,0)", "ida_nalt.get_tinfo"),
             ("ida_bytes.has_user_type(0)", "ida_nalt.is_userti"),
-            ("tif.get_type_alignment()", "get_alignment()"),
             ("tif.get_final_type()", "get_realtype()"),
             ("ida_typeinf.argloc_t().get_scattered()", "loc.scattered()"),
             ("local.is_overlapped_var()", "without parentheses"),
@@ -155,6 +153,11 @@ seen=0
             reply = run("seen+=1\n" + line)
             assert hint in reply["stderr"] and "Traceback" in reply["stderr"], (line, reply)
         reply = run(f"""
+import ida_typeinf as ti
+seen+=1
+assert ti.get_ordinal_qty(None)==ti.get_ordinal_limit(None)
+seen+=1
+assert tif.get_type_alignment()==tif.get_alignment()
 assert seen==13
 assert mcp_type_name(ida_idp.reg_info_t())=="reg_info_t"
 assert mcp_type_name(local)=="lvar_t"
@@ -167,3 +170,25 @@ assert all(isinstance(x,bool) for x in (local.is_overlapped_var,local.has_user_t
 print(mcp_counts(mcp_type_name(v) for v in cf.get_lvars()))
 """)
         assert not reply["stderr"] and "lvar_t" in reply["stdout"], reply
+
+
+def test_union_references_audit_and_global_size_guard(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        c.declare("union FieldScratch { int scalar; char raw[4]; };",
+                  "struct InputOps { void (*destroy)(void); };")
+        refs = c.call("xrefs_to_field", queries=[dict(struct="FieldScratch", field=f)
+                                                 for f in ("scalar", "raw", "missing")])
+        assert len(refs) == 3 and all(not row.get("error") for row in refs[:2])
+        assert "not found" in refs[2]["error"]
+        tables = [dict(name="InputOps", expected={"0": "destroy"})]
+        assert "findings" in c.call("audit_vtables", tables=tables, timeout_sec=120)
+        assert tool(c, "audit_vtables", tables=tables, timeout_sec=0)["isError"]
+        address = c.exports["blob"]
+        edit = dict(kind="global", addr=address, ty="void (*)(void)", expected_size=1, allow_resize=True)
+        before = c.python(f"print(idc.get_type({address}), idc.get_item_size({address}))")
+        preview = c.call("set_type", edits=dict(edit, preview=True))[0]
+        assert preview["ok"] and not preview["applied"] and not preview["size_matches"]
+        assert not preview["can_apply"] and preview["requested_size"] == 4
+        failure = c.call("set_type", edits=edit)[0]
+        assert not failure["ok"] and "Expected 1 bytes" in failure["error"]
+        assert before == c.python(f"print(idc.get_type({address}), idc.get_item_size({address}))")

@@ -15,6 +15,13 @@ if TYPE_CHECKING:
     from .registry import InstanceRegistry
 
 
+def missing_local_process(info: dict) -> bool:
+    """Passive diagnostic only. This check never authenticates a listener."""
+    pid = info.get("pid")
+    return (info.get("host", "127.0.0.1") in _ALLOWED_HOSTS
+            and type(pid) is int and 0 < pid <= 0x7fffffff and not is_process_alive(pid))
+
+
 def is_process_alive(pid: int) -> bool:
     """Check if a process is still running (cross-platform).
 

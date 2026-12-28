@@ -388,11 +388,36 @@ def _silent_type_declarations(namespace=None):
             ida_kernwin.unregister_timer(timer)
 
 
+def _sdk_method(owner, name):
+    """Resolve two legacy spellings without modifying IDAPython or replaying a script."""
+    if name == "get_ordinal_qty":
+        if (owner is ida_typeinf or owner is idaapi) and not hasattr(owner, name):
+            return ida_typeinf.get_ordinal_limit
+        return owner.get_ordinal_qty
+    if name == "get_type_alignment":
+        if isinstance(owner, ida_typeinf.tinfo_t) and not hasattr(owner, name):
+            return owner.get_alignment
+        return owner.get_type_alignment
+    raise AttributeError(name)
+
+
+def _parse_script(code):
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        ref = node.func
+        if ref.attr in ("get_ordinal_qty", "get_type_alignment"):
+            resolve = ast.Call(ast.Name("_mcp_sdk_method", ast.Load()), [ref.value, ast.Constant(ref.attr)], [])
+            node.func = ast.copy_location(resolve, ref)
+    return ast.fix_missing_locations(tree)
+
+
 def _checkpoint_script(code, namespace):
     """Suspend ordinary Python iteration in memory, retaining the actual iterator."""
     import symtable
 
-    tree = ast.parse(code)
+    tree = _parse_script(code)
     symbols = symtable.symtable(code, "<py_eval>", "exec")
     names = [s.get_name() for s in symbols.get_symbols() if s.is_assigned() or s.is_imported()]
     if any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.With, ast.Try, ast.TryStar,
@@ -474,7 +499,7 @@ def _resume_script(job, code, namespace, batch_size, deadline):
 
 
 def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False, raw: bool = False):
-    tree = ast.parse(code, mode="exec")
+    tree = _parse_script(code)
     # Pure Python loops without calls are invisible to the driver's profiler.
     # Insert a cheap call per iteration rather than replacing IDAPython's trace.
     for node in ast.walk(tree):
@@ -601,6 +626,7 @@ def py_eval(
     Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
+    Legacy get_ordinal_qty and tinfo_t.get_type_alignment calls fall back to get_ordinal_limit and get_alignment when absent.
     Use mcp_type_name(value) for a type name and mcp_counts(iterable) for a frequency dict.
     Read lvar.is_overlapped_var, has_user_type and has_user_name without parentheses.
     Use sorted(__builtins__) for available builtins. After edits use
@@ -696,6 +722,7 @@ def py_eval(
             "__name__": "__py_eval__",
             "mcp_data": data,
             "mcp_type_name": _type_name,
+            "_mcp_sdk_method": _sdk_method,
             "mcp_counts": _counts,
             "re": _lazy_ida_import("re"),
             "json": _lazy_ida_import("json"),

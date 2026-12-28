@@ -484,6 +484,17 @@ class IdaAutoMcpServer:
     def _register_handlers(self):
         """Register MCP protocol handlers."""
 
+        def discover(_meta: dict | None = None) -> dict:
+            # Advertise the initialize-based protocol we actually serve.
+            info = self.server._mcp_initialize("2025-06-18", {}, {})
+            return dict(
+                supportedVersions=["2025-06-18"], capabilities=info["capabilities"],
+                instructions=info.get("instructions", ""), ttlMs=0, cacheScope="private",
+                resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": info["serverInfo"]},
+            )
+
+        self.server.registry.methods["server/discover"] = discover
+
         @self.server.resource("ida-auto-mcp://recovery-guide")
         def recovery_guide() -> dict:
             """Full server instructions in Markdown. Use get_instructions for smaller pages."""

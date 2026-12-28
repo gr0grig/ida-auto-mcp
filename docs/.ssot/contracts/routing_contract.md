@@ -1,10 +1,14 @@
 # Routing Contract
 
-Last updated: 2026-12-26
-Version: v2.7
+Last updated: 2026-12-28
+Version: v2.8
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
+
+## Health probes
+
+For `server_health`, if the first identity read fails, the [router](../../../src/ida_auto_mcp/router.py) checks for an unavailable local process and reports `instance_unavailable` if detected. Otherwise it retries the identity read once when idle. A mismatch still blocks dispatch. The tool request itself is never replayed.
 
 ## Busy workers
 

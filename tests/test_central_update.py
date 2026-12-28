@@ -215,3 +215,38 @@ def test_live_upgrade_from_pre_batch_registry(central, monkeypatch):
     assert s.central.owner.registry is original
     assert iid in str(call(s, "list_instances"))
     assert call(s, "server_status")["workers"][iid]["version"] == "1.66"
+
+
+def test_discovery_before_initialize(central):
+    result = rpc(central, "server/discover", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}})
+    init = rpc(central, "initialize", dict(protocolVersion="2025-06-18", capabilities={}, clientInfo={}))
+    assert init["protocolVersion"] in result["supportedVersions"]
+    assert result["capabilities"] == init["capabilities"]
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"] == init["serverInfo"]
+    assert result["instructions"] == init["instructions"]
+
+
+def test_health_retry_and_passive_stale_status(central, monkeypatch):
+    from unittest.mock import Mock
+    from ida_auto_mcp import health, router
+
+    fp = dict(algorithm="sha256", digest="b8" * 32)
+    iid = central.registry.register(os.getpid(), 32223, "example.i64", binary_name="fixture", input_fingerprint=fp)
+    request = dict(name="server_health", arguments=dict(instance_id=iid))
+    forward = Mock(return_value={"ok": True})
+    monkeypatch.setattr(central.router, "_send_request", forward)
+    check = Mock(return_value=None)
+    monkeypatch.setattr(router, "query_binary_identity", check)
+    monkeypatch.setattr(health, "is_process_alive", lambda pid: False)
+    status = call(central, "server_status")
+    assert iid in status["stale_workers"] and iid not in status["workers"]
+    check.assert_not_called()
+    assert central.router.route_request("tools/call", request)["reason"] == "instance_unavailable"
+    monkeypatch.setattr(health, "is_process_alive", lambda pid: True)
+    identity = dict(module="fixture", input_fingerprint=fp)
+    # The control listener probe is diagnostic only and cannot authorize dispatch.
+    check.side_effect = [None, identity, dict(identity, module="wrong"), None, None, identity]
+    assert central.router.route_request("tools/call", request)["reason"] == "identity_mismatch"
+    forward.assert_not_called()
+    assert central.router.route_request("tools/call", request)["ok"]
+    forward.assert_called_once()
