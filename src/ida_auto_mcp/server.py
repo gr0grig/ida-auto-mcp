@@ -183,7 +183,7 @@ _ANALYSIS_SENSITIVE_TOOLS = frozenset({
     "list_funcs", "func_query", "func_profile", "classify_functions",
     "lookup_funcs", "export_funcs", "list_globals", "survey_binary",
     "callgraph", "callees", "xrefs_to", "xrefs_from", "xrefs_to_field",
-    "analyze_component", "analyze_batch", "decomp_scan", "name_audit", "index_functions", "similar_functions",
+    "analyze_component", "analyze_batch", "decomp_scan", "pseudocode_check", "name_audit", "index_functions", "similar_functions",
 })
 _ANALYSIS_STATE_TTL_SEC = 10.0
 
@@ -764,6 +764,10 @@ class IdaAutoMcpServer:
                         summary.update(truncated=True, cache_id=cache_id, total_chars=total_chars)
                         if structured.get("stderr"):
                             summary["stderr"] = structured["stderr"][-min(320, max_output):]
+                    elif name == "pseudocode_check" and isinstance(structured, dict):
+                        summary = dict(partial=True, page_clean=False, truncated=True, cache_id=cache_id,
+                                       checked=structured.get("checked"), next_offset=None,
+                                       coverage_warning="Read cache_id from offset 0 for all diagnostics and cursors.")
                     elif name == "recovery_stats" and isinstance(structured, dict):
                         summary = dict(partial=True, complete=False, truncated=True, cache_id=cache_id,
                                        coverage_warning="Read cache_id from offset 0 for complete counts and resume state.")

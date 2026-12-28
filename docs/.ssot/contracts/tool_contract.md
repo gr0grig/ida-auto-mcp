@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.45
+Version: v1.46
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -58,6 +58,13 @@ This contract defines the central MCP server's tool schema federation and large-
 - Cache retrieval is performed via `get_cached_output` using offset/size.
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
+
+## Paired pseudocode diagnostics
+
+- [pseudocode_check](../../../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) accepts function entries or names in caller order, or visits IDB function indexes when omitted. Offset indexes the input. Count is 1 through 100. Duplicate entries on one page, invalid addresses and interior addresses are errors. Optional expected_sha256, expected_bits and expected_imagebase guard the input before traversal.
+- Each valid entry receives two fresh DECOMP_NO_CACHE reads. After materialization the worker compares the SHA-256 of exact untagged UTF-8 lines joined with LF, the shared [ctree digest](../../../src/ida_auto_mcp/snapshot_sample.py), all Hex-Rays warnings, VOIDOP and ERROR spans, exact-name local ID candidates and independently flagged overlapping locals. It performs no review filtering, warning suppression or cross-call result reuse. This focused check does not prime neighboring functions. Broader analysis can subsequently change inferred types. A call invalidates previously retained function scan slices.
+- checked counts stable successes, including functions with warnings. issues is keyed by entry. unstable_functions preserves both observations on disagreement, including a failed pass. Errors, instability, pending analysis or an interrupted read prevent page_clean and page_digest. An interrupted pair resumes at its original index. Cancellation propagates through [the worker](../../../src/ida_auto_mcp/ida_mcp/sync.py). The [router](../../../src/ida_auto_mcp/server.py) marks truncated pages incomplete and points to the full cached result.
+- page_digest covers the ordered entries and observations for this page only. include_digests adds per-entry text and tree fingerprints. More pages also set partial. A clean page says nothing about other pages or other recovery rules. [Live verification and token benchmark](../../../tests/test_pseudocode_check_live.py) use disposable inputs.
 
 ## Name inventory
 

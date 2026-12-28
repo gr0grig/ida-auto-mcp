@@ -311,7 +311,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 # unwind before asking idalib to interrupt a blocked native call.
                 # Only the watchdog waits, never the IDA execution thread.
                 cooperative = ff.__name__ == "py_eval" or (
-                    ff.__name__ == "decomp_scan" and not expired
+                    ff.__name__ in {"decomp_scan", "pseudocode_check"} and not expired
                 )
                 if cooperative and done.wait(0.1):
                     return
@@ -398,9 +398,9 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
             if ff.__name__ == "set_type":
                 _execution.check_type_budget = check_type_deadline
-            if ff.__name__ in {"decomp_scan", "name_audit"}:
+            if ff.__name__ in {"decomp_scan", "name_audit", "pseudocode_check"}:
                 _execution.scan_profile = profilefunc
-            elif ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
+            if ff.__name__ not in {"decomp_scan", "name_audit", "idb_identity_resource", "analysis_status", "server_health"}:
                 # Not all edits (notably Hex-Rays settings and Python) generate IDB events.
                 MCP_SERVER._scan_epoch = getattr(MCP_SERVER, "_scan_epoch", 0) + 1
             sys.setprofile(profilefunc)

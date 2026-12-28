@@ -83,6 +83,7 @@ pe_metadata,success,success,tests/test_recovery_gaps.py::test_106_pe_arrays,test
 plugin_update,success,success,tests/test_plugin_update_live.py::test_github_install_and_reopen,tests/test_plugin_update_live.py::test_menu_update_messages
 preview_switch_enum,success,success,tests/test_recovery_annotations.py::test_switch_enum_preview_restores_previous_labels,tests/test_recovery_annotations.py::test_switch_enum_preview_restores_previous_labels
 propagate_types,success,success,tests/test_original_cases.py::test_graph[0-13-to_caller],tests/test_original_cases.py::test_graph[0-13-to_caller]
+pseudocode_check,9.2 and 9.5 only,not run,tests/test_pseudocode_check_live.py::test_pseudocode_batch,
 put_int,success,success,tests/test_recovery_extended_gui.py::test_synthetic_items,tests/test_recovery_extended_gui.py::test_synthetic_items
 py_context,success,success,tests/test_dialog_regressions.py::test_python_aliases_across_requests,tests/test_dialog_regressions.py::test_python_aliases_across_requests
 py_eval,success,success,tests/test_arm_unwind_gui.py::test_arm_cpp_unwind[atfe-False],tests/test_arm_unwind_gui.py::test_arm_cpp_unwind[atfe-False]
