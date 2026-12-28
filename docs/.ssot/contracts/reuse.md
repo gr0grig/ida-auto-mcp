@@ -16,3 +16,7 @@ Last updated: 2026-12-28
 ## Guarded application
 
 [knowledge_apply](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) issues a single-use token for the exact selection, target state, collection revision and fields. Each call accepts up to 32 entries. Re-preview the remaining selection after a committed batch. A pending journal row requires reconciliation against the live IDB. Only external library records can request FUNC_LIB. Selected metadata uses [the existing transfer checks](../../../src/ida_auto_mcp/ida_mcp/transfer_metadata.py). Paired reads of affected functions and callers are required before and after the edit. Diagnostics must agree. Check rollback_verified on failure.
+
+## Review-only ranking
+
+Enable ranking at capture and lookup with structural or semantic. The latter requires two matching fresh trees. [Ranked suggestions](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) are page-local, at most five per unresolved function and never authorize a transfer. Survey totals precede ranking. Stable hashes of instruction and tree windows serve only as retrieval features.

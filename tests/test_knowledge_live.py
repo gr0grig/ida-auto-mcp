@@ -133,3 +133,41 @@ k._verify = fail
         token = c.call("knowledge_apply",**args)["token"]
         c.call("knowledge_control",collection="saved",action="revoke")
         reject(c,"knowledge_apply",**args,token=token)
+
+
+def test_rank_changed_build(build,tmp_path,monkeypatch):
+    from ida_auto_mcp.tools.build_match import fingerprint
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
+    def compile_variant(tag,shift):
+        path = tmp_path/(tag+".c")
+        path.write_text("\n".join(f"__declspec(dllexport) unsigned fun{i}(unsigned x){{"
+                         f"x*= {751+i}; x^={205+i}; x+= {shift}; return x / {21+i};}}" for i in range(8)))
+        return build(str(path),optimization="/Od")
+    def sketches(c,entries):
+        import json
+        chunks=json.loads(c.python(f"""
+import idautils,ida_bytes,json
+print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e)] for e in {[int(a,16) for a in entries]}]))
+"""))
+        return [set(fingerprint(list(map(bytes.fromhex,parts)))[1]) for parts in chunks]
+    with live_session(compile_variant("old",101)) as c:
+        entries = [c.exports[f"fun{i}"] for i in range(8)]
+        original = sketches(c,entries)
+        result = c.call("knowledge_store",collection="sample",reviewer="owner",addrs=entries,
+                        metadata=False,ranking="semantic")
+        assert result["stored"]==8
+    with live_session(compile_variant("new",102)) as c:
+        entries = [c.exports[f"fun{i}"] for i in range(8)]
+        hide(c,entries)
+        changed = sketches(c,entries)
+        page = c.call("knowledge_lookup",collection="sample",addrs=entries,ranking="semantic",max_output_chars=0)
+        base,after = [],[]
+        for i,addr in enumerate(entries):
+            scores = [len(changed[i]&x) for x in original]
+            base.append(1+sum(s>=scores[i] for j,s in enumerate(scores) if i!=j))
+            row = page["rows"][addr]
+            assert row["status"]=="review" and row["ranking"]
+            after.append([x["name"] for x in row["ranking"]].index(f"fun{i}")+1)
+        print("RANK",base,after)
+        assert max(after)==1
+        reject(c,"knowledge_apply",collection="sample",addrs=entries[0],fields=["name"])

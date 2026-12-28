@@ -4166,7 +4166,7 @@
   },
   {
     "name": "knowledge_lookup",
-    "description": "Look up selected functions in a reviewed collection. details includes source annotations without bytes.",
+    "description": "Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4188,6 +4188,9 @@
         },
         "details": {
           "type": "boolean"
+        },
+        "ranking": {
+          "type": "string"
         },
         "offset": {
           "type": "integer"
@@ -4277,7 +4280,7 @@
   },
   {
     "name": "knowledge_store",
-    "description": "Capture explicitly reviewed functions into one local collection. Specify external_library only for\n    confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.\n    Metadata includes user types, globals and locals. Keep options consistent when following next_offset.",
+    "description": "Capture explicitly reviewed functions into one local collection. Specify external_library only for\n    confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.\n    Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4313,6 +4316,9 @@
           "type": "string"
         },
         "compiler": {
+          "type": "string"
+        },
+        "ranking": {
           "type": "string"
         },
         "supersede": {

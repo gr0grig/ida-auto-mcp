@@ -134,6 +134,64 @@ def _scan(check, entries, platform, retain=True):
     return rows,errors
 
 
+def _rank_features(check, ea, platform, mode, retain):
+    import ida_gdl
+    import ida_hexrays as hx
+    from .transfer_metadata import _shape
+    chart = ida_gdl.FlowChart(api_recovery._entry(ea))
+    blocks = []
+    features = {}
+    for block in chart:
+        check()
+        ops = []
+        for site in idautils.Heads(block.start_ea,block.end_ea):
+            check()
+            if ida_bytes.is_code(ida_bytes.get_flags(site)):
+                ops.append(_shape(site))
+        blocks.append([block.type,sorted(s.id-block.id for s in block.succs()),ops])
+    features["structural"] = blocks
+    if mode=="semantic":
+        def project(check, cf, plain):
+            tree = []
+            for item in cf.treeitems:
+                check()
+                if item.is_expr():
+                    expr = item.cexpr
+                    tree.append([item.op,expr.type.get_size(),expr.numval() if item.op==hx.cot_num else None])
+                else:
+                    tree.append([item.op])
+            return tree
+        a = api_bulk.api_pseudocode._read(ea,project)
+        b = api_bulk.api_pseudocode._read(ea,project)
+        if a!=b or "error" in a:
+            raise IDAError(f"Unstable semantic evidence at {ea:#x}")
+        features["semantic"] = a["projection"]
+    prints,grams = {},{}
+    for level,items in features.items():
+        prints[level] = kb.fingerprint(level,platform,items,retain)
+        sequence = items if level=="semantic" else [x for t,edges,ops in items for x in [[t,edges],*ops]]
+        grams[level] = sorted({digest(sequence[i:i+3])[:16] for i in range(len(sequence))})[:128]
+    return prints,grams
+
+
+def _rank(ea,platform,mode,records,limit=5):
+    prints,grams = scan_loop(_rank_features,ea,platform,mode,False)
+    scores = []
+    for key,record in records.items():
+        if record["platform"]!=platform or not record.get("grams"):
+            continue
+        parts = {}
+        for level,left in grams.items():
+            right = record["grams"].get(level)
+            if right:
+                common = len(set(left).intersection(right))
+                parts[level] = round(2*common/(len(left)+len(right)),5)
+        if parts and max(parts.values())>0:
+            scores.append(dict(evidence=key,name=record["name"],score=round(sum(parts.values())/len(parts),5),
+                               overlap=parts,identical=[k for k in parts if prints[k]["key"]==record["prints"][k]["key"]]))
+    return sorted(scores,key=lambda r:(-r["score"],r["evidence"]))[:limit]
+
+
 def _page(addrs, offset, count):
     if addrs == [] or addrs == "":
         raise IDAError("Omit addrs to select all entries")
@@ -157,12 +215,14 @@ def knowledge_control(action: str, collection: str = "", filename: str = "", inc
 @idasync
 def knowledge_store(collection: str, reviewer: str, addrs: list[str] | str, retain_material: bool = False,
                     metadata: bool = True, external_library: str = "", version: str = "", compiler: str = "",
-                    supersede: bool = False, types: list[str] | None = None,
+                    ranking: str = "", supersede: bool = False, types: list[str] | None = None,
                     offset: int = 0, count: int = 100, timeout_sec: int = 120) -> dict:
     """Capture explicitly reviewed functions into one local collection. Specify external_library only for
     confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.
-    Metadata includes user types, globals and locals. Keep options consistent when following next_offset."""
+    Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees)."""
     kb.identifier(collection)
+    if ranking not in ("","structural","semantic"):
+        raise IDAError("Select structural or semantic ranking")
     if not reviewer.strip() or not addrs or (types and not metadata):
         raise IDAError("Supply reviewer and explicit entries. Types require metadata.")
     source, platform = _identity()
@@ -178,6 +238,9 @@ def knowledge_store(collection: str, reviewer: str, addrs: list[str] | str, reta
         fn = api_recovery._entry(ea)
         comments = [ida_funcs.get_func_cmt(fn,r) or "" for r in (False,True)]
         packet = transfer_metadata(ea,dict(OPTIONS,types=types or []),None,False)["metadata"] if metadata else None
+        if ranking:
+            extra, row["grams"] = scan_loop(_rank_features,ea,platform,ranking,retain_material)
+            row["prints"].update(extra)
         stored.append(dict(row,name=name,entry=address,source=source,platform=platform,reviewer=reviewer,
                            library=external_library,version=version,compiler=compiler,metadata=packet,
                            ida=ida_kernwin.get_kernel_version(),comments=comments))
@@ -328,14 +391,28 @@ def knowledge_restore(collection: str, addrs: list[str] | str | None = None, sum
 
 @tool
 @idasync
-def knowledge_lookup(collection: str, addrs: list[str] | str, details: bool = False,
+def knowledge_lookup(collection: str, addrs: list[str] | str, details: bool = False, ranking: str = "",
                      offset: int = 0, count: int = 50, timeout_sec: int = 120) -> dict:
-    """Look up selected functions in a reviewed collection. details includes source annotations without bytes."""
+    """Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes."""
     result,records,_ = _survey(collection,addrs,False,offset,count,False)
+    if ranking:
+        if ranking not in ("structural","semantic") or len(result["rows"])>32:
+            raise IDAError("Select structural or semantic for up to 32 entries")
+        revision,records = kb.load(collection)
+        if revision!=result["revision"]:
+            raise IDAError("Collection changed")
+        _,platform = _identity()
+        for addr,item in result["rows"].items():
+            if item["status"] in ("unknown","review","conflict"):
+                item["ranking"] = _rank(int(addr,16),platform,ranking,records)
+                if item["ranking"] and item["status"]=="unknown":
+                    item.update(status="review",reason="similarity only")
+        result["page_totals"] = dict(Counter(item["status"] for item in result["rows"].values()))
     if details:
         for item in result["rows"].values():
             keys = [item["evidence"]] if "evidence" in item else item.get("candidates",[])
-            item["sources"] = {k:{name:value for name,value in records[k].items() if name!="prints"} for k in keys}
+            keys = keys+[r["evidence"] for r in item.get("ranking",[])]
+            item["sources"] = {k:{name:value for name,value in records[k].items() if name not in ("prints","grams")} for k in keys}
     return result
 
 
