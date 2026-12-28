@@ -1047,3 +1047,18 @@ def test_callsite_index_preserves_all_renderings_and_ignores_non_calls():
              O(op=7, ea=43, cexpr="other"), O(op=7, ea=42, cexpr="branch2"),
              O(op=7, ea=44, cexpr="last")]
     assert index(O(treeitems=iter(items)), {42: 0, 44: 1}) == {42: ["branch1", "branch2"], 44: ["last"]}
+
+
+def test_local_conflicts_survive_summary_when_they_fit():
+    expected = dict(index=34, local_id="180001000:180001044:r72",
+                    observed_type="unsigned __int64", observed_at="apply")
+    rows = [dict(ok=True, name_after="var" * 100) for _ in range(34)]
+    rows.append(dict(ok=False, error="Current local type differs from expected_type", **expected))
+    for limit in (600, 3000):
+        short = server._write_summary("set_type", rows, limit, "cache")
+        assert short[0]["type_conflicts"] == [expected]
+        assert short[0]["cache_id"] == "cache"
+    tiny, = server._write_summary("set_type", rows, 1, "cache")
+    assert tiny["failed_indices"] == [34] and "type_conflicts" not in tiny
+    full = server._write_summary("set_type", rows, 100000, "cache")
+    assert all(full[34][key] == value for key, value in expected.items())

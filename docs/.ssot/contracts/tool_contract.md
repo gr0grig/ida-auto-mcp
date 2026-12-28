@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.114
+Version: v1.115
 
 ## Store width and byte lifetimes
 
@@ -20,6 +20,8 @@ The [store repair](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) supports t
 Use [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) with only `forget` and an optional timeout. Pass 1–500 distinct existing review IDs. A duplicate or missing ID rejects the entire list before writing. Success requires a full readback of the remaining review dictionary. The response includes `forgotten` and `remaining`. [Live tests](../../../tests/test_log_scenarios_live.py) check invalid lists, retained decisions and resubmission.
 
 ## Separate folded stores
+
+When a local no longer matches `expected_type`, `set_type` rejects the edit and returns `local_id`, `observed_type` and `observed_at`. A preflight mismatch precedes the batch. An apply mismatch can reflect type inference from earlier edits. The observation can become stale after rollback or subsequent edits. Check the current binding before retrying. Short summaries include `type_conflicts` if space permits. See the [propagation and rollback test](../../../tests/test_log_scenarios_live.py).
 
 When Hex-Rays extends a byte array into unused frame space, `set_type` accepts a local edit with `expected_type` and `stack_tail_gap` equal to the exact number of unused trailing bytes. Verify all indexed accesses and lengths passed to callees before declaring a gap. This check can reject direct references but cannot infer dynamic bounds. Preview first. The operation checks the fresh local, the physical frame member and the gap. It rejects overlapping bindings and mismatched sizes. See the [stack array test](../../../tests/test_recovery_gaps.py).
 

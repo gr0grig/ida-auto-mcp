@@ -937,7 +937,13 @@ def _apply_local_plan(edits, batch, rows):
         rows[i].update(ok=True, error=None, local_id=key, type=str(v.type()), name_before=name, name_after=v.name)
 
 
-def _resolve_local(ea, cf, edit, slots=None):
+class _LocalTypeMismatch(ValueError):
+    def __init__(self, ea, var, stage):
+        super().__init__("Current local type differs from expected_type. Refresh list_locals")
+        self.details = dict(local_id=local_id(ea, var), observed_type=str(var.type()), observed_at=stage)
+
+
+def _resolve_local(ea, cf, edit, slots=None, *, stage="apply"):
     key = edit.get("local_id")
     name = edit.get("variable")
     selectors = {k:edit[k] for k in ("register","stack_offset","position","definition") if k in edit}
@@ -954,7 +960,7 @@ def _resolve_local(ea, cf, edit, slots=None):
     if len(matches) != 1:
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
     if "expected_type" in edit and str(matches[0].type()) != edit["expected_type"]:
-        raise ValueError("Current local type differs from expected_type. Refresh list_locals")
+        raise _LocalTypeMismatch(ea, matches[0], stage)
     return matches[0]
 
 
@@ -996,7 +1002,7 @@ def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=No
             raise ValueError("Local binding changed during type edits. Refresh list_locals")
         if str(var.type()) != edit["expected_type"] and not (
                 width == tif.get_size() and var.type().equals_to(tif) and str(var.type()) == str(tif)):
-            raise ValueError("Current local type differs from expected_type. Refresh list_locals")
+            raise _LocalTypeMismatch(ea, var, "apply")
     if guard_frame and var.is_stk_var():
         from .api_formats import _undoable
         result = {}
@@ -2053,7 +2059,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
-    Use kind=local for Hex-Rays selectors. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
+    Use kind=local for Hex-Rays selectors. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
@@ -2206,7 +2212,7 @@ def _bind_local_edits(edits, baselines):
             selected = {}
             for i in indices:
                 try:
-                    var = _resolve_local(ea, cf, edits[i])
+                    var = _resolve_local(ea, cf, edits[i], stage="preflight")
                     key = local_id(ea, var)
                     if key in selected:
                         raise ValueError(f"Local {key} already selected by edit {selected[key]}")
@@ -2220,6 +2226,8 @@ def _bind_local_edits(edits, baselines):
                     selected[key] = i
                 except (CancelledError, IDASyncError):
                     raise
+                except _LocalTypeMismatch as exc:
+                    bound[i] = dict(error=str(exc), **exc.details)
                 except Exception as exc:
                     bound[i] = str(exc)
     return bound
@@ -2460,6 +2468,9 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 resolved = bound.get(i, edit)
                 if isinstance(resolved, str):
                     raise ValueError(resolved)
+                if i in bound and "observed_at" in resolved:
+                    results.append(dict(edit=edit, ok=False, **resolved))
+                    continue
                 ea = func.start_ea
                 baseline = baselines.get(i) if local_only and ea in updated_functions else None
                 result = _set_local_type(ea, resolved, guard_frame=not in_transaction,
@@ -2476,6 +2487,8 @@ def _edit_types(edits, *, in_transaction=False, results=None):
 
         except (CancelledError, IDASyncError):
             raise
+        except _LocalTypeMismatch as exc:
+            results.append(dict(edit=edit, ok=False, error=str(exc), **exc.details))
         except Exception as e:
             results.append({"edit": edit, "ok": False, "error": str(e)})
 

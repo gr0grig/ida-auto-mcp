@@ -285,7 +285,7 @@ def _write_summary(name, value, limit, cache_id):
         for i, row in enumerate(rows):
             edit = row.get("edit") or {}
             item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
-            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "name_after", "prototype_synced", "name_changed",
+            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "observed_type", "observed_at", "name_after", "prototype_synced", "name_changed",
                       "status", "partial", "timed_out", "timeout_at"):
                 if row.get(k) is not None:
                     item[k] = row[k]
@@ -314,6 +314,9 @@ def _write_summary(name, value, limit, cache_id):
                 meta["unsynced"] = unsynced
             summary[0].update(meta, total=len(rows))
             if len(_json_text(summary)) > limit:
+                conflicts = [{k: v[k] for k in ("index", "local_id", "observed_type", "observed_at")}
+                             for v in summary if not v["ok"] and all(
+                                 k in v for k in ("local_id", "observed_type", "observed_at"))]
                 summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}),
                                 **({"error": str(v["error"])[:100]} if v.get("error") else {}),
                                 **({"prototype_synced": False} if v.get("prototype_synced") is False else {}),
@@ -323,6 +326,8 @@ def _write_summary(name, value, limit, cache_id):
                     summary = [dict(meta, total=len(rows), succeeded=sum(v["ok"] for v in summary),
                                     failed_indices=[v["index"] for v in summary if not v["ok"]][:20],
                                     first_error=next((v["error"] for v in summary if v.get("error")), None))]
+                if conflicts and len(_json_text(summary)) + len(_json_text(conflicts)) + 24 <= limit:
+                    summary[0]["type_conflicts"] = conflicts
         return {"result": summary} if isinstance(value, dict) else summary
     if not isinstance(value, dict):
         return None

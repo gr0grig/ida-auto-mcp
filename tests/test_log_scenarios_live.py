@@ -551,12 +551,20 @@ __declspec(dllexport) unsigned walk(char *base, unsigned count) {
         wrong = apply([dict(edits[0], preview=True), dict(edits[1], preview=True, ty="char *")])
         assert all(x["rolled_back"] and not x["ok"] for x in wrong), wrong
         assert "expected_type" in wrong[1]["error"] and state() == original
+        assert wrong[1]["local_id"] == cursor["local_id"]
+        assert wrong[1]["observed_at"] == "apply" and wrong[1]["observed_type"] == "Entry24 *"
         result = apply(edits)
         assert all(r["ok"] for r in result), result
         observed = {x["local_id"]: x["type"] for x in state()}
         assert all(observed[e["local_id"]] == e["ty"] for e in edits)
         stale = apply(edits)
         assert all(not x["ok"] and "expected_type" in x["error"] for x in stale)
+        for row, edit in zip(stale, edits, strict=True):
+            assert row["observed_at"] == "preflight" and row["observed_type"] == "Entry24 *"
+            assert row["local_id"] == edit["local_id"]
+        single, = apply(edits[1:])
+        assert not single["ok"] and single["observed_at"] == "apply"
+        assert single["observed_type"] == "Entry24 *" and single["local_id"] == cursor["local_id"]
 
 
 def test_union_call_owner(build):
