@@ -1398,14 +1398,7 @@ class IdaAutoMcpServer:
 
         if instances:
             # Copy tool schemas from the first responsive instance. Routing always requires instance_id.
-            ida_tools: list[dict] = []
-            for candidate_id in sorted(instances.keys()):
-                instance_info = self.registry.get_instance(candidate_id)
-                if not instance_info:
-                    continue
-                ida_tools = self._discover_ida_tools(instance_info)
-                if ida_tools:
-                    break
+            ida_tools = self._extension_catalogue(instances)
 
             for tool in ida_tools:
                 # Extensions must not shadow local management or bundled tools.
@@ -1471,6 +1464,31 @@ class IdaAutoMcpServer:
         self._cache_valid = True
         return len(cache)
 
+    def _extension_catalogue(self, instances):
+        """Query independent registered peers in bounded waves, preserving priority."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        peers = []
+        seen = set()
+        for key in sorted(instances):
+            info = instances[key]
+            endpoint = (info.get("host", "127.0.0.1"), info.get("port"))
+            if endpoint not in seen:
+                peers.append(info)
+                seen.add(endpoint)
+        if len(peers) == 1:
+            return self._discover_ida_tools(peers[0])
+        pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ida-catalogue")
+        try:
+            for start in range(0, len(peers), 4):
+                for tools in pool.map(self._discover_ida_tools, peers[start:start + 4]):
+                    if tools:
+                        return tools
+            return []
+        finally:
+            # Slow lower-priority peers must not delay a successful refresh.
+            pool.shutdown(wait=False, cancel_futures=True)
+
     def _discover_ida_tools(self, instance_info: dict) -> list[dict]:
         """Discover tools from an IDA instance.
 
@@ -1493,7 +1511,7 @@ class IdaAutoMcpServer:
 
         conn = None
         try:
-            conn = http.client.HTTPConnection(host, port, timeout=10.0)
+            conn = http.client.HTTPConnection(host, port, timeout=2.0)
             request_body = json.dumps({
                 "jsonrpc": "2.0",
                 "method": "tools/list",
@@ -1503,11 +1521,14 @@ class IdaAutoMcpServer:
             response = conn.getresponse()
             response_data = json.loads(response.read().decode())
 
-            if "result" in response_data:
-                tools = response_data["result"].get("tools", [])
-                return tools
-            else:
+            tools = response_data.get("result", {}).get("tools")
+            if not isinstance(tools, list):
                 return []
+            return [tool for tool in tools if isinstance(tool, dict)
+                    and isinstance(tool.get("name"), str) and tool["name"]
+                    and isinstance(tool.get("inputSchema", {}), dict)
+                    and isinstance(tool.get("inputSchema", {}).get("properties", {}), dict)
+                    and isinstance(tool.get("inputSchema", {}).get("required", []), list)]
 
         except Exception as e:
             _diagnostic(f"[ida-auto-mcp] Failed to discover tools from instance: {e}", file=sys.stderr)

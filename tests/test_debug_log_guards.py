@@ -723,3 +723,15 @@ def test_successful_snapshot_retry_preserves_history_without_failure(setup, atte
     del check["decompilation"]
     check["ok"] = False
     assert debug_logs._failed(reply, "idb_save")
+
+
+def test_unstable_analysis_is_logged_but_script_data_is_not():
+    from ida_auto_mcp.tools import debug_logs
+
+    def failed(data, name):
+        return debug_logs._failed({"result": {"structuredContent": data}}, name)
+
+    assert failed({"unstable_functions": {"0x1": "changed"}}, "decomp_scan")
+    assert not failed({"unstable_functions": []}, "pseudocode_check")
+    assert not failed({"result": {"failed": True, "unstable_functions": [1]}}, "py_eval")
+    assert failed({"result": [{"local": [{"error": "failed edit"}]}]}, "rename")

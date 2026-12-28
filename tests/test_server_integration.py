@@ -349,3 +349,33 @@ def test_22_lock_timeout_is_actionable(server):
         assert reg.lock_path in result["structuredContent"]["error"]
         assert json.loads(result["content"][0]["text"])["reason"] == "lock_timeout"
         assert _call(server, "tools/call", params)["result"]["structuredContent"]["code"] == "ok"
+
+
+def test_catalogue_parallel_deduplication_and_priority(server):
+    import threading
+    gate = threading.Barrier(3, timeout=5)
+    visited = []
+
+    def catalogue(info):
+        port = info["port"]
+        visited.append(port)
+        gate.wait()
+        return [] if port == 1 else [{"name": str(port)}]
+
+    peers = {str(n): {"port": n} for n in (3, 2, 1)}
+    peers["4"] = dict(peers["2"])
+    with patch.object(server, "_discover_ida_tools", side_effect=catalogue):
+        assert server._extension_catalogue(peers) == [{"name": "2"}]
+    assert sorted(visited) == [1, 2, 3]
+
+
+def test_catalogue_ignores_malformed_extension(server):
+    with patch("http.client.HTTPConnection") as connect:
+        conn = connect.return_value
+        conn.getresponse.return_value.read.return_value = json.dumps({"result": {"tools": [
+            None, {"name": []}, {"name": "bad", "inputSchema": {"required": "bad"}},
+            {"name": "bad_properties", "inputSchema": {"properties": []}}, {"name": "valid"}
+        ]}}).encode()
+        assert server._discover_ida_tools({"port": 1234}) == [{"name": "valid"}]
+        connect.assert_called_once_with("127.0.0.1", 1234, timeout=2.0)
+        conn.close.assert_called_once()
