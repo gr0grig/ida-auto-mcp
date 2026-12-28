@@ -735,3 +735,19 @@ def test_unstable_analysis_is_logged_but_script_data_is_not():
     assert not failed({"unstable_functions": []}, "pseudocode_check")
     assert not failed({"result": {"failed": True, "unstable_functions": [1]}}, "py_eval")
     assert failed({"result": [{"local": [{"error": "failed edit"}]}]}, "rename")
+
+
+def test_declared_error_field_is_not_a_failed_operation():
+    from ida_auto_mcp.tools import debug_logs
+
+    layout = {"size": 72, "bit_offsets": {"error": 512, "failed": 16, "errors": 32}, "mismatches": []}
+    block = {"ok": True, "parsed": True, "layout": layout}
+    rows = [block]
+    reply = {"result": {"structuredContent": {"result": rows}}}
+    assert not debug_logs._failed(reply, "declare_type")
+    assert debug_logs._failed(reply, "rename")
+    layout["mismatches"].append("different offset")
+    assert debug_logs._failed(reply, "declare_type")
+    layout["mismatches"].clear()
+    rows.append({"ok": False, "error": "parse error"})
+    assert debug_logs._failed(reply, "declare_type")

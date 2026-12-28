@@ -171,6 +171,15 @@ def _failed(reply, tool=None):
                 return True
             recovered = (item is verified and item.get("ok") is True
                          and type(item.get("attempts")) is int and item["attempts"] > 1)
+            if (tool == "declare_type" and isinstance(item.get("bit_offsets"), dict)
+                    and isinstance(item.get("mismatches"), list) and "size" in item):
+                # Field names are arbitrary. A member named "error" at bit 512
+                # is layout data, while the parent block still reports failure.
+                if item["mismatches"]:
+                    return True
+                pending.extend(v for k, v in item.items()
+                               if k != "bit_offsets" and isinstance(v, (list, dict)))
+                continue
             if not recovered and not (tool == "py_eval" and item is body):
                 for value in item.values():
                     if isinstance(value, (list, dict)):
