@@ -1140,3 +1140,17 @@ def test_review_save_checks_exact_utf8_bytes_before_migration():
     save(records)
     node.setblob.assert_called_with(payload, 0, "R")
     node.altset.assert_called_once_with(0, 1)
+
+
+def test_register_binding_diagnostics():
+    reason = _worker_function("api_types.py", "_binding_change_reason", {})
+    slot = (4, "value", False, False, None)
+    old = {"id": slot}
+    assert reason(old, None) == "ambiguous or unsupported location"
+    assert reason(old, {}) == "missing id"
+    assert reason({}, old) == "added id"
+    assert reason(old, old) == "selected slots changed"
+    assert reason(old, {"id": (8, "value", False, True, "size_t")}) == (
+        "id changed width, split, explicit type"
+    )
+    assert len(reason(old, {"id": (4, "x" * 1000, False, False, None)})) < 100

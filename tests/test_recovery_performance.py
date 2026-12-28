@@ -818,6 +818,34 @@ del hx._writes, hx._real_modify
             r["local_batch"] and not r["ok"] and r["rolled_back"] for r in failed
         )
         assert read() == original
+        # A type change can also rename a binding during decompilation.
+        c.python("""
+import ida_hexrays as hx
+hx._real_modify = hx.modify_user_lvar_info
+hx._writes = 0
+def rename_second(ea, flags, info):
+    import ida_hexrays as hx
+    hx._writes += 1
+    if hx._writes == 2:
+        info.name = "unexpectedBindingName"
+        flags |= hx.MLI_NAME
+    return hx._real_modify(ea, flags, info)
+hx.modify_user_lvar_info = rename_second
+""")
+        try:
+            renamed = c.call("set_type", edits=edits, max_output_chars=0)
+        finally:
+            c.python("""
+import ida_hexrays as hx
+hx.modify_user_lvar_info = hx._real_modify
+del hx._writes, hx._real_modify
+""")
+        assert len(renamed) == 3 and all(
+            not r["ok"] and r["rolled_back"] and same[1]["local_id"] in r["error"]
+            and "changed name" in r["error"] and "unexpectedBindingName" in r["error"]
+            for r in renamed
+        ), renamed
+        assert read() == original
         changed = c.call("set_type", edits=edits, max_output_chars=0)
         assert len(changed) == 3
         assert all(r.get("local_batch") and r["ok"] for r in changed), changed

@@ -939,6 +939,25 @@ def _local_plan(edits):
         return None
 
 
+def _binding_change_reason(before, after):
+    """Report one deterministic mismatch without duplicating whole maps in each row."""
+    if after is None:
+        return "ambiguous or unsupported location"
+    for key, old in before.items():
+        new = after.get(key)
+        if new is None:
+            return f"missing {key}"
+        if old != new:
+            fields = ("width", "name", "argument", "split", "explicit type")
+            changes = [field for field, a, b in zip(fields, old, new) if a != b]
+            detail = ", ".join(changes)
+            if changes == ["name"]:
+                detail += f" {old[1][:48]!r} -> {new[1][:48]!r}"
+            return f"{key} changed {detail}"
+    added = next((key for key in after if key not in before), None)
+    return f"added {added}" if added is not None else "selected slots changed"
+
+
 def _apply_local_plan(edits, batch, rows):
     ea, plan, bindings = batch
     for i, (_, saved) in enumerate(plan.values()):
@@ -957,7 +976,8 @@ def _apply_local_plan(edits, batch, rows):
     else:
         slots, current = _register_batch_slots(ea, fresh, plan)
         if current != bindings or slots.keys() != plan.keys():
-            raise ValueError("Register bindings changed during batch. Refresh list_locals")
+            reason = _binding_change_reason(bindings, current)
+            raise ValueError(f"Register bindings changed during batch ({reason}). Refresh list_locals")
     for i, (key, (name, saved)) in enumerate(plan.items()):
         check_type_budget()
         v = slots.get(key)
