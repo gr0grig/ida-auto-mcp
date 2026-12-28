@@ -817,7 +817,7 @@ def test_minimal_local_batch_preserves_undo_or_preview():
 
 def test_alignment_requires_the_saved_base():
     h = Mock(cot_band=1, cot_num=2, cot_asg=3, cot_add=4, cot_var=5, cit_expr=6)
-    match = _worker_function("ctree_repairs.py", "_aligned_allocation", dict(h=h, _uncast=lambda x:x))
+    match = _worker_function("pointer_evidence.py", "_aligned_allocation", dict(h=h, _uncast=lambda x:x))
     store, expr = Mock(op=3), Mock()
     store.x.type.get_size.return_value = expr.y.type.get_size.return_value = 8
     expr.x.v.idx = 1

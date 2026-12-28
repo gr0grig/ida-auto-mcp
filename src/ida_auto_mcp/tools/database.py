@@ -264,6 +264,11 @@ def metadata():
                         error=f"{stage} metadata read failed for {key}: {type(exc).__name__}"))
     return result
 out = metadata()
+# Affected kernels can report success and load the segments without the root.
+# Stop before executing any comparison or allowing qexit to repack this view.
+if not out["module"] and out["input_fingerprint"] is None and out["segments"]:
+    same = metadata() == out
+    finish(dict(out, startup_empty=True, stable_metadata=same))
 try:
     with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
         request=json.load(f)
@@ -474,27 +479,73 @@ def _verify_once(path, exe, deadline, expected, sample, decompilation=None):
         first = check()
         if not first["ok"] or not decompilation or decompilation.get("mode") != "all":
             return first
-        # The first idat may have repacked the IDB on exit. Verify its
-        # actual output in a second process under the original deadline.
-        for artifact in (result, log, console):
-            artifact.unlink(missing_ok=True)
-        if not copied.is_file() or any(copied.with_suffix(s).exists() for s in (".id0", ".id1", ".id2", ".nam", ".til")):
-            return dict(ok=False, reason="unpacked_after_close", error="First idat left no closed packed IDB")
-        # A newly repacked IDB can yield an empty root if 9.5 reopens it
-        # immediately. Give the writer a settling interval within the original
-        # budget. Never retry a failed second comparison or replace its input.
-        if time.monotonic() + EMPTY_SNAPSHOT_BACKOFF < deadline:
-            time.sleep(EMPTY_SNAPSHOT_BACKOFF)
-        second = check()
-        if not second.get("ok"):
-            return dict(second, ok=False, reason="second_open_failed", second_reason=second.get("reason"),
-                        opens=opens, error="Second idat verification failed: " + second["error"])
-        for field in ("version", "input_fingerprint", "module", "segments", "functions"):
-            if second[field] != first[field]:
-                return dict(ok=False, reason="second_open_changed", opens=2, field=field,
-                            error="Metadata changed between idat launches: " + field)
-        second.update(opens=2, first_decompilation=first["decompilation"])
-        return second
+        # A failed comparison is terminal. IDA 9.4/9.5 can also fail to
+        # initialize the root before doing any work. A discarded startup
+        # invalidates the pair. Prove the same repacked file survived, then
+        # require two consecutive full passes on it under the original deadline.
+        def packed():
+            return copied.is_file() and not any(
+                copied.with_suffix(ext).exists() for ext in (".id0", ".id1", ".id2", ".nam", ".til")
+            )
+
+        def fingerprint():
+            import hashlib
+
+            stamp = snapshot_stamp(copied)
+            digest = hashlib.sha256()
+            with copied.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    _check_cancel()
+                    if time.monotonic() >= deadline:
+                        return None
+                    digest.update(block)
+            return (stamp, digest.digest()) if stamp == snapshot_stamp(copied) else None
+
+        affected = bool(re.match(r"^9\.[45](?!\d)", str(first.get("version"))))
+        previous = first
+        interrupted = []
+        discarded_file = None
+        fields = ("version", "input_fingerprint", "module", "segments", "functions")
+        while True:
+            for artifact in (result, log, console):
+                artifact.unlink(missing_ok=True)
+            if not packed():
+                return dict(ok=False, reason="unpacked_after_close", opens=opens,
+                            error="idat left no closed packed IDB")
+            if time.monotonic() + EMPTY_SNAPSHOT_BACKOFF < deadline:
+                time.sleep(EMPTY_SNAPSHOT_BACKOFF)
+            before = fingerprint() if affected else None
+            if discarded_file is not None and (before != discarded_file or not packed()):
+                return dict(ok=False, reason="second_open_failed", second_reason="discarded_file_changed",
+                            opens=opens, discarded_startups=interrupted, error="Discarded startup file changed")
+            discarded_file = None
+            second = check()
+            if not second.get("ok"):
+                if (before and len(interrupted) < 2 and second.get("reason") == "missing_digest"
+                        and second.get("startup_empty") is True and second.get("discard_requested") is True
+                        and not second.get("module") and second.get("input_fingerprint") is None
+                        and not any(k in second for k in ("decompilation", "sample_error", "checked"))
+                        and all(second.get(k) == first[k] for k in ("version", "segments", "functions"))
+                        and packed() and fingerprint() == before
+                        and time.monotonic() + EMPTY_SNAPSHOT_BACKOFF < deadline):
+                    interrupted.append(opens)
+                    discarded_file = before
+                    previous = None
+                    continue
+                return dict(second, ok=False, reason="second_open_failed", second_reason=second.get("reason"),
+                            opens=opens, discarded_startups=interrupted,
+                            error="Second idat verification failed: " + second["error"])
+            for field in fields:
+                if second[field] != first[field]:
+                    return dict(ok=False, reason="second_open_changed", opens=opens, field=field,
+                                error="Metadata changed between idat launches: " + field)
+            if previous is not None:
+                second.update(opens=2, first_decompilation=previous["decompilation"])
+                if interrupted:
+                    second.update(launches=opens, discarded_startups=interrupted,
+                                  verified_launches=[opens - 1, opens])
+                return second
+            previous = second
 
 
 def _register(registry, args):

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.72
+Version: v1.73
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -165,7 +165,7 @@ For protected `set_type`, a timeout after dispatch can have `pending=true` and `
 
 Fresh scans and whole summaries carry `history_compared` and optional `history_warning`. The external history is bounded across databases and selections. Older entries may have expired, including on a second pass of a very large database. Pin and compare page digests for complete comparisons across runs. Counts refer to successful page observations, not the number of unique functions.
 
-For independent snapshots in default `all` mode, [verification](../../../src/ida_auto_mcp/tools/database.py) requires two successive idat opens of one disposable file under the original timeout. Both must match the source decompilation set and metadata. No replacement takes place on a second-open error. Sample and metadata modes retain a single successful open. See [publication regressions](../../../tests/test_audit_123.py).
+For independent snapshots in default `all` mode, [verification](../../../src/ida_auto_mcp/tools/database.py) requires two successive idat opens of one disposable file under the original timeout. Both must match the source decompilation set and metadata. A failed second comparison, partial identity, changed metadata or file, unrecoverable startup or timeout forbids replacement. On IDA 9.4 and 9.5 only, an [empty startup](../../../tests/test_snapshot_startup_live.py) before comparison invalidates the pair. Both module and digest must be missing twice, with matching segment and function counts, confirmed discard, no sidecars, and unchanged file identity, timestamp, size and SHA-256. At most two such startups can be discarded within the original deadline. Verification must then obtain two consecutive matching full checks on that same file. On success `opens=2` describes the accepted pair. After recovery, `launches`, `discarded_startups` and `verified_launches` expose the complete sequence for that attempt. Sample and metadata modes retain a single successful open. See [publication regressions](../../../tests/test_audit_123.py).
 
 With `strict_legacy=false`, exact legacy component matches with missing global dependency evidence retain their prior visibility and contribute to `legacy_unverified`. Inspect the affected rows with `include_reviewed=true`. With the default `strict_legacy=true`, both [scan and summary](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reopen them. A whole-summary continuation binds this option. Changed legacy evidence with unverified globals always requires reconfirmation.
 

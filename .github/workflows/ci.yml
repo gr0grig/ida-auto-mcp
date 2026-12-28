@@ -50,3 +50,7 @@ jobs:
 
       - name: Run pytest
         run: pytest
+
+      - name: Verify release ZIP and clean installation
+        if: matrix.os == 'windows-latest'
+        run: python -B scripts/check_release.py
