@@ -1,7 +1,7 @@
 # Registry Contract
 
-Last updated: 2026-12-26
-Version: v1.9
+Last updated: 2026-12-28
+Version: v1.10
 
 ## Authority
 This contract defines the instance registry file path, schema, and recovery behavior.
@@ -9,6 +9,8 @@ This contract defines the instance registry file path, schema, and recovery beha
 ## Concurrent reads
 
 [Registry](../../../src/ida_auto_mcp/registry.py) writers publish complete snapshots with atomic replacement. Readers may read a published snapshot without waiting for the writer lock. Corrupt input must be rechecked under lock before quarantine. Permission failures must not trigger quarantine.
+
+[Instance listing](../../../src/ida_auto_mcp/health.py) checks process liveness outside the write lock. It skips writes when neither dead registrations nor old history need removal. It expires dead entries together, comparing the original snapshots under lock to keep replacements and concurrent heartbeats. [Windows lock contention](../../../src/ida_auto_mcp/filelock.py) uses staggered, bounded retries. [Regression tests](../../../tests/test_registry_contention.py) exercise registration during cleanup and simultaneous worker starts.
 
 ## Path Resolution
 - If the `IDA_AUTO_MCP_REGISTRY_PATH` environment variable is set, use that path.

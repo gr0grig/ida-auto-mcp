@@ -124,17 +124,23 @@ class FileLock:
     def _acquire_windows(self) -> None:
         import msvcrt
         deadline = time.monotonic() + self.timeout
+        delay = 0.002
         while True:
             try:
                 msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
                 return
-            except (OSError, IOError):
-                if time.monotonic() >= deadline:
+            except OSError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise FileLockTimeout(
                         f"Could not acquire lock on {self.lock_path} "
                         f"within {self.timeout}s"
                     )
-                time.sleep(0.05)
+                # A burst of workers should not all wake at the same 50 ms
+                # interval. Keep the existing timeout and exclusive byte lock.
+                jitter = 0.5 + os.urandom(1)[0] / 512
+                time.sleep(min(remaining, delay * jitter))
+                delay = min(delay * 2, 0.016)
 
     def _release_windows(self) -> None:
         import msvcrt

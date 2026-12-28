@@ -484,27 +484,39 @@ class InstanceRegistry:
             if instance_id not in data["instances"]:
                 return False
 
-            # Move to expired with required fields from spec
-            instance = data["instances"][instance_id]
-            expired_info = {
-                "binary_name": instance.get("binary_name", "unknown"),
-                "binary_path": instance.get("binary_path", ""),
-                "expired_at": self._iso_timestamp(),
-                "reason": reason,
-            }
-            if replaced_by is not None:
-                expired_info["replaced_by"] = replaced_by
-
-            data["expired"][instance_id] = expired_info
-            del data["instances"][instance_id]
-
-            # Clear active if this was the active instance
-            if data["active_instance"] == instance_id:
-                remaining = list(data["instances"].keys())
-                data["active_instance"] = remaining[0] if remaining else None
-
+            self._expire(data, instance_id, reason, replaced_by)
             self._save(data)
             return True
+
+    def _expire(self, data, instance_id, reason, replaced_by=None):
+        instance = data["instances"].pop(instance_id)
+        expired_info = {
+            "binary_name": instance.get("binary_name", "unknown"),
+            "binary_path": instance.get("binary_path", ""),
+            "expired_at": self._iso_timestamp(),
+            "reason": reason,
+        }
+        if replaced_by is not None:
+            expired_info["replaced_by"] = replaced_by
+        data["expired"][instance_id] = expired_info
+        if data["active_instance"] == instance_id:
+            data["active_instance"] = next(iter(data["instances"]), None)
+
+    def expire_dead(self, observed):
+        """Apply one liveness snapshot without retiring replacement registrations."""
+        if not observed:
+            self.cleanup_expired()
+            return []
+        removed = []
+        with FileLock(self.lock_path):
+            data = self._load()
+            for iid, info in observed.items():
+                if data["instances"].get(iid) == info:
+                    self._expire(data, iid, "process_dead")
+                    removed.append(iid)
+            if self._prune_expired(data, 3600) or removed:
+                self._save(data)
+        return removed
 
     def get_expired(self, instance_id: str) -> dict[str, Any] | None:
         """Get metadata for a specific expired instance.
@@ -526,29 +538,27 @@ class InstanceRegistry:
         Returns:
             Number of removed instances
         """
+        # _snapshot returns a private copy. Avoid serializing every list_instances
+        # request behind concurrent database starts and heartbeats.
+        if not self._prune_expired(self._snapshot(), max_age_seconds):
+            return 0
         with FileLock(self.lock_path):
             data = self._load()
-            expired = data.get("expired", {})
-            now = time.time()
-            removed_count = 0
+            removed = self._prune_expired(data, max_age_seconds)
+            if removed:
+                self._save(data)
+            return removed
 
-            for instance_id, info in list(expired.items()):
-                expired_at_str = info.get("expired_at", "")
-                expired_at = self._parse_timestamp(expired_at_str)
-
-                if now - expired_at > max_age_seconds:
-                    del expired[instance_id]
-                    removed_count += 1
-
-            # Cap expired list size to prevent unbounded growth
-            while len(expired) > MAX_EXPIRED:
-                oldest_key = next(iter(expired))
-                del expired[oldest_key]
-                removed_count += 1
-
-            data["expired"] = expired
-            self._save(data)
-            return removed_count
+    def _prune_expired(self, data, max_age_seconds):
+        expired = data["expired"]
+        count = len(expired)
+        now = time.time()
+        for iid, info in list(expired.items()):
+            if now - self._parse_timestamp(info.get("expired_at", "")) > max_age_seconds:
+                del expired[iid]
+        while len(expired) > MAX_EXPIRED:
+            del expired[next(iter(expired))]
+        return count - len(expired)
 
     def cleanup_stale(self, timeout_seconds: int = 120) -> list[str]:
         """Mark instances with stale heartbeats as expired.
@@ -585,5 +595,6 @@ class InstanceRegistry:
                 remaining = list(data["instances"].keys())
                 data["active_instance"] = remaining[0] if remaining else None
 
-            self._save(data)
+            if stale:
+                self._save(data)
             return stale

@@ -128,21 +128,14 @@ def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int =
     Returns:
         List of removed instance IDs
     """
-    removed = []
-    instances = registry.list_instances()
-
-    for instance_id, info in instances.items():
-        pid = info.get("pid")
-        # Only expire if the IDA process itself is dead
-        if pid is not None and not is_process_alive(pid):
-            registry.expire_instance(instance_id, reason="process_dead")
-            removed.append(instance_id)
-            print(f"[ida-auto-mcp] Removed dead instance '{instance_id}' "
-                  f"(pid {pid}, {info.get('binary_name', 'unknown')})", file=sys.stderr)
-
-    # Also clean up old expired entries
-    registry.cleanup_expired()
-
+    # Probe processes outside the registry lock. Busy IDAs can miss pings.
+    dead = {iid: info for iid, info in registry.list_instances().items()
+            if info.get("pid") is not None and not is_process_alive(info["pid"])}
+    removed = registry.expire_dead(dead)
+    for instance_id in removed:
+        info = dead[instance_id]
+        print(f"[ida-auto-mcp] Removed dead instance '{instance_id}' "
+              f"(pid {info['pid']}, {info.get('binary_name', 'unknown')})", file=sys.stderr)
     return removed
 
 
