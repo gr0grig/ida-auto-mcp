@@ -131,6 +131,11 @@ def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int =
     # Probe processes outside the registry lock. Busy IDAs can miss pings.
     dead = {iid: info for iid, info in registry.list_instances().items()
             if info.get("pid") is not None and not is_process_alive(info["pid"])}
+    # The central host keeps its original registry object across a hot update.
+    # Older hosts can use this generation's cleanup against the same on-disk file.
+    if not hasattr(registry, "expire_dead"):
+        from .registry import InstanceRegistry
+        registry = InstanceRegistry(registry.registry_path)
     removed = registry.expire_dead(dead)
     for instance_id in removed:
         info = dead[instance_id]

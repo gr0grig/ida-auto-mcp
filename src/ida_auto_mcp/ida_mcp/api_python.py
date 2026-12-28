@@ -135,6 +135,60 @@ def py_context(
         return {"error": str(exc)}
 
 
+def _type_name(value):
+    """Expose the name only, without exposing a type constructor."""
+    return type(value).__name__
+
+
+def _counts(values):
+    counts = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return counts
+
+
+def _script_hint(exc, code):
+    """Offer known SDK spellings without rewriting or retrying the script."""
+    if isinstance(exc, NameError):
+        return {
+            "type": "Use mcp_type_name(value) for a name or isinstance(value, cls) for a type check.",
+            "super": "Initialize a direct visitor with ida_hexrays.ctree_visitor_t.__init__(self, flags).",
+        }.get(exc.name)
+    if isinstance(exc, AttributeError):
+        owner = exc.obj
+        if type(owner).__name__ == "module":
+            owner_name = owner.__name__
+        else:
+            owner_name = type(owner).__name__
+        if owner_name in ("ida_typeinf", "idaapi") and exc.name == "get_ordinal_qty":
+            return "Use ida_typeinf.get_ordinal_limit(None) as the exclusive upper bound."
+        if owner_name in ("ida_nalt", "ida_bytes") and exc.name in ("is_user_ti", "is_userti", "has_user_ti", "has_user_type"):
+            return "Use ida_nalt.is_userti(ea) to check a user-defined item type."
+        return {
+            ("func_type_data_t", "cc"): "Use details.get_explicit_cc() to read the explicit calling convention.",
+            ("argloc_t", "get_scattered"): "Check loc.is_scattered() before iterating loc.scattered().",
+            ("tinfo_t", "get_type_alignment"): "Use tif.get_alignment() for effective alignment.",
+            ("tinfo_t", "get_final_type"): "Use tif.get_realtype() for the type code, not a tinfo_t object.",
+            ("ida_typeinf", "reg_info_t"): "Use ida_idp.reg_info_t() for processor register information.",
+            ("ida_typeinf", "get_tinfo"): "Use ida_nalt.get_tinfo(tif, ea) with an ida_typeinf.tinfo_t() output.",
+            ("lvar_t", "is_overlapped"): "Read local.is_overlapped_var as a boolean property.",
+            ("hexwarn_t", "str"): "Read warning.text, warning.id and warning.ea.",
+            ("hexwarn_t", "get_mtext"): "Read warning.text, warning.id and warning.ea.",
+        }.get((owner_name, exc.name))
+    if isinstance(exc, TypeError) and str(exc) == "'bool' object is not callable":
+        import re
+        tb = exc.__traceback__
+        while tb and tb.tb_next:
+            tb = tb.tb_next
+        if tb and tb.tb_frame.f_code.co_filename == "<py_eval>":
+            lines = code.splitlines()
+            if 1 <= tb.tb_lineno <= len(lines):
+                match = re.search(r"\.(is_overlapped_var|has_user_name|has_user_type)\s*\(", lines[tb.tb_lineno - 1])
+                if match:
+                    return f"On a Hex-Rays local, read .{match[1]} as a boolean property without parentheses."
+    return None
+
+
 def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=0):
     if level == 0 and module_name in ("json", "re", "time"):
         import json
@@ -151,7 +205,7 @@ def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=
     allowed_prefixes = ("ida_", "idaapi", "idautils", "idc")
     if level != 0 or not any(module_name.startswith(p) for p in allowed_prefixes):
         hint = {
-            "collections": "For counts use counts[key] = counts.get(key, 0) + 1. For groups use groups.setdefault(key, []).append(value).",
+            "collections": "For a frequency dict use mcp_counts(values). For groups use groups.setdefault(key, []).append(value).",
             "hashlib": "For stored input hashes call server_health(identity_only=true) via MCP.",
         }.get(module_name, "Use IDA modules (ida_*, idaapi, idautils, idc), json, re or time. Pass input as data (mcp_data).")
         raise ImportError(f"Module '{module_name}' is not allowed in py_eval. {hint}")
@@ -543,6 +597,8 @@ def py_eval(
     Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
+    Use mcp_type_name(value) for a type name and mcp_counts(iterable) for a frequency dict.
+    Read lvar.is_overlapped_var, has_user_type and has_user_name without parentheses.
     Use sorted(__builtins__) for available builtins. After edits use
     ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.
     Use save_as with a context to retain the native result and return a bounded summary.
@@ -635,6 +691,8 @@ def py_eval(
             "__builtins__": _safe_builtins,
             "__name__": "__py_eval__",
             "mcp_data": data,
+            "mcp_type_name": _type_name,
+            "mcp_counts": _counts,
             "re": _lazy_ida_import("re"),
             "json": _lazy_ida_import("json"),
             "time": _lazy_ida_import("time"),
@@ -801,6 +859,8 @@ def py_eval(
         if (isinstance(exc, NameError) and getattr(exc, "name", "") == "open"
                 or isinstance(exc, AttributeError) and getattr(exc, "name", "") in ("load", "dump")):
             result["stderr"] += "Pass structured JSON via data (mcp_data). Use json.loads/dumps in memory.\n"
+        elif hint := _script_hint(exc, code):
+            result["stderr"] += hint + "\n"
         if context is not None:
             result["context_id"] = context_id
         return result

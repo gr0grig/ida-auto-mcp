@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.67
+Version: v1.69
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -19,6 +19,8 @@ This contract defines the central MCP server's tool schema federation and large-
 The [type editor](../../../src/ida_auto_mcp/ida_mcp/api_types.py) uses `name` from `stack_frame` for `kind="stack"`. A preview reports current and requested types and sizes without calling the frame setter. Function signature preview requests reject the batch before writes. An omitted `expected_type` for an existing field returns the current declaration and does not change it.
 
 The [coverage tools](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) and [workflow tools](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) report the failing row and required input for malformed argument selections, table specifications, structure fields and function entry lists. See [live regressions](../../../tests/test_log_regressions_live.py).
+
+[Python execution](../../../src/ida_auto_mcp/ida_mcp/api_python.py) prebinds `mcp_counts` and `mcp_type_name` in fresh and persistent namespaces. SDK hints preserve the original error and do not retry scripts. The [registry cleanup](../../../src/ida_auto_mcp/health.py) after a live switch from versions before 1.68 uses the same registry file and preserves the host's session manager. See [migration tests](../../../tests/test_central_update.py).
 
 ## Local reuse
 

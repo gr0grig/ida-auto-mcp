@@ -114,3 +114,54 @@ def test_no_write_on_preview(build):
             edits=dict(kind="field", struct="ActualRecord", field="count", ty="unsigned int", preview=True),
         )[0]
         assert not result["applied"] and "expected_type" in result["error"] and "int" in result["error"]
+
+
+def test_sdk_hints_and_property_access(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["read_index"]
+        c.types(read_index="int __cdecl read_index(unsigned int x);")
+        ctx = c.call("py_context", action="create")["context_id"]
+
+        def run(script):
+            return c.call("py_eval", code=script, context_id=ctx)
+
+        state = run(f"""
+tif=ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(tif, {addr})
+details=ida_typeinf.func_type_data_t()
+assert tif.get_func_details(details)
+cf=ida_hexrays.decompile({addr})
+local=cf.get_lvars()[0]
+seen=0
+""")
+        assert not state["stderr"], state
+        for line, hint in [
+            ("details.cc", "get_explicit_cc()"),
+            ("ida_typeinf.get_ordinal_qty(None)", "get_ordinal_limit(None)"),
+            ("ida_typeinf.reg_info_t()", "ida_idp.reg_info_t()"),
+            ("ida_typeinf.get_tinfo(tif,0)", "ida_nalt.get_tinfo"),
+            ("ida_bytes.has_user_type(0)", "ida_nalt.is_userti"),
+            ("tif.get_type_alignment()", "get_alignment()"),
+            ("tif.get_final_type()", "get_realtype()"),
+            ("ida_typeinf.argloc_t().get_scattered()", "loc.scattered()"),
+            ("local.is_overlapped_var()", "without parentheses"),
+            ("local.has_user_name()", "without parentheses"),
+            ("local.has_user_type()", "without parentheses"),
+            ("type(local)", "mcp_type_name"),
+            ("from collections import Counter", "mcp_counts"),
+        ]:
+            reply = run("seen+=1\n" + line)
+            assert hint in reply["stderr"] and "Traceback" in reply["stderr"], (line, reply)
+        reply = run(f"""
+assert seen==13
+assert mcp_type_name(ida_idp.reg_info_t())=="reg_info_t"
+assert mcp_type_name(local)=="lvar_t"
+assert isinstance(details.get_explicit_cc(),int)
+assert ida_typeinf.get_ordinal_limit(None)>=0
+assert ida_nalt.get_tinfo(tif,{addr})
+assert ida_nalt.is_userti({addr})
+assert tif.get_realtype() and tif.get_alignment()>=0
+assert all(isinstance(x,bool) for x in (local.is_overlapped_var,local.has_user_type,local.has_user_name))
+print(mcp_counts(mcp_type_name(v) for v in cf.get_lvars()))
+""")
+        assert not reply["stderr"] and "lvar_t" in reply["stdout"], reply

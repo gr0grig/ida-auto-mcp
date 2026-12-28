@@ -183,3 +183,15 @@ def test_blocked_import_hints_keep_restrictions(api):
     for name, hint in (("hashlib", "identity_only"), ("collections", "setdefault")):
         error = api.py_eval(f"import {name}")["stderr"]
         assert "not allowed" in error and hint in error
+
+
+def test_count_and_type_helpers_keep_restricted_builtins(api):
+    ctx = create(api)
+    result = api.py_eval('mcp_counts(mcp_type_name(v) for v in [1,2,"hello"])', json_result=True, context_id=ctx)
+    assert not result["stderr"] and result["result"] == {"int": 2, "str": 1}
+    assert "mcp_type_name" in api.py_eval("type(1)")["stderr"]
+    assert "not allowed" in api.py_eval("import collections")["stderr"]
+    assert "not allowed" in api.py_eval("import hashlib")["stderr"]
+    assert "get_explicit_cc" not in api.py_eval("None.cc")["stderr"]
+    assert "without parentheses" not in api.py_eval("flag=True\nflag()")["stderr"]
+    assert "mcp_counts" not in str(api.py_context("inspect", context_id=ctx)["variables"])

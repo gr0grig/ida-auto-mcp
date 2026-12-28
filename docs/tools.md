@@ -393,6 +393,8 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ## Python Execution
 
+In `py_eval`, use `mcp_type_name(value)` to return a plain class name and `mcp_counts(iterable)` for a frequency dictionary. For example, `mcp_counts(mcp_type_name(v) for v in mcp_data)` counts JSON value types. Use string keys with `json_result=true`. No additional modules are exposed. The [worker](../src/ida_auto_mcp/ida_mcp/api_python.py) appends suggestions for common SDK spelling errors to the traceback. An error never causes a second execution.
+
 ### Recovery diagnostics
 
 See [Tool Federation v1.60](.ssot/contracts/tool_contract.md#diagnostics-for-recovery-operations). For a partial scan, follow `coverage_warning` and the matching cursor. After the last finding on a page, reset `finding_offset` to zero when advancing. Send at most 100 IDs per `review_batch(reconfirm=...)` call. Atomic call-site previews distinguish invalid instructions from skipped edits. Check `blocked_by` before retrying.

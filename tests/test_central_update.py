@@ -202,3 +202,16 @@ def test_failed_auto_no_retry_until_manual(central, monkeypatch):
         assert tries == [1]
         assert "SystemExit" in call(s, "server_status")["last_error"]
     assert call(s, "server_update")["status"] == "updated"
+
+
+def test_live_upgrade_from_pre_batch_registry(central, monkeypatch):
+    s = central
+    iid = s.registry.register(os.getpid(), 32223, "example.i64", plugin_version="1.66")
+    original = s.registry
+    # A host up to 1.67 pins the original class while the new generation owns health.py.
+    monkeypatch.delattr(type(original), "expire_dead")
+    stage(s)
+    assert call(s, "server_update")["status"] == "updated"
+    assert s.central.owner.registry is original
+    assert iid in str(call(s, "list_instances"))
+    assert call(s, "server_status")["workers"][iid]["version"] == "1.66"
