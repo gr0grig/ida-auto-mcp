@@ -32,3 +32,34 @@ API __declspec(naked) void *reused(void *first, void *second) {
         ret
     }
 }
+
+typedef struct { int a, b; } PairSlot;
+API int fill_pair(PairSlot *slot) { slot->a = 3; slot->b = 4; return 5; }
+API int read_pair(PairSlot *slot) { return slot->a + slot->b; }
+
+API __declspec(naked) int reused_pair(void) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        lea eax, [ebp-8]
+        push eax
+        call fill_pair
+        add esp, 4
+        lea eax, [ebp-8]
+        push eax
+        call read_pair
+        add esp, 4
+        lea eax, [ebp-8]
+        push eax
+        call fill_pair
+        add esp, 4
+        lea eax, [ebp-8]
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}

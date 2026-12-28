@@ -211,3 +211,7 @@ The [invalid-input tests](../tests/test_dialog_regressions.py) cover missing dat
 ### Review storage and repeated calls
 
 Each review operation reads the database again. A worker can reuse one decoded review journal up to 16 MiB when the current bytes match exactly and migration is complete. Larger journals and pending migrations use the normal decoder. This optimization does not reuse decompilation results or skip evidence checks. Listing stored notes still differs from verifying findings with `decomp_scan`.
+
+### Splitting an inline union object
+
+For a stack slot reused by a constructor-like call such as `build(&slot.selected)`, preview `split_stack_local` with `boundary="constructor"` and the exact aggregate `new_type`. The selected member must start at byte zero and span the entire slot. A smaller member or a different type cannot establish a full-slot lifetime. Verify both local IDs after applying and use the new ID for renaming. Refresh union expression IDs after a selection changes the pseudocode.

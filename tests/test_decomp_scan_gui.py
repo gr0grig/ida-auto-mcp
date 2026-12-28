@@ -3239,3 +3239,47 @@ for ea, name in (({c.exports["via_local"]}, 'selected'), ({c.exports["via_factor
     assert (
         result["functions_scanned"] == len(entries) and result["findings_total"] == 0
     ), result
+
+
+def test_constructor_split_union_member(build, tmp_path):
+    saved = tmp_path / "union_constructor.i64"
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        ea = c.exports["reused_pair"]
+        c.declare("struct SlotPair { int a,b; }; struct SlotOther { int x,y; }; struct SlotHalf { int x; }; union SlotViews { SlotPair pair; SlotOther other; SlotHalf half; };")
+        c.types(fill_pair="int __cdecl f(SlotPair *slot)", read_pair="int __cdecl f(SlotPair *slot)",
+                reused_pair="int __cdecl f(void)")
+        c.call("analysis_wait", timeout_sec=60)
+        def snapshot():
+            return c.call("list_locals", addr=ea)["locals"]
+        slot, = [r for r in snapshot() if r["type"] == "SlotPair"]
+        c.edit("set_type", edits={"kind":"local", "addr":ea, "local_id":slot["local_id"], "ty":"SlotViews"})
+        before = snapshot()
+        slot, = [r for r in before if r["type"] == "SlotViews"]
+        code = c.call("decompile", addr=ea)["code"]
+        assert code.count("fill_pair(&" + slot["name"] + ".pair)") == 2, code
+        site = ast.literal_eval(c.python(f"""
+import ida_hexrays as h
+cf = h.decompile({ea}, None, h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+print(max(i.ea for i in cf.treeitems if i.op == h.cot_call and i.cexpr.x.obj_ea == {c.exports['fill_pair']}))
+"""))
+        args = dict(addr=ea, local=slot["local_id"], at=hex(site), boundary="constructor")
+        with pytest.raises(AssertionError, match="constructor-like"):
+            c.call("split_stack_local", **args, new_type="SlotOther")
+        assert snapshot() == before
+        c.types(fill_pair="int __cdecl f(SlotHalf *slot)")
+        narrowed = c.call("decompile", addr=ea)["code"]
+        assert ".half)" in narrowed or "(SlotHalf *)&" in narrowed, narrowed
+        with pytest.raises(AssertionError, match="constructor-like"):
+            c.call("split_stack_local", **args, new_type="SlotHalf")
+        c.types(fill_pair="int __cdecl f(SlotPair *slot)")
+        assert snapshot() == before
+        preview = c.call("split_stack_local", **args, preview=True, new_type="SlotPair")
+        assert preview["ok"] and snapshot() == before
+        split = c.call("split_stack_local", **args, new_type="SlotPair")
+        assert split["ok"] and split["new"] == preview["new"]
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        types = {x["local_id"]: x["type"] for x in c.call("list_locals", addr=ea)["locals"]}
+        assert types[slot["local_id"]] == "SlotViews"
+        assert types[split["new"]["local_id"]] == "SlotPair"

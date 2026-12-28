@@ -1533,6 +1533,19 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
             first = _bare(item.cexpr.a[0])
             if first.op == hx.cot_ref:
                 first = _bare(first.x)
+                if first.op == hx.cot_var and first.type.is_union() and new_type:
+                    # For a smaller arm the SDK may emit (Small *)&slot.
+                    target = get_type_by_name(new_type)
+                    if (target.get_size() != var.width
+                            or not item.cexpr.a[0].type.get_pointed_object().equals_to(target)):
+                        continue
+                # Hex-Rays can render &slot as &slot.member for a union.
+                # Only a full-width, explicitly typed arm owns the whole slot.
+                if (first.op == hx.cot_memref and first.m == 0 and new_type
+                        and first.x.op == hx.cot_var and first.x.type.is_union()
+                        and first.type.is_udt() and first.type.get_size() == var.width
+                        and first.type.equals_to(get_type_by_name(new_type))):
+                    first = first.x
             if first.op == hx.cot_var and local_id(ea, cf.get_lvars()[first.v.idx]) == local:
                 valid = True
         if not valid:
