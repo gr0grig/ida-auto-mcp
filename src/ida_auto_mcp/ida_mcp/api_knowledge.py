@@ -337,3 +337,195 @@ def knowledge_lookup(collection: str, addrs: list[str] | str, details: bool = Fa
             keys = [item["evidence"]] if "evidence" in item else item.get("candidates",[])
             item["sources"] = {k:{name:value for name,value in records[k].items() if name!="prints"} for k in keys}
     return result
+
+
+_FIELDS = {"name","comments","library","prototype","types","globals","locals","local_names"}
+_PLANS = {}
+
+
+def _metadata_ok(status, done=False):
+    if status.get("blocked"):
+        return False
+    values = list(status.get("types",{}).values())
+    if "prototype" in status:
+        values.append(status["prototype"])
+    for kind in ("globals","locals"):
+        for edit in status.get(kind,[]):
+            if edit.get("status")=="unresolved":
+                return False
+            values.extend(edit["fields"].values())
+    return all(v in (("unchanged",) if done else ("unchanged","pending","applied")) for v in values)
+
+
+def _prepare(ea, record, fields):
+    addr = hex(ea)
+    fn = api_recovery._entry(ea)
+    current = ida_name.get_ea_name(ea)
+    before = dict(name=current,flags=fn.flags,comments=[ida_funcs.get_func_cmt(fn,r) or "" for r in (False,True)])
+    item = dict(addr=addr)
+    if "name" in fields and current!=record["name"]:
+        if _name(ea) or ida_bytes.has_user_name(ida_bytes.get_flags(ea)):
+            raise IDAError(f"Existing target name at {addr}")
+        item["name"] = record["name"]
+    if "library" in fields:
+        if not record["library"]:
+            raise IDAError("An external library origin is required for FUNC_LIB")
+        if not fn.flags & ida_funcs.FUNC_LIB:
+            item["library"] = True
+    comments = {}
+    if "comments" in fields:
+        for i,value in enumerate(record["comments"]):
+            if value and value!=before["comments"][i]:
+                if before["comments"][i]:
+                    raise IDAError(f"Existing comment at {addr}")
+                comments[str(i)] = value
+    plan = dict(before=before,item=item,comments=comments)
+    if len(item)>1:
+        if not api_recovery._annotation(item,True,"skip",set())["ok"]:
+            raise IDAError(f"Protected annotation at {addr}")
+    if fields & {"types","globals","locals","prototype"}:
+        packet = record["metadata"]
+        if not packet:
+            raise IDAError("No reviewed metadata in this record")
+        packet = json.loads(json.dumps(packet))
+        for kind in ("globals","locals","prototype"):
+            if kind not in fields:
+                packet.pop(kind,None)
+        for row in packet.get("locals",[]):
+            if record["library"] and "local_names" not in fields:
+                row["values"].pop("name",None)
+        status = transfer_metadata(ea,OPTIONS,packet,False)["metadata"]
+        if "types" not in fields and "pending" in status["types"].values():
+            raise IDAError("Select types to include required definitions")
+        plan.update(metadata=status,packet=packet)
+    return plan
+
+
+def _complete(plan):
+    return len(plan["item"])==1 and not plan["comments"] and _metadata_ok(plan.get("metadata",{}),True)
+
+
+def _verify(entries):
+    from . import api_pseudocode
+    if not ida_auto.auto_wait():
+        raise IDAError("Analysis interrupted")
+    scope = set(entries)
+    for ea in entries:
+        for ref in idautils.CodeRefsTo(ea,False):
+            scope.update(iter_function_entries(ref))
+    verified = {}
+    for ea in sorted(scope):
+        left = api_pseudocode._read(ea)
+        right = api_pseudocode._read(ea)
+        if "error" in left or left!=right:
+            raise IDAError(f"Failed paired verification at {ea:#x}")
+        verified[hex(ea)] = {k: left[k] for k in ("warnings","red","overlaps") if k in left}
+    if not ida_auto.auto_is_ok():
+        raise IDAError("Analysis changed during verification")
+    return verified
+
+
+def _apply(collection, entries, plans, records, fields, revision):
+    from . import api_types
+    from .data_guard import protect_records
+    from .api_formats import _undoable
+
+    before = _verify(entries)
+    result = {}
+    def perform():
+        applied = {}
+        for address,plan in plans.items():
+            ea = int(address,16)
+            if _complete(plan):
+                applied[address] = "unchanged"
+                continue
+            if "packet" in plan:
+                status = transfer_metadata(ea,OPTIONS,plan["packet"],True)["metadata"]
+                if not _metadata_ok(status):
+                    raise IDAError(f"Metadata conflict at {address}")
+            if len(plan["item"])>1 and not api_recovery._annotation(plan["item"],False,"skip",set())["ok"]:
+                raise IDAError(f"Annotation conflict at {address}")
+            for repeatable,value in plan["comments"].items():
+                if not ida_funcs.set_func_cmt(api_recovery._entry(ea),value,bool(int(repeatable))):
+                    raise IDAError(f"Comment rejected at {address}")
+            applied[address] = "applied"
+        api_types._invalidate_type_users()
+        after = _verify(entries)
+        if after!=before:
+            raise IDAError("Diagnostics or caller scope changed during transfer")
+        for addr,record in records.items():
+            if not _complete(_prepare(int(addr,16),record,fields)):
+                raise IDAError(f"Readback mismatch at {addr}")
+        if kb.load(collection,selectors=[])[0]!=revision:
+            raise IDAError("Pack changed during transfer")
+        return dict(rows=applied,verified=len(after),issues={k:v for k,v in after.items() if v})
+
+    def guarded():
+        outcome = protect_records(perform)
+        integrity = outcome.get("data_integrity",{})
+        if integrity.get("mismatches") or integrity.get("complete") is False:
+            raise IDAError("Record integrity check failed")
+        result.update(outcome)
+
+    if all(_complete(p) for p in plans.values()):
+        return dict(applied=False,unchanged=True,verified=len(before))
+    response = _undoable(result,guarded)
+    if response.get("rolled_back"):
+        response["rollback_verified"] = all(_prepare(int(a,16),records[a],fields)==p for a,p in plans.items())
+    return response
+
+
+@tool
+@idasync
+def knowledge_apply(collection: str, addrs: list[str] | str, fields: list[str], token: str = "",
+                    timeout_sec: int = 180) -> dict:
+    """Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,
+    globals, locals. External library local names also require local_names. Repeat identical selections with
+    the five-minute token for guarded application. Check applied, rows, rollback and verification results."""
+    selected = set(fields)
+    if not selected or selected-_FIELDS or ("local_names" in selected and "locals" not in selected):
+        raise IDAError("Select supported annotation fields")
+    addresses = api_bulk._entries(addrs)
+    if len(addresses)>32:
+        raise IDAError("Select up to 32 entries")
+    source, platform = _identity()
+    args = [SESSION,source,platform,collection,addresses,sorted(selected)]
+    now = time.monotonic()
+    if token:
+        if token not in _PLANS:
+            raise IDAError("Expired, unknown or consumed plan. Preview again.")
+        deadline,expected = _PLANS.pop(token)
+        if deadline<now:
+            raise IDAError("Expired plan")
+    survey, evidence, raw = _survey(collection,addresses,False,0,32,False)
+    plans,records = {},{}
+    for addr,item in survey["rows"].items():
+        if item["status"] not in ("exact","normalized"):
+            raise IDAError(f"Review required at {addr}: {item['status']}")
+        records[addr] = evidence[item["evidence"]]
+        plans[addr] = _prepare(int(addr,16),records[addr],selected)
+    revision = survey["revision"]
+    identity = digest([args,revision,survey,raw,plans,ida_ida.inf_get_database_change_count()])
+    if not token:
+        preview = {a:{k:v for k,v in p.items() if k!="packet"} for a,p in plans.items()}
+        if not all(_metadata_ok(p.get("metadata",{})) for p in plans.values()):
+            return dict(preview=preview,blocked=True)
+        for k in list(_PLANS):
+            if _PLANS[k][0]<now or len(_PLANS)>=32:
+                _PLANS.pop(k)
+        token = uuid.uuid4().hex
+        _PLANS[token] = (now+300,identity)
+        return dict(preview=preview,token=token,expires_sec=300)
+    if identity!=expected:
+        raise IDAError("Stale knowledge plan. Preview again.")
+    # A durable intent precedes IDB edits. Never replay an interrupted intent automatically.
+    intent = dict(token=token,entries=list(plans),state="pending",revision=revision,fields=sorted(selected),
+                  evidence={a:item["evidence"] for a,item in survey["rows"].items()})
+    with kb.store(write=True) as db:
+        db.execute("INSERT INTO history VALUES(?,?,?,?,?)",(token,collection,source,time.time(),kb.encode(intent)))
+    result = _apply(collection,[int(a,16) for a in plans],plans,records,selected,revision)
+    state = ("applied" if result.get("applied") else "unchanged" if result.get("unchanged") else
+             "rolled_back" if result.get("rollback_verified") else "unresolved")
+    with kb.store(write=True) as db:
+        db.execute("UPDATE history SET result=? WHERE token=?",(kb.encode(dict(intent,state=state)),token))
+    return dict(result,token=token,state=state)

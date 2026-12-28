@@ -69,3 +69,67 @@ def test_reference_binding(build,tmp_path,monkeypatch):
                 assert row["status"]=="review" and "references" in row["reason"]
             else:
                 assert row["status"]=="normalized",row
+
+
+def test_guarded_apply(build,tmp_path,monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
+    with live_session(source(build,tmp_path,"A",3)) as c:
+        addr = c.exports["record0"]
+        c.python(f"assert idc.set_func_cmt({addr},'Reviewed reference',1)")
+        c.types(record0="unsigned int __cdecl record0(unsigned int arg);")
+        c.call("analysis_wait")
+        assert c.call("knowledge_store",collection="ref",reviewer="owner",addrs=addr,
+                      external_library="fixture",retain_material=True)["stored"]==1
+    with live_session(source(build,tmp_path,"B",3)) as c:
+        addr = c.exports["record0"]
+        hide(c,[addr])
+        args = dict(collection="ref",addrs=addr,fields=["name","comments","library","prototype","types"])
+        token = c.call("knowledge_apply",**args)["token"]
+        c.python(f"assert idc.set_func_cmt({addr},'Do not replace',1)")
+        reject(c,"knowledge_apply",**args,token=token)
+        assert c.python(f"print(idc.get_func_cmt({addr},1))")=="Do not replace"
+        c.python(f"assert idc.set_func_cmt({addr},'',1)")
+        token = c.call("knowledge_apply",**args)["token"]
+        result = c.call("knowledge_apply",**args,token=token)
+        assert result["applied"] and result["verified"]>=1, result
+        c.python(f"""
+assert idc.get_func_cmt({addr},1)=='Reviewed reference'
+assert idc.get_func_name({addr})=='record0'
+assert idc.get_func_flags({addr}) & ida_funcs.FUNC_LIB
+assert idc.get_type({addr})
+""")
+        reject(c,"knowledge_apply",**args,token=token)
+        assert c.call("knowledge_stats",collection="ref")["applications"][0]["state"]=="applied"
+        again = c.call("knowledge_apply",**args)
+        assert c.call("knowledge_apply",**args,token=again["token"])["unchanged"]
+
+
+def test_rollback_and_revoke(build,tmp_path,monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
+    with live_session(source(build,tmp_path,"A",3)) as c:
+        addr = c.exports["record0"]
+        c.call("knowledge_store",collection="saved",reviewer="owner",addrs=addr,
+               retain_material=True,metadata=False)
+        hide(c,[addr])
+        args = dict(collection="saved",addrs=addr,fields=["name"])
+        reject(c,"knowledge_apply",collection="saved",addrs=addr,fields=["library"])
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_knowledge as k
+k._real = k._verify
+def fail(entries):
+    stats = k._real(entries)
+    if k._name(entries[0]) == "record0":
+        raise ValueError("simulated failure after write")
+    return stats
+k._verify = fail
+""")
+        try:
+            token = c.call("knowledge_apply",**args)["token"]
+            result = c.call("knowledge_apply",**args,token=token)
+            assert result["rolled_back"] and result["rollback_verified"],result
+            assert c.python(f"print(idc.get_func_name({addr}))")!="record0"
+        finally:
+            c.python("from ida_auto_mcp.ida_mcp import api_knowledge as k; k._verify=k._real")
+        token = c.call("knowledge_apply",**args)["token"]
+        c.call("knowledge_control",collection="saved",action="revoke")
+        reject(c,"knowledge_apply",**args,token=token)

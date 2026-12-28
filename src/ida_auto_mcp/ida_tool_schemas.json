@@ -4044,6 +4044,51 @@
     }
   },
   {
+    "name": "knowledge_apply",
+    "description": "Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,\n    globals, locals. External library local names also require local_names. Repeat identical selections with\n    the five-minute token for guarded application. Check applied, rows, rollback and verification results.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "token": {
+          "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection",
+        "addrs",
+        "fields"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "knowledge_control",
     "description": "Manage local signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.",
     "inputSchema": {

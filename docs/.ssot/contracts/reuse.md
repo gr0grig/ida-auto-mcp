@@ -12,3 +12,7 @@ Last updated: 2026-12-28
 ## Signature inventory
 
 [Knowledge](../../../src/ida_auto_mcp/knowledge.py) stores packs, records by collection and content ID, an index by level, size and digest pair, per-input inventories and an application journal. [Worker tools](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) compare original chunks and x86 references with proven PC-relative or loader fixup widths. Unknown bindings, short functions, shared tails, unavailable material and ambiguous targets require review. The [live tests](../../../tests/test_knowledge_live.py) use independently built modules and a closed source.
+
+## Guarded application
+
+[knowledge_apply](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) issues a single-use token for the exact selection, target state, collection revision and fields. Each call accepts up to 32 entries. Re-preview the remaining selection after a committed batch. A pending journal row requires reconciliation against the live IDB. Only external library records can request FUNC_LIB. Selected metadata uses [the existing transfer checks](../../../src/ida_auto_mcp/ida_mcp/transfer_metadata.py). Paired reads of affected functions and callers are required before and after the edit. Diagnostics must agree. Check rollback_verified on failure.
