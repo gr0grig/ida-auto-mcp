@@ -1154,6 +1154,15 @@ def _discarded_scalar_return(cf, call, requested):
     return discarded.create_func(details) and discarded.equals_to(effective)
 
 
+def _calls_by_site(cf, selected):
+    """Keep every rendering of each requested instruction, including duplicate branches."""
+    by_site = {}
+    for item in cf.treeitems:
+        if item.op == ida_hexrays.cot_call and item.ea in selected:
+            by_site.setdefault(item.ea, []).append(item.cexpr)
+    return by_site
+
+
 def _set_callsite_group(edits):
     if not edits or any(e.get("kind") != "callsite" for e in edits):
         raise ValueError("An atomic call-site group requires only kind=callsite edits")
@@ -1195,10 +1204,9 @@ def _set_callsite_group(edits):
                 ida_hexrays.mark_cfunc_dirty(entry)
                 cf = decompile_checked(entry, fresh=True)
                 cf.get_pseudocode()
-                trees[entry] = cf
-            cf = trees[entry]
-            calls = [item.cexpr for item in cf.treeitems
-                     if item.ea == ea and item.op == ida_hexrays.cot_call]
+                trees[entry] = cf, _calls_by_site(cf, first)
+            cf, by_site = trees[entry]
+            calls = by_site.get(ea, ())
             # A direct callee expression can retain the shared entry prototype.
             # The argument list carries the signature used at this call site.
             stored = ida_typeinf.tinfo_t()

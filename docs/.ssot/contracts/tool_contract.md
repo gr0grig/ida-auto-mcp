@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.91
+Version: v1.92
 
 ## Windows session lifetime
 
@@ -13,6 +13,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Local rename conflicts
 
 When a local rename conflicts with a name in the same function, the rejected row reports `conflict_source` (`existing` or `batch`) and `conflict_local_id` (null if the owner is ambiguous). The ID describes ownership during binding. Check the owning row's outcome before retrying. With `suffix_conflicts=true`, suffix selection starts at 2, takes the first free name, and reconsiders names freed during the batch.
+
+## Call operand verification
+
+`apply_call_types` accepts an explicit `timeout_sec` of 1 through 900 seconds, default 120. `operation_status` identifies the function during inference and reports the number of matches before preview or application. Grouped call operands are checked against every corresponding call expression in a fresh tree per function, including duplicate renderings. Preview restores and verifies the previous operands.
 
 ## Type edit diagnostics
 

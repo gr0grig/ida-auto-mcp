@@ -18,14 +18,18 @@ def test_four_callers_eight_nodes_seven_physical_sites(monkeypatch):
     m = Obj(call_analysis=lambda cf, expr: {}, call_source=lambda fn: (fn, "field"), corrected_pointer=None)
     monkeypatch.setitem(sys.modules, "fixture.recovery_extended", m)
     setter = Mock(return_value=[])
+    progress = Mock()
     instance = dict(__package__="fixture", Annotated=Annotated, IDAError=ValueError,
+                    operation_progress=progress,
                     tool=lambda f: f, idasync=lambda f: f, _entries=lambda *a: (list(nodes), False),
                     _tree=lambda ea: Obj(treeitems=nodes[ea]), _bare=lambda fn: fn,
                     hx=Obj(cot_call=1), BAD=-1, ti=Obj(tinfo_t=object),
                     ida_nalt=Obj(get_op_tinfo=lambda *a: False), _text=lambda expr, cf: expr.x,
                     api_types=Obj(set_type=Obj(__wrapped__=setter)))
     infer = _worker_function("api_workflow.py", "apply_call_types", instance)
-    page = infer(list(nodes))
+    page = infer(list(nodes), timeout_sec=600)
+    assert [c.args[0] for c in progress.call_args_list[:-1]] == list(nodes)
+    progress.assert_called_with(phase="preview_calls", matched_sites=7, edits_total=7)
     assert len(page["evidence"]) == 7
     assert [row["addr"] for row in setter.call_args.args[0]] == list(map(hex, range(7)))
     assert setter.call_args.kwargs["atomic_calls"]
@@ -51,16 +55,19 @@ def test_verify_every_ctree_copy_before_accepting_operand(difference):
         return Obj(op=1, ea=10, cexpr=expr)
     tree = Obj(treeitems=[node(False), node(True)], get_pseudocode=lambda: None)
     nalt = Mock()
-    nalt.get_op_tinfo.return_value = True
+    nalt.get_op_tinfo.side_effect = [True, False]
     env = dict(_callsite_edit=lambda e: (10, 0, ptr, None, None),
                ida_hexrays=Obj(cot_call=1, mark_cfunc_dirty=lambda ea: None),
                ida_typeinf=Obj(tinfo_t=lambda: stored), ida_nalt=nalt,
                decompile_checked=lambda *a, **k: tree, IDAError=ValueError)
+    env["_calls_by_site"] = _worker_function("api_types.py", "_calls_by_site", env)
     group = _worker_function("api_types.py", "_set_callsite_group", env)
     row, = group([dict(kind="callsite", addr="0xa", ty="callback")])
     assert row["ok"] == (not difference), row
     if difference:
         nalt.del_op_tinfo.assert_called_once_with(10, 0)
+        assert row["applied"] is False and row["status"] == "failed"
+        assert "Fresh pseudocode" in row["error"]
     else:
         nalt.del_op_tinfo.assert_not_called()
 

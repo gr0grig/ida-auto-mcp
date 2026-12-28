@@ -685,6 +685,10 @@
         "replace_override": {
           "type": "boolean",
           "description": "Allow replacing existing call operand types only at explicitly selected sites"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900) for inference and application"
         }
       },
       "required": [

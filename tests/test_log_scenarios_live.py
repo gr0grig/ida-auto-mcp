@@ -22,7 +22,7 @@ def test_inferred_calls_and_group_preflight(build):
         c.declare("struct Table { int (__cdecl *callback)(int arg); };")
         c.types(indirect_use="int __cdecl indirect_use(Table *ops, int i)")
         ea = c.exports["indirect_use"]
-        response = c.call("apply_call_types", addrs=[ea, ea], preview=True)
+        response = c.call("apply_call_types", addrs=[ea, ea], preview=True, timeout_sec=600)
         assert len(response["evidence"]) == len(response["results"]) == 1
         assert response["results"][0]["ok"]
         edit = response["results"][0]["edit"]
@@ -32,6 +32,11 @@ def test_inferred_calls_and_group_preflight(build):
             return c.python(f"import ida_nalt,ida_typeinf\nprint(ida_nalt.get_op_tinfo(ida_typeinf.tinfo_t(), {site}, 0))")
 
         assert stored() == "False"
+        for budget in (0, 901):
+            invalid = c.server.router.route_request("tools/call", {"name": "apply_call_types", "arguments": {
+                "instance_id": c.instance, "addrs": [ea], "preview": False, "timeout_sec": budget}})
+            assert invalid["isError"] and "timeout_sec" in invalid["content"][0]["text"]
+            assert stored() == "False"
         active = dict(edit, preview=False)
         bad = c.call("set_type", edits=[active, dict(active, addr=ea)], atomic_calls=True)
         assert bad[0]["status"] == "skipped" and bad[0]["blocked_by"] == [1] and "error" not in bad[0]
@@ -316,3 +321,31 @@ def test_local_conflict_owner_and_suffix(build):
                           suffix_conflicts=True)["local"][0]
         assert suffixed["ok"] and suffixed["name_after"] == "groupEnd_2"
         assert suffixed["local_id"] == rows[0]["conflict_local_id"]
+
+
+def test_many_call_previews_leave_operands_unchanged(build, tmp_path):
+    src = tmp_path / "many_calls.c"
+    src.write_text(
+        "typedef struct Table { int (__cdecl *callback)(int arg); } Table;\n"
+        "__declspec(dllexport) int __cdecl many(Table *ops, int i){\n"
+        + "".join(f"i=ops->callback(i+{i});\n" for i in range(90))
+        + "return i;}"
+    )
+    with live_session(build(str(src), optimization="/Od")) as c:
+        c.declare("struct Table { int (__cdecl *callback)(int arg); };")
+        c.types(many="int __cdecl many(Table *ops, int i)")
+        a = c.exports["many"]
+        x = c.call("apply_call_types", addrs=[a], preview=True, max_output_chars=0, timeout_sec=600)
+        assert len(x["results"]) == 90 and all(v["ok"] for v in x["results"])
+        edits = [e["edit"] for e in x["results"]]
+        results = c.call("set_type", edits=edits, atomic_calls=True, max_output_chars=0, timeout_sec=600)
+        assert results == x["results"]
+        sites = [int(e["addr"], 16) for e in edits]
+        assert len(set(sites)) == 90
+        check = ("import ida_nalt, ida_typeinf\n"
+                 f"print(sum(ida_nalt.get_op_tinfo(ida_typeinf.tinfo_t(), ea, 0) for ea in {sites}))")
+        assert c.python(check).strip() == "0"
+        applied = c.call("apply_call_types", addrs=[a], preview=False, max_output_chars=0, timeout_sec=600)
+        assert len(applied["results"]) == 90
+        assert all(r["ok"] and r["applied"] and r["argument_count"] == 1 for r in applied["results"])
+        assert c.python(check).strip() == "90"

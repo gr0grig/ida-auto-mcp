@@ -1038,3 +1038,12 @@ def test_suffix_scan_scales_with_assigned_names():
             assert name == f"entry_{i}"
             taken.add(name)
     assert taken.probes == 19999
+
+
+def test_callsite_index_preserves_all_renderings_and_ignores_non_calls():
+    from types import SimpleNamespace as O
+    index = _worker_function("api_types.py", "_calls_by_site", {"ida_hexrays": O(cot_call=7)})
+    items = [O(op=7, ea=42, cexpr="branch1"), O(op=6, ea=42),
+             O(op=7, ea=43, cexpr="other"), O(op=7, ea=42, cexpr="branch2"),
+             O(op=7, ea=44, cexpr="last")]
+    assert index(O(treeitems=iter(items)), {42: 0, 44: 1}) == {42: ["branch1", "branch2"], 44: ["last"]}

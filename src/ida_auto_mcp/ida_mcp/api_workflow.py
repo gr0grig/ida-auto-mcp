@@ -1626,6 +1626,7 @@ def apply_call_types(
     replace_override: Annotated[
         bool, "Allow replacing existing call operand types only at explicitly selected sites"
     ] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900) for inference and application"] = 120,
 ) -> dict:
     """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
     entries, more = _entries(addrs, 0, 100)
@@ -1649,7 +1650,10 @@ def apply_call_types(
     mapping = {int(k, 0): v for k, v in (by_value or {}).items()}
     edits, evidence = [], []
     inferred = {}
-    for ea in dict.fromkeys(entries):
+    unique_entries = dict.fromkeys(entries)
+    for position, ea in enumerate(unique_entries, 1):
+        operation_progress(ea, phase="infer_calls", function_index=position,
+                           functions_total=len(unique_entries), matched_sites=len(evidence))
         cf = _tree(ea)
         for item in cf.treeitems:
             if item.op != hx.cot_call or item.ea == BAD or (allowed is not None and item.ea not in allowed):
@@ -1696,6 +1700,8 @@ def apply_call_types(
                 )
     if len(edits) > 100:
         raise IDAError("Narrow the selection to at most 100 call sites")
+    operation_progress(phase="preview_calls" if preview else "apply_calls",
+                       matched_sites=len(evidence), edits_total=len(edits))
     if force_abi:
         from .ctree_repairs import pin_calls
 
