@@ -488,3 +488,98 @@ def stack_field_audit(
                 partial=bool(errors or following is not None), next_offset=following,
                 columns=["site", "entry", "operand", "frame_byte", "record", "member", "match", "paths"],
                 rows=[rows[i] for i in indices])
+
+
+def _refs(check, tid):
+    if tid == ida_idaapi.BADADDR:
+        return None
+    refs = []
+    for ref in idautils.XrefsTo(tid):
+        check()
+        refs.append(hex(ref.frm))
+    return sorted(set(refs))
+
+
+def _catalog(check, names, contains, kinds, xrefs, declarations):
+    rows = {}
+    for ordinal, name, t in _numbered(check, names):
+        if contains.casefold() not in name.casefold():
+            continue
+        kind = ("union" if t.is_union() else "struct" if t.is_udt() else
+                "enum" if t.is_enum() else "other")
+        if kinds and kind not in kinds:
+            continue
+        fields = []
+        size = t.get_size()
+        forward = t.is_forward_decl()
+        if t.is_udt() and not forward:
+            for i, member in enumerate(_members(t)):
+                check()
+                field = [member.name, member.offset, member.size, str(member.type), member.cmt]
+                if xrefs:
+                    field.append(_refs(check, t.get_udm_tid(i)))
+                fields.append(field)
+        elif t.is_enum() and not forward:
+            values = ti.enum_type_data_t()
+            if not t.get_enum_details(values):
+                raise IDAError(f"Cannot read enum {name}")
+            for i, member in enumerate(values):
+                check()
+                field = [member.name, member.value, member.cmt]
+                if xrefs:
+                    field.append(_refs(check, t.get_edm_tid(i)))
+                fields.append(field)
+        row = [ordinal, name, kind, size if 0 <= size < ti.BADSIZE else None,
+               t.get_alignment(), forward, fields]
+        if xrefs:
+            row.append(_refs(check, t.get_tid()))
+        # Include the full definition in change detection even on compact pages.
+        declaration = _declaration(t, name)
+        fingerprint = _digest([row, declaration])
+        if declarations:
+            row.append(declaration)
+        rows[str(ordinal)] = row, fingerprint
+    return rows
+
+
+@tool
+@idasync
+def type_catalog(
+    names: Annotated[list[str] | str, "Exact numbered type names. Omit for all."] = "",
+    contains: Annotated[str, "Case-insensitive substring in type name"] = "",
+    kinds: Annotated[list[str] | None, "Select struct, union, enum, other"] = None,
+    xrefs: Annotated[bool, "Append sorted referring addresses to each type and member. Null means no TID."] = False,
+    declarations: Annotated[bool, "Append rendered type declarations"] = False,
+    if_digest: Annotated[str, "Suppress all rows on an exact match of the entire selection"] = "",
+    known: Annotated[dict[str, str] | None, "Pass {} to collect per-ordinal digests or a complete previous map to list changes"] = None,
+    offset: int = 0, count: int = 50, timeout_sec: int = 120,
+) -> dict:
+    """Read numbered IDB types without addresses. Sizes and alignment in bytes, field positions and widths in bits.
+    Members are [name,bit,width,type,comment] or [name,raw enum value,comment], optionally followed by xrefs.
+    Merge page digests for the same selection and IDB before passing known. Check removed ordinals and next_offset."""
+    if kinds is not None and (not kinds or set(kinds) - {"struct", "union", "enum", "other"}):
+        raise IDAError("Expected struct, union, enum or other")
+    if if_digest and (known is not None or offset):
+        raise IDAError("Use if_digest on the first page without known")
+    if known is not None and any(not re.fullmatch("[1-9][0-9]*", k) or not re.fullmatch("[0-9a-f]{64}", v)
+                                 for k, v in known.items()):
+        raise IDAError("Expected ordinal to SHA-256 mapping")
+    selected = ([names] if names else []) if isinstance(names, str) else names
+    rows = _stable_walk(_catalog, selected, contains, kinds, xrefs, declarations)
+    hashes = {k: v[1] for k, v in rows.items()}
+    digest = _digest([hashes, xrefs, declarations])
+    changed = [key for key, value in hashes.items() if (known or {}).get(key) != value]
+    indices, following = _page(len(changed), offset, count, 500)
+    if if_digest == digest:
+        return dict(checked=len(rows), unchanged=True, digest=digest, next_offset=None)
+    columns = ["ordinal", "name", "kind", "size", "alignment", "forward", "members"]
+    if xrefs:
+        columns.append("xrefs")
+    if declarations:
+        columns.append("declaration")
+    result = dict(checked=len(rows), total=len(changed), digest=digest, next_offset=following,
+                  columns=columns, rows=[rows[changed[i]][0] for i in indices])
+    if known is not None:
+        result.update(digests={changed[i]: hashes[changed[i]] for i in indices},
+                      removed=sorted(known.keys() - hashes.keys(), key=int))
+    return result

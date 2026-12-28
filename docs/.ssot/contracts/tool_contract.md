@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.50
+Version: v1.51
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -74,6 +74,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Stack member consistency
 
 [stack_field_audit](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) rereads stack member references. Resolve each owner separately. An unresolved frame or ambiguous stack operand is an error. Arrays use element-relative offsets and nested records include overlapping intervals. Only mismatches are listed by default.
+
+## Numbered type catalog
+
+[type_catalog](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) reads all selected layouts on every request. It hashes declarations even for compact rows. Per-ordinal comparisons report differences within the selected scope, including ordinals that leave it. Requested exact names must exist. A missing TID yields null for xrefs.
 
 ## Paired pseudocode diagnostics
 

@@ -128,6 +128,7 @@ trace_data_flow,success,success,tests/test_recovery_extended_gui.py::test_sessio
 transfer_annotations,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 transfer_features,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 transfer_instruction_window,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
+type_catalog,9.2 and 9.5 only,not run,tests/test_bulk_evidence_live.py::test_type_catalog,
 undefine,success,success,tests/test_recovery_extended_gui.py::test_synthetic_items,tests/test_recovery_extended_gui.py::test_synthetic_items
 undo_annotations,success,success,tests/test_coverage_gui.py::test_branches_and_arguments,tests/test_coverage_gui.py::test_branches_and_arguments
 union_selection,success,success,tests/test_decomp_scan_gui.py::test_callsite_prototype_is_local_and_persistent[x64],tests/test_decomp_scan_gui.py::test_callsite_prototype_is_local_and_persistent[x64]

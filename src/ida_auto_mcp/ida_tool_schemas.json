@@ -7632,6 +7632,86 @@
     }
   },
   {
+    "name": "type_catalog",
+    "description": "Read numbered IDB types without addresses. Sizes and alignment in bytes, field positions and widths in bits.\n    Members are [name,bit,width,type,comment] or [name,raw enum value,comment], optionally followed by xrefs.\n    Merge page digests for the same selection and IDB before passing known. Check removed ordinals and next_offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Exact numbered type names. Omit for all."
+        },
+        "contains": {
+          "type": "string",
+          "description": "Case-insensitive substring in type name"
+        },
+        "kinds": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Select struct, union, enum, other"
+        },
+        "xrefs": {
+          "type": "boolean",
+          "description": "Append sorted referring addresses to each type and member. Null means no TID."
+        },
+        "declarations": {
+          "type": "boolean",
+          "description": "Append rendered type declarations"
+        },
+        "if_digest": {
+          "type": "string",
+          "description": "Suppress all rows on an exact match of the entire selection"
+        },
+        "known": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pass {} to collect per-ordinal digests or a complete previous map to list changes"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "undefine",
     "description": "Undefine item(s) at each address, converting them back to raw bytes.\n    Size is determined from `end` (exclusive) or `size`; defaults to 1 byte.\n    Uses ida_bytes.DELIT_EXPAND so adjacent items spanning into the range are\n    fully removed. Returns {addr, start, size} on success.",
     "inputSchema": {

@@ -321,3 +321,55 @@ def test_stack_field_audit(build, tmp_path):
         assert any(r[5] == "alias" and r[6] and "record.items[0].nested.second" in r[-1] for r in full["rows"])
         assert c.call("stack_field_audit", types="BulkInner", count=1, include_matches=True)["next_offset"] == 1
         reject(c, "stack_field_audit", types="MissingBulkType")
+
+
+CATALOG_QUERY = """import ida_typeinf as ti, json
+rows=[]
+for ordinal in range(1,ti.get_ordinal_limit(None)):
+ t=ti.tinfo_t()
+ if not t.get_numbered_type(None,ordinal):continue
+ name=ti.get_numbered_type_name(None,ordinal)
+ if not name or 'CatalogItem' not in name:continue
+ u=ti.udt_type_data_t()
+ assert t.get_udt_details(u)
+ rows.append([ordinal,name,'struct',t.get_size(),t.get_alignment(),t.is_forward_decl(),
+  [[m.name,m.offset,m.size,str(m.type),m.cmt] for m in u]])
+print(json.dumps(rows))
+"""
+
+
+def test_type_catalog(build, tmp_path):
+    with live_session(stack_file(build, tmp_path)) as c:
+        setup = stack_data(c)
+        assert not setup["stderr"], setup
+        c.declare("enum BulkEnum { BulkZero=0, BulkThree=3 };",
+                  *(f"struct CatalogItem{i} {{ int start; char bytes[12]; BulkOuter nested; }};" for i in range(20)))
+        c.call("analysis_wait")
+        result = c.call("type_catalog", contains="bulk", xrefs=True, declarations=True, max_output_chars=0)
+        rows = {r[1]: r for r in result["rows"]}
+        assert rows["BulkUnion"][2:5] == ["union",8,4]
+        assert [m[1:3] for m in rows["BulkBits"][6]] == [[0,3],[3,5],[8,24]]
+        assert rows["BulkEnum"][6][1][:2] == ["BulkThree",3]
+        assert "BulkThree" in rows["BulkEnum"][-1]
+        assert len(rows["BulkInner"][6][1][-1]) == 2
+        args = dict(contains="CatalogItem")
+        first = c.call("type_catalog", **args, known={}, max_output_chars=0)
+        assert len(first["digests"]) == first["checked"] == 20
+        old, new = compare(c, CATALOG_QUERY, "type_catalog", dict(**args, if_digest=first["digest"]))
+        assert old == first["rows"] and new["unchanged"] and new["checked"] == len(old)
+        assert c.call("type_catalog", **args, known=first["digests"])["rows"] == []
+        assert c.call("type_catalog", names=["BulkInner", "BulkEnum"], kinds=["enum"])["checked"] == 1
+        assert c.call("type_catalog", **args, offset=3, count=3)["rows"] == old[3:6]
+        c.python(f"""
+import ida_typeinf as ti
+assert ti.del_numbered_type(None,{old[0][0]})
+""")
+        c.declare("struct CatalogItemAdded { short extra; int values[4]; };")
+        c.call("analysis_wait")
+        delta = c.call("type_catalog", known=first["digests"], **args)
+        assert len(delta["rows"]) == 1 and delta["rows"][0][1] == "CatalogItemAdded", delta
+        assert delta["removed"] == ([str(old[0][0])] if delta["rows"][0][0] != old[0][0] else [])
+        assert c.call("type_catalog", **args, if_digest=new["digest"], count=2)["next_offset"] == 2
+        reject(c, "type_catalog", offset=-1)
+        reject(c, "type_catalog", known={"1":"bad"})
+        reject(c, "type_catalog", kinds=["bad"])
