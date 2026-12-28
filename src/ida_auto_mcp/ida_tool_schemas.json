@@ -68,7 +68,7 @@
   },
   {
     "name": "analyze_batch",
-    "description": "Analyze multiple functions in one call. Selectively include decompilation,\n    disassembly, xrefs, strings, and callees per function. More efficient than\n    calling analyze_function N times — single IDA round-trip.",
+    "description": "Analyze multiple functions in one call. Selectively include decompilation,\n    disassembly, xrefs, strings, and callees per function. More efficient than\n    calling analyze_function N times. With pseudocode_only, selectors or known_digests,\n    only pseudocode and diagnostics are collected. Follow next_offset and inspect errors\n    and unstable_functions. Changed output uses full functions even outside selected lines.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -109,6 +109,55 @@
         "warnings_only": {
           "type": "boolean",
           "description": "Return one summary with warning-bearing functions and decompilation failures"
+        },
+        "pseudocode_only": {
+          "type": "boolean",
+          "description": "Two fresh passes. One summary with lines, diagnostics and per-entry digests."
+        },
+        "match": {
+          "type": "string",
+          "description": "Case-sensitive literal pseudocode substring. Activates pseudocode-only mode."
+        },
+        "line_numbers": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One-based lines to include in addition to matches"
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "Lines before and after each hit (0..20)"
+        },
+        "known_digests": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Previous entry to digest map. Emit only changes after rechecking."
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
         }
       },
       "required": [

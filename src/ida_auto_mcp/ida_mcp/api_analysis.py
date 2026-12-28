@@ -1602,12 +1602,30 @@ def analyze_batch(
     include_strings: Annotated[bool, "Include strings (default: true)"] = True,
     include_callees: Annotated[bool, "Include callees (default: true)"] = True,
     warnings_only: Annotated[bool, "Return one summary with warning-bearing functions and decompilation failures"] = False,
+    pseudocode_only: Annotated[bool, "Two fresh passes. One summary with lines, diagnostics and per-entry digests."] = False,
+    match: Annotated[str, "Case-sensitive literal pseudocode substring. Activates pseudocode-only mode."] = "",
+    line_numbers: Annotated[list[int] | None, "One-based lines to include in addition to matches"] = None,
+    context_lines: Annotated[int, "Lines before and after each hit (0..20)"] = 0,
+    known_digests: Annotated[dict[str, str] | None, "Previous entry to digest map. Emit only changes after rechecking."] = None,
+    offset: int = 0, count: int = 10, timeout_sec: int = 180,
 ) -> list[dict]:
     """Analyze multiple functions in one call. Selectively include decompilation,
     disassembly, xrefs, strings, and callees per function. More efficient than
-    calling analyze_function N times — single IDA round-trip."""
+    calling analyze_function N times. With pseudocode_only, selectors or known_digests,
+    only pseudocode and diagnostics are collected. Follow next_offset and inspect errors
+    and unstable_functions. Changed output uses full functions even outside selected lines."""
     addrs = normalize_list_input(addrs)
 
+    if pseudocode_only or match or line_numbers is not None or known_digests is not None or context_lines:
+        from .api_bulk import selected_pseudocode
+        from .sync import IDAError
+        if warnings_only or not include_decompile or include_asm:
+            raise IDAError("Pseudocode selection requires decompilation without warnings_only or assembly")
+        return [selected_pseudocode(addrs, match, line_numbers, context_lines, known_digests, offset, count)]
+
+    if offset or count != 10:
+        from .sync import IDAError
+        raise IDAError("Pagination requires pseudocode_only or a selector")
     if warnings_only:
         issues = []
         errors = []

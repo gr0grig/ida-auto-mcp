@@ -48,7 +48,7 @@ def _entries(addrs):
 
 def _paired(entries, offset, count, project):
     indices, following = _page(len(entries), offset, count)
-    rows, errors, changed = {}, [], {}
+    rows, errors, changed, seen = {}, [], {}, set()
     if not ida_auto.auto_is_ok():
         raise IDAError("Call analysis_wait before reading evidence")
     for i in indices:
@@ -58,15 +58,19 @@ def _paired(entries, offset, count, project):
             if getattr(ida_funcs.get_func(ea), "start_ea", None) != ea:
                 raise IDAError("Expected a function entry")
             address = hex(ea)
-            if address in rows or address in changed:
+            if address in seen:
                 raise IDAError("Duplicate entry")
-            operation_progress(ea, offset=i, total=len(entries))
-            first = scan_loop(api_pseudocode._inspect, ea, project)
-            second = scan_loop(api_pseudocode._inspect, ea, project)
+            seen.add(address)
+            operation_progress(address, offset=i, total=len(entries))
+            first = api_pseudocode._read(ea, project)
+            second = api_pseudocode._read(ea, project)
             if first != second:
                 changed[address] = [first, second]
-                continue
-            rows[address] = second
+            if "error" in first or "error" in second:
+                failure = first if "error" in first else second
+                errors.append(dict(addr=address, index=i, **failure))
+            elif address not in changed:
+                rows[address] = second
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:
@@ -583,3 +587,37 @@ def type_catalog(
         result.update(digests={changed[i]: hashes[changed[i]] for i in indices},
                       removed=sorted(known.keys() - hashes.keys(), key=int))
     return result
+
+
+def selected_pseudocode(addrs, match, line_numbers, context_lines, known, offset, count):
+    if line_numbers is not None and (not line_numbers or any(n < 1 for n in line_numbers)):
+        raise IDAError("Expected one-based line numbers")
+    if not 0 <= context_lines <= 20 or (context_lines and not (match or line_numbers)):
+        raise IDAError("Expected context_lines=0..20 with a selector")
+    if known is not None and any(not re.fullmatch("0x[0-9a-f]+", k) or not re.fullmatch("[0-9a-f]{64}", v)
+                                 for k, v in known.items()):
+        raise IDAError("Use the returned entry to SHA-256 map")
+    requested = set(line_numbers or ())
+
+    def project(check, cf, plain):
+        selected = []
+        end = 0
+        for n, line in enumerate(plain, 1):
+            check()
+            if (not match and not requested) or n in requested or (match and match in line):
+                start = max(end, n - 1 - context_lines)
+                end = min(len(plain), n + context_lines)
+                selected.extend([i + 1, plain[i]] for i in range(start, end))
+        return selected
+
+    page, observations = _paired(_entries(addrs), offset, count, project)
+    functions, digests = {}, {}
+    for address, obs in observations.items():
+        lines = obs.pop("projection")
+        # Always compare the entire paired observation, including unselected lines.
+        digest = _digest([address, match, sorted(requested), context_lines, obs])
+        if (known or {}).get(address) == digest:
+            continue
+        digests[address] = digest
+        functions[address] = dict(lines=lines, **{k: v for k, v in obs.items() if k not in ("text", "tree")})
+    return dict(page, functions=functions, digests=digests, unchanged=len(observations) - len(functions))

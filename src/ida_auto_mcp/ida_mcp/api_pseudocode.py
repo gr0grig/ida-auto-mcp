@@ -91,9 +91,11 @@ def _inspect(check, ea, project=None):
                 tree=ctree_digest(cf, hx, checkpoint=check), **issues)
 
 
-def _read(ea):
+def _read(ea, project=None):
     try:
-        return scan_loop(_inspect, ea)
+        if project is None:
+            return scan_loop(_inspect, ea)
+        return scan_loop(_inspect, ea, project)
     except (CancelledError, IDASyncError):
         raise
     except Exception as exc:

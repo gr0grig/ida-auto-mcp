@@ -373,3 +373,91 @@ assert ti.del_numbered_type(None,{old[0][0]})
         reject(c, "type_catalog", offset=-1)
         reject(c, "type_catalog", known={"1":"bad"})
         reject(c, "type_catalog", kinds=["bad"])
+
+
+def test_analyze_batch(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        addresses = [c.exports["sample0"], c.exports["sample1"]]
+        script = PAIRED + """
+out=[]
+for ea in mcp_data:
+    a=read(ea)
+    assert a==read(ea)
+    out.append(a[:4])
+print(json.dumps(out))
+"""
+        args = dict(addrs=addresses, match="return ", line_numbers=[2,3], context_lines=1)
+        old, result = compare(c, script, "analyze_batch", args, [int(a,16) for a in addresses])
+        page = result[0]
+        assert page["checked"] == 2 and not page["partial"]
+        for ea, (text, warnings, red, overlap) in zip(addresses, old):
+            lines = text.splitlines()
+            hits = {2,3} | {n for n, line in enumerate(lines,1) if "return " in line}
+            assert len(hits) > 2
+            expected = [[n,line] for n,line in enumerate(lines,1) if any(abs(n-x)<=1 for x in hits)]
+            row = page["functions"][ea]
+            assert row["lines"] == expected
+            assert row.get("warnings",[]) == warnings and row.get("red",[]) == red
+            assert [v[1] for v in row.get("overlaps", [])] == overlap
+        delta = c.call("analyze_batch", **args, known_digests=page["digests"])[0]
+        assert delta["checked"] == delta["unchanged"] == 2 and not delta["functions"]
+        assert c.call("analyze_batch", **args, count=1)[0]["next_offset"] == 1
+        assert c.call("analyze_batch", **args, offset=1)[0]["checked"] == 1
+        none = dict(addrs=addresses, match="missing_selector")
+        before = c.call("analyze_batch", **none, known_digests=page["digests"])[0]
+        assert len(before["functions"]) == 2 and all(not row["lines"] for row in before["functions"].values())
+        c.python(f"assert ida_name.set_name({addresses[0]},'changedOutsideSelection',ida_name.SN_NOWARN)")
+        c.call("analysis_wait")
+        after = c.call("analyze_batch", **none, known_digests=before["digests"])[0]
+        assert after["unchanged"] == 1 and list(after["functions"]) == [addresses[0]]
+        assert not after["functions"][addresses[0]]["lines"]
+        assert c.call("analyze_batch", addrs=addresses[0], warnings_only=True)[0]["checked"] == 1
+        assert c.call("analyze_batch", addrs=addresses[0], max_output_chars=0)[0]["decompiled"]
+        error = c.call("analyze_batch", addrs=["0"], pseudocode_only=True)[0]
+        assert error["errors"] and error["partial"] and error["unchanged"] == 0
+        truncated = c.call("analyze_batch", addrs=addresses, pseudocode_only=True, max_output_chars=500)
+        assert truncated["truncated"] and truncated["partial"] and truncated["cache_id"]
+        reject(c, "analyze_batch", **args, warnings_only=True)
+        reject(c, "analyze_batch", addrs=addresses, line_numbers=[0])
+        reject(c, "analyze_batch", addrs=addresses, context_lines=1)
+        reject(c, "analyze_batch", **args, known_digests={addresses[0]:"bad"})
+
+
+def test_paired_evidence_excludes_unstable_and_failed_reads(build):
+    with live_session(build("decomp_scan")) as c:
+        addr = c.exports["raw_record"]
+        options = dict(addrs=addr, match="missing_selector")
+        stable = c.call("analyze_batch", **options)[0]
+        assert stable["checked"] == 1
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as m
+m._native = m.hx.decompile
+m._visits = 0
+def wrapped(ea, failure, flags):
+    assert flags & m.hx.DECOMP_NO_CACHE
+    m._visits += 1
+    if m._visits == 3:
+        raise ValueError("first read failed")
+    cf = m._native(ea, failure, flags)
+    cf.get_pseudocode()
+    if m._visits == 2:
+        cf.get_lvars()[0].set_overlapped_var()
+    return cf
+m.hx.decompile = wrapped
+""")
+        try:
+            changed = c.call("analyze_batch", known_digests=stable["digests"], **options)[0]
+            assert not changed["unchanged"] and not changed["digests"]
+            assert changed["unstable_functions"][addr][1]["overlaps"]
+            failed = c.call("local_evidence", addrs=addr, max_output_chars=0)
+            assert failed["errors"][0]["error"] == "first read failed"
+            assert "tree" in failed["unstable_functions"][addr][1]
+            for partial in (failed, changed):
+                assert partial["partial"] and partial["checked"] == 0 and not partial["functions"]
+            assert c.python("from ida_auto_mcp.ida_mcp import api_pseudocode as m; print(m._visits)") == "4"
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as m
+m.hx.decompile = m._native
+del m._native, m._visits
+""")

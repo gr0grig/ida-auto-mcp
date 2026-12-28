@@ -764,6 +764,10 @@ class IdaAutoMcpServer:
                         summary.update(truncated=True, cache_id=cache_id, total_chars=total_chars)
                         if structured.get("stderr"):
                             summary["stderr"] = structured["stderr"][-min(320, max_output):]
+                    elif (name == "analyze_batch" and isinstance(structured, list) and structured
+                          and isinstance(structured[0], dict) and "unstable_functions" in structured[0]):
+                        summary = dict(partial=True, truncated=True, cache_id=cache_id, total_chars=total_chars,
+                                       coverage_warning="Read cache_id from offset 0 for diagnostics and cursors.")
                     elif name in {"local_evidence", "metadata_snapshot", "function_scope", "global_audit", "stack_field_audit", "type_catalog", "pseudocode_check"} and isinstance(structured, dict):
                         summary = dict(partial=True, page_clean=False, truncated=True, cache_id=cache_id,
                                        checked=structured.get("checked"), next_offset=None,

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.51
+Version: v1.52
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -78,6 +78,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Numbered type catalog
 
 [type_catalog](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) reads all selected layouts on every request. It hashes declarations even for compact rows. Per-ordinal comparisons report differences within the selected scope, including ordinals that leave it. Requested exact names must exist. A missing TID yields null for xrefs.
+
+## Selective paired batch reads
+
+[analyze_batch](../../../src/ida_auto_mcp/ida_mcp/api_analysis.py) delegates selective requests to [paired reads](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py). Compare fresh pseudocode, ctree, warnings, red spans, overlaps and the selected output before suppressing unchanged functions. Filters affect only presentation. Failure or instability prevents a digest and unchanged credit. Existing default and warnings-only modes retain their return formats.
 
 ## Paired pseudocode diagnostics
 
