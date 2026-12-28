@@ -744,14 +744,19 @@ def split_stack_local(
     boundary: Annotated[str, "assignment, constructor, first_store or argument_home"] = "assignment",
     new_type: Annotated[str,"Second type for argument_home or constructor. Required aggregate type for first_store."] = "",
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+    original_at: Annotated[str, "Optional full-width assignment anchoring the original lifetime"] = "",
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
     Use first_store with new_type for a field-wise lifetime beginning at byte zero. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
+    When a single split fails, preview with original_at pointing to the other
+    assignment of the same unedited local. Use the returned IDs for both lifetimes.
     An unconfirmed split and a preview restore all prior local settings.
     """
+    if original_at and boundary != "assignment":
+        raise IDAError("original_at requires the assignment boundary")
     if boundary in ("constructor", "argument_home", "first_store"):
         from .api_workflow import _split_storage
 
@@ -775,8 +780,18 @@ def split_stack_local(
     assigned, before = _assigned_stack_local(cf, site)
     if assigned.location.compare(var.location) != 0:
         raise IDAError("The assignment writes a different stack local")
+    anchor = None
+    if original_at:
+        anchor = parse_address(original_at)
+        if anchor == site or not ida_funcs.func_contains(func, anchor) or not ida_bytes.is_code(ida_bytes.get_flags(anchor)):
+            raise IDAError("original_at must be a distinct instruction head in this function")
+        first, _ = _assigned_stack_local(cf, anchor)
+        if local_id(ea, first) != local:
+            raise IDAError("original_at must write the selected stack local")
     usage = {"uses_before": _stack_use_page(cf, var.location, use_offset, use_limit)} if preview else {}
     if assigned.is_split_var() and assigned.defea == site:
+        if anchor is not None and (not var.is_split_var() or var.defea != anchor):
+            raise IDAError("The new lifetime already exists without the requested original_at")
         if preview:
             usage["uses_after"] = usage["uses_before"]
         return {"ok": True, "already_split": True, "at": hex(site),
@@ -788,10 +803,20 @@ def split_stack_local(
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     entry = ida_hexrays.lvar_saved_info_t()
+    if anchor is not None and (var.is_arg_var or var.is_split_var() or var.has_user_name or var.has_user_type
+                               or any(v.ll.location.compare(var.location) == 0 and v.ll.defea == var.defea
+                                      for v in previous.lvvec)):
+        raise IDAError("original_at requires an unedited stack local")
     entry.ll = ida_hexrays.lvar_locator_t(var.location, site)
     entry.set_split_lvar()
     keep = False
     try:
+        if anchor is not None:
+            start = ida_hexrays.lvar_saved_info_t()
+            start.ll = ida_hexrays.lvar_locator_t(var.location, anchor)
+            start.set_split_lvar()
+            if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_SET_FLAGS, start):
+                raise IDAError("Hex-Rays rejected the original lifetime")
         if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_SET_FLAGS, entry):
             raise IDAError("Hex-Rays rejected the split")
         ida_hexrays.mark_cfunc_dirty(ea)
@@ -799,6 +824,14 @@ def split_stack_local(
         fresh.get_pseudocode()
         new, after = _assigned_stack_local(fresh, site)
         original = next((v for v in fresh.get_lvars() if local_id(ea, v) == local), None)
+        if anchor is not None:
+            original, _ = _assigned_stack_local(fresh, anchor)
+            prior = {key for key, v in locations.items() if v.location.compare(var.location) == 0}
+            current = {local_id(ea, v) for v in fresh.get_lvars() if v.location.compare(var.location) == 0}
+            expected = (prior - {local}) | {local_id(ea, original), local_id(ea, new)}
+            if (not original.is_split_var() or original.defea != anchor or original.location.compare(var.location)
+                    or len(current) != len(prior) + 1 or current != expected):
+                raise IDAError("Fresh pseudocode did not confirm both requested stack lifetimes")
         if (original is None or not new.is_split_var() or new.defea != site
                 or new.location.compare(entry.ll.location) != 0 or local_id(ea, new) in locations):
             raise IDAError("Fresh pseudocode did not confirm two distinct stack lifetimes")

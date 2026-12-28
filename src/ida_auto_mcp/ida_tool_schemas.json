@@ -7389,7 +7389,7 @@
   },
   {
     "name": "split_stack_local",
-    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Use first_store with new_type for a field-wise lifetime beginning at byte zero. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.\n    An unconfirmed split and a preview restore all prior local settings.",
+    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Use first_store with new_type for a field-wise lifetime beginning at byte zero. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.\n    When a single split fails, preview with original_at pointing to the other\n    assignment of the same unedited local. Use the returned IDs for both lifetimes.\n    An unconfirmed split and a preview restore all prior local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7428,6 +7428,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900)"
+        },
+        "original_at": {
+          "type": "string",
+          "description": "Optional full-width assignment anchoring the original lifetime"
         }
       },
       "required": [

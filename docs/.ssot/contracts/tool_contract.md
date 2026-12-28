@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.101
+Version: v1.102
+
+## Two assignments to the same stack slot
+
+[split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts an optional `original_at` for the assignment boundary. Use it when Hex-Rays replaces the original lifetime on a single split. Select two distinct full-width assignments to one unedited stack local. Preview first. Both returned IDs may differ from the input. Use the returned original ID to repeat the operation. The tool verifies both definitions, the stack location and the other lifetimes in that slot. Preview and failed writes restore the prior local settings. [Headless tests](../../../tests/test_decomp_scan_gui.py) cover rollback on the second write, retries and reopening.
 
 ## Union expressions at indirect calls
 

@@ -523,6 +523,59 @@ print(locations)
         assert c.exports["sum"] in conflicts()
 
 
+def test_split_stack_local_two_assignments(build, tmp_path):
+    saved = tmp_path / "two_assignments.i64"
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        ea = c.exports["reused"]
+        c.types(inspect="int __cdecl f(void *const *)", reused="void *__cdecl f(void *first, void *second)")
+        c.call("analysis_wait", timeout_sec=60)
+        name, first, second = ast.literal_eval(c.python(f"""
+import ida_hexrays as h
+cf = h.decompile({ea}, None, h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+writes = [(i.ea, i.cexpr.x.v.idx) for i in cf.treeitems
+          if i.op == h.cot_asg and i.cexpr.x.op == h.cot_var and cf.get_lvars()[i.cexpr.x.v.idx].is_stk_var()]
+pair = next([(a, i) for a, i in writes if i == idx] for _, idx in writes if sum(i == idx for _, i in writes) == 2)
+print((cf.get_lvars()[pair[0][1]].name, hex(pair[0][0]), hex(pair[1][0])))
+"""))
+        def snapshot():
+            return c.call("list_locals", addr=ea)["locals"]
+        before = snapshot()
+        old = next(v for v in before if v["name"] == name)
+        args = dict(addr=ea, local=old["local_id"], at=second, original_at=first)
+        with pytest.raises(AssertionError, match="distinct instruction"):
+            c.call("split_stack_local", **dict(args, original_at=second))
+        with pytest.raises(AssertionError, match="assignment boundary"):
+            c.call("split_stack_local", **args, boundary="constructor")
+        c.python("""
+import ida_hexrays as h
+h._saved_modify = h.modify_user_lvar_info
+calls = []
+def fail_second(*args):
+    calls.append(1)
+    return len(calls) == 1 and h._saved_modify(*args)
+h.modify_user_lvar_info = fail_second
+""")
+        try:
+            with pytest.raises(AssertionError, match="rejected the split"):
+                c.call("split_stack_local", **args)
+        finally:
+            c.python("import ida_hexrays as h; h.modify_user_lvar_info = h._saved_modify; del h._saved_modify")
+        assert snapshot() == before
+        preview = c.call("split_stack_local", **args, preview=True)
+        assert snapshot() == before
+        result = c.call("split_stack_local", **args)
+        for label, site in (("original", first), ("new", second)):
+            assert result[label] == preview[label]
+            assert result[label]["split_at"] == site
+        args["local"] = result["original"]["local_id"]
+        assert c.call("split_stack_local", **args)["already_split"]
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        ids = {x["local_id"] for x in c.call("list_locals", addr=ea)["locals"]}
+        assert {result[k]["local_id"] for k in ("original", "new")} <= ids
+
+
 def test_split_stack_local_preview_rollback_retry_and_reopen(build, tmp_path):
     saved = tmp_path / "lifetimes.i64"
     with live_session(build("decomp_stack_lifetimes")) as c:
