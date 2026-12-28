@@ -874,6 +874,25 @@ def _independent_locals(ea, cf):
     return independent
 
 
+def _register_batch_slots(ea, cf, keys):
+    """Allow reused registers only with distinct definitions and a stable binding map."""
+    slots, bindings = {}, {}
+    for v in cf.get_lvars():
+        if not (v.is_stk_var() or v.is_reg1()) or v.width <= 0:
+            return {}, None
+        key = local_id(ea, v)
+        if key in bindings:
+            return {}, None
+        selected = key in keys
+        if selected:
+            if not v.is_reg1() or v.is_arg_var or v.is_split_var() or v.defea == idaapi.BADADDR:
+                return {}, None
+            slots[key] = v
+        bindings[key] = (v.width, v.name, v.is_arg_var, v.is_split_var(),
+                         None if selected or not v.has_user_type else str(v.type()))
+    return slots, bindings
+
+
 def _local_plan(edits):
     """Bind all eligible edits against a single fresh cfunc. No IDB writes here."""
     if len(edits) < 2 or not all(map(_is_local_edit, edits)) or any("stack_tail_gap" in e for e in edits):
@@ -887,6 +906,13 @@ def _local_plan(edits):
         cf = decompile_checked(ea, fresh=True)
         cf.get_pseudocode()
         slots = _independent_locals(ea, cf)
+        bindings = None
+        keys = {e.get("local_id") for e in edits}
+        if (all(keys) and len(keys) == len(edits) and not keys.issubset(slots)
+                and all("expected_type" in e for e in edits)):
+            slots, bindings = _register_batch_slots(ea, cf, keys)
+            if slots.keys() != keys:
+                return None
         previous = ida_hexrays.lvar_uservec_t()
         ida_hexrays.restore_user_lvar_settings(previous, ea)
         plan = {}
@@ -905,7 +931,7 @@ def _local_plan(edits):
             if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
                 return None
             plan[key] = (var.name, saved)
-        return ea, plan
+        return ea, plan, bindings
     except (CancelledError, IDASyncError):
         raise
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, IDAError):
@@ -914,7 +940,7 @@ def _local_plan(edits):
 
 
 def _apply_local_plan(edits, batch, rows):
-    ea, plan = batch
+    ea, plan, bindings = batch
     for i, (_, saved) in enumerate(plan.values()):
         operation_progress(ea, phase="edit", edit_index=i, edits_total=len(edits))
         check_type_budget()
@@ -926,7 +952,12 @@ def _apply_local_plan(edits, batch, rows):
     check_type_budget(ea)
     fresh = decompile_checked(ea, fresh=True)
     fresh.get_pseudocode()
-    slots = _independent_locals(ea, fresh)
+    if bindings is None:
+        slots = _independent_locals(ea, fresh)
+    else:
+        slots, current = _register_batch_slots(ea, fresh, plan)
+        if current != bindings or slots.keys() != plan.keys():
+            raise ValueError("Register bindings changed during batch. Refresh list_locals")
     for i, (key, (name, saved)) in enumerate(plan.items()):
         check_type_budget()
         v = slots.get(key)

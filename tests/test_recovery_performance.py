@@ -762,3 +762,64 @@ types.decompile_checked = types._original_decompile
 del types._calls, types._original_decompile
 """)
         assert state() == before
+
+
+def test_reused_register_transaction(build, tmp_path):
+    source = tmp_path / "reuse.c"
+    source.write_text(
+        "volatile int numbers[40];\n"
+        "__declspec(dllexport) int repeated(void) { int sum=0;\n"
+        + "".join(
+            f"{{ int n=numbers[{i}]; if (n>0) sum+=n; else sum-=n; }}\n"
+            for i in range(34)
+        )
+        + "return sum; }",
+        encoding="ascii",
+    )
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        ea = c.exports["repeated"]
+
+        def read():
+            return c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+
+        original = read()
+        groups = {}
+        for v in original:
+            if "register" in v and v["width"] == 4 and not v["argument"]:
+                groups.setdefault(v["register"], []).append(v)
+        same = max(groups.values(), key=len, default=[])
+        assert len(same) >= 3, original[:3]
+        edits = [
+            dict(kind="local", addr=ea, local_id=v["local_id"],
+                 expected_type=v["type"], ty="unsigned int")
+            for v in same[:3]
+        ]
+        assert all(v["type"] != "unsigned int" for v in same[:3])
+        # Pretend the second write succeeded without storing its explicit type.
+        c.python("""
+import ida_hexrays as hx
+hx._real_modify = hx.modify_user_lvar_info
+hx._writes = 0
+def skip_second(*args):
+    import ida_hexrays as hx
+    hx._writes += 1
+    return True if hx._writes == 2 else hx._real_modify(*args)
+hx.modify_user_lvar_info = skip_second
+""")
+        try:
+            failed = c.call("set_type", edits=edits, max_output_chars=0)
+        finally:
+            c.python("""
+import ida_hexrays as hx
+hx.modify_user_lvar_info = hx._real_modify
+del hx._writes, hx._real_modify
+""")
+        assert len(failed) == 3 and all(
+            r["local_batch"] and not r["ok"] and r["rolled_back"] for r in failed
+        )
+        assert read() == original
+        changed = c.call("set_type", edits=edits, max_output_chars=0)
+        assert len(changed) == 3
+        assert all(r.get("local_batch") and r["ok"] for r in changed), changed
+        assert c.call("undo_annotations", undo_token=changed[0]["undo_token"])["rolled_back"]
+        assert read() == original
