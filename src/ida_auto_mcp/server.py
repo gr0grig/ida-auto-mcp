@@ -225,6 +225,10 @@ def _scan_summary(value, limit, cache_id, offset):
             result.update(next_finding_offset=offset+n,
                           coverage_warning="Resume at next_finding_offset on this page or read cache_id from offset 0.")
         else:
+            # No encoded row is visible. A large dictionary need not consume
+            # the entire budget when the caller must read the cached page.
+            result.pop("finding_columns", None)
+            result.pop("finding_values", None)
             result.update(next_finding_offset=None, next_offset=None,
                           coverage_warning="No row fits. Retry with max_output_chars=0 or read cache_id from offset 0.")
             for key in ("next_code_start", "next_global_start"):
@@ -751,7 +755,7 @@ class IdaAutoMcpServer:
                     if name == "decomp_scan" and isinstance(structured, dict) and "findings" in structured:
                         summary = _scan_summary(structured, max_output, cache_id, arguments.get("finding_offset", 0))
                     elif (name == "py_eval" and isinstance(structured, dict)
-                          and (arguments.get("json_result") or arguments.get("if_digest"))
+                          and (arguments.get("json_result") or arguments.get("if_digest") or arguments.get("compact"))
                           and "data_integrity" not in structured):
                         # A user mapping can contain thousands of keys. A
                         # schema-preserving preview would repeat every key.

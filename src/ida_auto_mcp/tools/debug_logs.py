@@ -175,7 +175,8 @@ def _failed(reply, tool=None):
                            and not (recovered and k in {"first_attempt", "failed_attempts"})
                            # Arbitrary JSON returned by a script can contain
                            # ordinary data keys such as "error" or "failed".
-                           and not (tool == "py_eval" and item is body and k == "result"))
+                           and not (tool == "py_eval" and item is body and k in {
+                               "result", "stdout", "result_format", "stdout_format"}))
     return False
 
 

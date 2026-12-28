@@ -165,7 +165,7 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
             "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache", "skip_failed",
-            "deduplicate_globals", "verify_stability", "stabilize", "expected_page_digest", "strict_legacy"} == set(inputs)
+            "deduplicate_globals", "verify_stability", "stabilize", "expected_page_digest", "strict_legacy", "compact"} == set(inputs)
     assert inputs["strict_legacy"]["type"]=="boolean"
     assert {"legacy_unverified","history_compared","history_warning","counts_omitted","cache_id"} <= schema["outputSchema"]["properties"].keys()
     assert inputs["expected_page_digest"]["type"]=="string"
@@ -178,9 +178,13 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     assert "callback_prototype" in schema["description"]
     result = schema["outputSchema"]["properties"]
     assert {"next_global_start", "data_items_scanned", "next_code_start", "code_spans_scanned", "reviewed_omitted"} <= set(result)
-    assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea"} <= set(result["findings"]["items"]["properties"])
+    assert inputs["compact"]["type"] == "boolean"
+    assert {"finding_columns", "finding_values"} <= result.keys()
+    ordinary, compact = result["findings"]["anyOf"]
+    assert compact == {"type": "array", "items": {"type": "array"}}
+    assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea"} <= set(ordinary["items"]["properties"])
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
-    assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])
+    assert {"rule", "status", "function", "ea", "evidence"} == set(ordinary["items"]["required"])
 
 
 def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):

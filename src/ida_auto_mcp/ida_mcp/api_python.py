@@ -29,6 +29,7 @@ from .sync import guard_records
 from .sync import idasync, CancelledError, IDASyncError
 from .utils import parse_address, get_function
 from ..identity import read_input_fingerprint
+from ..compact_output import compact_python
 
 # ============================================================================
 # Python Evaluation
@@ -533,10 +534,11 @@ def py_eval(
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
     json_result: Annotated[bool, "Return the final expression as native JSON. Use string keys and finite numbers."] = False,
     if_digest: Annotated[str, "Use 'new' to fingerprint output. Pass a previous digest to omit identical result/stdout/stderr. Always executes code."] = "",
+    compact: Annotated[bool, "Use with json_result=true for lists of records or print(json.dumps(...)). result_format/stdout_format describe columns, zero-based values by column, and original JSON text style. Falls back to plain output."] = False,
 ) -> dict:
     """Execute Python code in IDA context.
     Returns result/stdout/stderr unless unchanged=true. Use json_result for data instead of printing JSON.
-    Neither output option accepts checkpoint or save_as. A digest covers output only, not database state.
+    Output options exclude checkpoint and save_as. Prefer compact=true for bulk reads. A digest covers output only, not database state.
     Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
@@ -569,8 +571,8 @@ def py_eval(
 
     try:
         _output.stream = stdout_capture
-        if (json_result or if_digest) and (checkpoint or save_as):
-            raise ValueError("json_result and if_digest require a regular evaluation without checkpoint or save_as")
+        if (json_result or if_digest or compact) and (checkpoint or save_as):
+            raise ValueError("json_result, if_digest and compact require a regular evaluation without checkpoint or save_as")
         if if_digest and if_digest != "new":
             if len(if_digest) != 64 or any(c not in "0123456789abcdef" for c in if_digest):
                 raise ValueError("if_digest must be 'new' or a previous lowercase output digest")
@@ -773,6 +775,8 @@ def py_eval(
         }
         if if_digest:
             result = _compare_output(result, if_digest)
+        if compact:
+            result = compact_python(result, json_result)
         if job:
             result.update(checkpoint=checkpoint, **_job_state(job),
                           complete=job["next_index"]==job["total"], processed=job["next_index"]-start)

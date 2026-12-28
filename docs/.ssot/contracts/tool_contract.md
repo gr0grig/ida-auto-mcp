@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.43
+Version: v1.44
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -58,6 +58,13 @@ This contract defines the central MCP server's tool schema federation and large-
 - Cache retrieval is performed via `get_cached_output` using offset/size.
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
+
+## Compact response tables
+
+- The [shared encoder](../../../src/ida_auto_mcp/compact_output.py) runs after inspection or successful evaluation. Both options default to false. A table replaces records only when smaller in serialized characters. All indexes are zero-based. Each response carries its own decoding metadata.
+- With [decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) and `compact=true`, `finding_columns` signals array rows in `findings`. Zip each row with those column names. For a column in `finding_values`, look up its integer cell in that column's string array. Merge any extra trailing object into the decoded row. This preserves sparse fields and explicit nulls. Without columns the ordinary objects apply. Inspection, review identities, page digest, errors, history, instability and continuation policy are independent of presentation. A truncated page only shows complete rows with their dictionaries.
+- With `py_eval` and `compact=true`, `result_format` and `stdout_format` apply independently to the corresponding field. Decode `columns` and `values` as above for uniform records. A `json` marker describes original text. Reconstruct it with Python json.dumps using ensure_ascii when json equals ascii, compact separators when tight is true and one final LF when newline is true. Only exact round trips of a single JSON object or array are eligible. Text longer than 4,194,304 characters, unrelated text, stderr and failures stay unchanged. Compare the digest before encoding. The option excludes checkpoint and save_as.
+- [Decoder and regression cases](../../../tests/test_compact_output.py) and [live client round trips](../../../tests/test_compact_live.py) compare restored content, including strict continuation metadata.
 
 ## Compact Python output
 

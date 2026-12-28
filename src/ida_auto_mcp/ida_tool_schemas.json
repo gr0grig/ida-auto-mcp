@@ -1627,6 +1627,10 @@
         "expected_page_digest": {
           "type": "string",
           "description": "Pass page_digest with finding_offset to read the same inspected page. Unchanged continuations return page_reused=true. Offset zero for findings always inspects anew. Restart at finding_offset=0 on digest mismatch."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Prefer for bulk reads. If finding_columns is present, zip it with each findings row, resolve zero-based indexes via finding_values[column] where listed, then merge any trailing object. Otherwise ordinary objects."
         }
       },
       "required": []
@@ -1801,108 +1805,133 @@
           "description": "Findings per rule on this page before finding pagination"
         },
         "findings": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "rule": {
-                "type": "string"
-              },
-              "status": {
-                "type": "string",
-                "description": "defect, review or remnant"
-              },
-              "function": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Containing function entry address, or null for standalone database findings"
-              },
-              "end_ea": {
-                "type": "string",
-                "description": "Exclusive end of an unowned instruction range"
-              },
-              "global_ea": {
-                "type": "string",
-                "description": "Start address of the unnamed global data object"
-              },
-              "ea": {
-                "type": "string",
-                "description": "Evidence location; falls back to the function entry for locationless ctree items"
-              },
-              "evidence": {
-                "type": "string"
-              },
-              "subject": {
-                "type": "string"
-              },
-              "callback_stub": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
                 "type": "object",
                 "properties": {
-                  "field": {
+                  "rule": {
                     "type": "string"
                   },
-                  "implementation_ea": {
+                  "status": {
+                    "type": "string",
+                    "description": "defect, review or remnant"
+                  },
+                  "function": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Containing function entry address, or null for standalone database findings"
+                  },
+                  "end_ea": {
+                    "type": "string",
+                    "description": "Exclusive end of an unowned instruction range"
+                  },
+                  "global_ea": {
+                    "type": "string",
+                    "description": "Start address of the unnamed global data object"
+                  },
+                  "ea": {
+                    "type": "string",
+                    "description": "Evidence location; falls back to the function entry for locationless ctree items"
+                  },
+                  "evidence": {
                     "type": "string"
                   },
-                  "stack_cleanup_bytes": {
-                    "type": "integer"
+                  "subject": {
+                    "type": "string"
+                  },
+                  "callback_stub": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "implementation_ea": {
+                        "type": "string"
+                      },
+                      "stack_cleanup_bytes": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "implementation_ea",
+                      "stack_cleanup_bytes"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "review_id": {
+                    "type": "string"
+                  },
+                  "review_state": {
+                    "type": "string"
+                  },
+                  "review_note": {
+                    "type": "string"
+                  },
+                  "changed_components": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "decompiler_variation": {
+                    "type": "string"
+                  },
+                  "requires_reconfirmation": {
+                    "type": "boolean"
+                  },
+                  "unverified_dependencies": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "related_addrs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
                 },
                 "required": [
-                  "field",
-                  "implementation_ea",
-                  "stack_cleanup_bytes"
+                  "rule",
+                  "status",
+                  "function",
+                  "ea",
+                  "evidence"
                 ],
                 "additionalProperties": false
-              },
-              "review_id": {
-                "type": "string"
-              },
-              "review_state": {
-                "type": "string"
-              },
-              "review_note": {
-                "type": "string"
-              },
-              "changed_components": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "decompiler_variation": {
-                "type": "string"
-              },
-              "requires_reconfirmation": {
-                "type": "boolean"
-              },
-              "unverified_dependencies": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "related_addrs": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
               }
             },
-            "required": [
-              "rule",
-              "status",
-              "function",
-              "ea",
-              "evidence"
-            ],
-            "additionalProperties": false
+            {
+              "type": "array",
+              "items": {
+                "type": "array"
+              }
+            }
+          ]
+        },
+        "finding_columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "finding_values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "findings_total": {
@@ -4822,7 +4851,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns result/stdout/stderr unless unchanged=true. Use json_result for data instead of printing JSON.\n    Neither output option accepts checkpoint or save_as. A digest covers output only, not database state.\n    Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.\n    Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.\n    Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.\n    Use sorted(__builtins__) for available builtins. After edits use\n    ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id. Without data the script pauses at\n    loop boundaries before timeout or after batch_size iterations. Repeat until\n    complete. Native calls cannot pause midway. An interrupted generator cannot\n    resume. Avoid holding native objects across database edits. With list data only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Suppresses warning/info prompts and rejects interactive ask_* calls.\n    In GUI mode only known safe native warnings are auto-dismissed.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns result/stdout/stderr unless unchanged=true. Use json_result for data instead of printing JSON.\n    Output options exclude checkpoint and save_as. Prefer compact=true for bulk reads. A digest covers output only, not database state.\n    Classes must directly subclass ida_hexrays.ctree_visitor_t. Use dir() to inspect available names.\n    Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.\n    Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.\n    Use sorted(__builtins__) for available builtins. After edits use\n    ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.\n    Use save_as with a context to retain the native result and return a bounded summary.\n    For a checkpoint supply context_id. Without data the script pauses at\n    loop boundaries before timeout or after batch_size iterations. Repeat until\n    complete. Native calls cannot pause midway. An interrupted generator cannot\n    resume. Avoid holding native objects across database edits. With list data only completed\n    items advance the cursor. Check py_context(inspect) after cancellation.\n    An interrupted item may already have side effects. Reset clears all jobs.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Suppresses warning/info prompts and rejects interactive ask_* calls.\n    In GUI mode only known safe native warnings are auto-dismissed.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4875,6 +4904,10 @@
         "if_digest": {
           "type": "string",
           "description": "Use 'new' to fingerprint output. Pass a previous digest to omit identical result/stdout/stderr. Always executes code."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Use with json_result=true for lists of records or print(json.dumps(...)). result_format/stdout_format describe columns, zero-based values by column, and original JSON text style. Falls back to plain output."
         }
       },
       "required": [
