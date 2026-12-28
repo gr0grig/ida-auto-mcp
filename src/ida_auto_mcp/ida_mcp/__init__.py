@@ -24,6 +24,7 @@ from . import api_annotations
 from . import api_operand_offset
 from . import api_cpp
 from . import api_decomp_scan
+from . import api_name_audit
 from . import api_reviews
 from . import api_memory
 from . import api_types
@@ -60,6 +61,7 @@ __all__ = [
     "api_operand_offset",
     "api_cpp",
     "api_decomp_scan",
+    "api_name_audit",
     "api_reviews",
     "api_memory",
     "api_types",

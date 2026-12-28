@@ -74,11 +74,20 @@ def test_printed_json_exact_round_trip(ascii_only, tight):
     assert len(json.dumps(packed)) < len(json.dumps(data))
 
 
-@pytest.mark.parametrize("text", ["[not json", '{"duplicate":1,"duplicate":2}', '[NaN]',
-                                   r'["\ud800"]', "[]"*30, "["*1200 + "]"*1200])
+@pytest.mark.parametrize("text", [
+    "[not json" + "x"*80, '{"duplicate":1,"duplicate":2,"other":"' + "x"*90 + '"}',
+    '[NaN, "' + "x"*120 + '"]', r'["\ud800", "' + "x"*100 + '"]',
+    "[]"*40, "["*1200 + "]"*1200,
+])
 def test_noncanonical_stdout_stays_verbatim(text):
-    data = dict(stdout=text.replace("]", ', "' + 'x'*100 + '"]', 1) if text == r'["\ud800"]'
-                else text + " "*80, result="", stderr="")
+    data = dict(stdout=text, result="", stderr="")
+    assert compact_python(data, False) == data
+
+
+def test_tiny_relative_saving_keeps_original_text():
+    # A few delimiters around a large scalar cost less than the format metadata.
+    text = json.dumps(["z" * 150000] + ["word"] * 70)
+    data = dict(stdout=text, result="", stderr="")
     assert compact_python(data, False) == data
 
 

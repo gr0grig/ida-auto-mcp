@@ -107,7 +107,9 @@ def compact_python(output, json_result):
                     meta.update(schema)
             if meta:
                 packed = {field: value, field + "_format": meta}
-                if len(_wire(packed)) < len(_wire({field: original})):
+                size = len(_wire({field: original}))
+                # A tiny character win can still cost more tokens in metadata.
+                if size - len(_wire(packed)) >= max(24, size // 100):
                     result.update(packed)
         except (ValueError, RecursionError, OverflowError):
             # Unrecognized, non-finite, or deeply nested printed text stays verbatim.

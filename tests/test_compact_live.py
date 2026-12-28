@@ -1,6 +1,7 @@
 """Measure real MCP content, not repr or the duplicate structuredContent."""
 
 import json
+import os
 import jsonschema
 
 from test_decomp_scan_gui import build as build, live_session, pytestmark as pytestmark
@@ -61,6 +62,16 @@ def test_compact_round_trip(build, tmp_path):
         plain = list(samples(c, False))
         packed = list(samples(c, True))
         assert len(plain) == len(packed)
+        if os.getenv("IDA_TOKEN_BENCH") == "1":
+            import tiktoken
+            enc = tiktoken.get_encoding("o200k_base")
+            for kind in ("native", "stdout", "scan"):
+                before, after = [
+                    sum(len(enc.encode_ordinary(text)) for k, (_, text) in run if k == kind)
+                    for run in (plain, packed)
+                ]
+                print(kind, "o200k_base", before, after)
+                assert after < before
         for (key, (original, old)), (new_key, (data, new)) in zip(plain, packed):
             assert key == new_key and unpack(data) == original
             assert len(new) <= len(old)

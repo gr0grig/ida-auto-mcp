@@ -398,7 +398,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
             if ff.__name__ == "set_type":
                 _execution.check_type_budget = check_type_deadline
-            if ff.__name__ == "decomp_scan":
+            if ff.__name__ in {"decomp_scan", "name_audit"}:
                 _execution.scan_profile = profilefunc
             elif ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
                 # Not all edits (notably Hex-Rays settings and Python) generate IDB events.

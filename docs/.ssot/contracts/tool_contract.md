@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.44
+Version: v1.45
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -59,11 +59,18 @@ This contract defines the central MCP server's tool schema federation and large-
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
 
+## Name inventory
+
+- [name_audit](../../../src/ida_auto_mcp/ida_mcp/api_name_audit.py) reads IDA function names, flags or numbered local types without decompilation. Optional expected_sha256 and expected_bits guard the selected input before traversal. Each request recomputes totals. Cancellation or timeout interrupts the walk without returning partial totals as complete.
+- Function counts follow the [logged query](../../../tests/test_name_audit_live.py). sub_prefix counts names beginning with sub_. sub_embedded counts other names with an underscore followed by sub_ and a hex digit. unfinished counts the union of sub_ followed by hex at the start or after an underscore and any unknown_libname_ marker. Matches ignore case. Library membership uses FUNC_LIB.
+- Type total counts resolved UDTs. Unresolved declarations are separate. Candidate rows include anonymous or generic record names, unresolved declarations and suspect member names. Field offsets are bits. These are review hints and do not clear or accept any decompiler findings.
+- limit=0 returns only totals. A positive limit up to 500 adds columns, rows and next_offset over matching entries in IDB order. Restart after edits.
+
 ## Compact response tables
 
 - The [shared encoder](../../../src/ida_auto_mcp/compact_output.py) runs after inspection or successful evaluation. Both options default to false. A table replaces records only when smaller in serialized characters. All indexes are zero-based. Each response carries its own decoding metadata.
 - With [decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) and `compact=true`, `finding_columns` signals array rows in `findings`. Zip each row with those column names. For a column in `finding_values`, look up its integer cell in that column's string array. Merge any extra trailing object into the decoded row. This preserves sparse fields and explicit nulls. Without columns the ordinary objects apply. Inspection, review identities, page digest, errors, history, instability and continuation policy are independent of presentation. A truncated page only shows complete rows with their dictionaries.
-- With `py_eval` and `compact=true`, `result_format` and `stdout_format` apply independently to the corresponding field. Decode `columns` and `values` as above for uniform records. A `json` marker describes original text. Reconstruct it with Python json.dumps using ensure_ascii when json equals ascii, compact separators when tight is true and one final LF when newline is true. Only exact round trips of a single JSON object or array are eligible. Text longer than 4,194,304 characters, unrelated text, stderr and failures stay unchanged. Compare the digest before encoding. The option excludes checkpoint and save_as.
+- With `py_eval` and `compact=true`, `result_format` and `stdout_format` apply independently to the corresponding field. Decode `columns` and `values` as above for uniform records. A `json` marker describes original text. Reconstruct it with Python json.dumps using ensure_ascii when json equals ascii, compact separators when tight is true and one final LF when newline is true. Only exact round trips of a single JSON object or array are eligible. Text longer than 4,194,304 characters, unrelated text, stderr and failures stay unchanged. Python fields must save at least 24 characters and about one percent to justify the extra format metadata. Compare the digest before encoding. The option excludes checkpoint and save_as.
 - [Decoder and regression cases](../../../tests/test_compact_output.py) and [live client round trips](../../../tests/test_compact_live.py) compare restored content, including strict continuation metadata.
 
 ## Compact Python output

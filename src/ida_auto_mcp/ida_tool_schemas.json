@@ -4219,6 +4219,43 @@
     }
   },
   {
+    "name": "name_audit",
+    "description": "Count sub_<hex> names including embedded markers, unknown_libname_* and library overlap,\n    or find generic record names and placeholder fields. Fast read-only triage without decompilation.\n    Counts include all matches. Type rows report [bit_offset,name] for suspect members.\n    Verify candidates with decomp_scan. Naming alone cannot establish recovery completeness.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "functions or types (numbered records and forward declarations)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "0 for totals only, 1..500 for matching rows"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Matching rows to skip. Use next_offset with the same scope."
+        },
+        "expected_sha256": {
+          "type": "string",
+          "description": "Optional SHA-256 recorded by the IDB loader"
+        },
+        "expected_bits": {
+          "type": "integer",
+          "description": "Optional input bitness (16, 32, 64), 0 disables this guard"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "name_library",
     "description": "Share named functions and explicit declarations between sequentially opened databases using a SQLite file. Export once per page. Review all candidates before import. Ambiguous source or target names and existing user annotations are protected. Enable metadata on export and preview to include type definitions and unambiguous variable matches. Inspect field conflicts before importing with the same options.",
     "inputSchema": {
