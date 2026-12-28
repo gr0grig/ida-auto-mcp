@@ -729,3 +729,73 @@ join_{name}:
                 assert row["status"] == "unknown", row
                 if name != "holes":
                     assert len(row["comparisons"]) == len(row["unresolved"]) == 1, row
+
+
+def test_narrow_stack_byte_table(build, tmp_path):
+    body = """
+tableLookup proc frame
+  sub rsp, 148h
+  .allocstack 148h
+  .endprolog
+  movzx eax, cl
+  lea rdx, [rsp+20h]
+  mov byte ptr [rdx+rax], 1
+  movzx eax, byte ptr [rsp+20h]
+  add rsp, 148h
+  ret
+tableLookup endp
+"""
+    used = body.replace("tableLookup", "tailRead").replace("[rsp+20h]\n  add", "[rsp+130h]\n  add")
+    dll = assemble(tmp_path, ".code" + body + used, "tableLookup tailRead")
+    with database(dll, create=True) as (c, _):
+        names = exports(c)
+        addr = names["tableLookup"]
+        def prepare(addr):
+            c.python(f"""
+import ida_funcs as f, ida_frame as fr, ida_hexrays as h, ida_typeinf as ti
+fn=f.get_func({addr})
+assert fn.frsize==328,fn.frsize
+t=ti.tinfo_t()
+assert ti.parse_decl(t,None,'unsigned char buf[288];',ti.PT_SIL)
+fr.delete_frame_members(fn,32,328)
+assert fr.add_frame_member(fn,'neighbor',320,ti.tinfo_t(ti.BTF_INT64))
+assert fr.add_frame_member(fn,'lookup',32,t)
+h.mark_cfunc_dirty({addr})
+""")
+        prepare(addr)
+
+        def frame():
+            return c.python(f"""
+import ida_frame as fr,ida_typeinf as ti,ida_funcs as f
+t=ti.tinfo_t()
+assert fr.get_func_frame(t,f.get_func({addr}))
+print([(m.offset//8,m.size//8,m.name,m.is_gap()) for m in t.iter_udt() if m.offset//8 < 328])
+""")
+        before = frame()
+        def binding():
+            data = c.call("list_locals", addr=addr, count=500, max_output_chars=0)["locals"]
+            found = [x for x in data if x["name"] == "lookup"]
+            assert len(found) == 1, data
+            return found[0]
+        old = binding()
+        assert old["width"] == 288, old
+        edit = dict(kind="local", addr=addr, local_id=old["local_id"], ty="unsigned char[256]",
+                    expected_type=old["type"], stack_tail_gap=32)
+        for changes in (dict(stack_tail_gap=31), dict(expected_type="int"), dict(ty="int[64]")):
+            item, = c.call("set_type", edits=[dict(edit, **changes)])
+            assert not item["ok"] and frame() == before, item
+        preview, = c.call("set_type", edits=[dict(edit, preview=True)])
+        assert preview["ok"] and preview["rolled_back"] and frame() == before, preview
+        result, = c.call("set_type", edits=[edit])
+        assert result["ok"] and result["frame_gap"] == dict(offset=288, size=32), result
+        assert 'neighbor' in frame() and binding()["width"] == 256 and "(288, 32, 'gap_120', True)" in frame()
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert frame() == before and binding()["width"] == 288
+        addr = names["tailRead"]
+        prepare(addr)
+        old = binding()
+        before = frame()
+        rejected, = c.call("set_type", edits=[dict(edit, addr=addr, local_id=old["local_id"],
+                                                   expected_type=old["type"])])
+        assert not rejected["ok"] and "overlaps the requested gap" in rejected["error"], rejected
+        assert frame() == before and binding()["width"] == 288

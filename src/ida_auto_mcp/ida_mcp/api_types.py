@@ -876,7 +876,7 @@ def _independent_locals(ea, cf):
 
 def _local_plan(edits):
     """Bind all eligible edits against a single fresh cfunc. No IDB writes here."""
-    if len(edits) < 2 or not all(map(_is_local_edit, edits)):
+    if len(edits) < 2 or not all(map(_is_local_edit, edits)) or any("stack_tail_gap" in e for e in edits):
         return None
     try:
         entries = {idaapi.get_func(parse_address(e["addr"])).start_ea for e in edits}
@@ -1036,6 +1036,34 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             fence = min([next_member, func.frsize] + [
                 v.get_stkoff() - cf.get_stkoff_delta() for v in cf.get_lvars()
                 if v.is_stk_var() and v.get_stkoff() > var.get_stkoff()])
+    narrow_bytes = "stack_tail_gap" in edit
+    if narrow_bytes:
+        def byte_array(typ):
+            return (typ.is_array() and typ.get_array_element().is_integral()
+                    and typ.get_array_element().get_size() == 1)
+
+        gap_size = edit["stack_tail_gap"]
+        if (type(gap_size) is not int or gap_size <= 0 or resize is None
+                or edit.get("expected_type") != str(var.type())
+                or not byte_array(tif) or not byte_array(var.type())
+                or var.width - tif.get_size() != gap_size or resize + var.width > fence
+                or not any(m.offset == resize * 8 and byte_array(m.type) and m.size == var.width * 8
+                           for m in frame.iter_udt())):
+            raise ValueError("stack_tail_gap requires expected_type and the exact unused tail size of an isolated stack byte array")
+        for site in idautils.FuncItems(ea):
+            flags = ida_bytes.get_flags(site)
+            ins = ida_ua.insn_t()
+            if not ida_ua.decode_insn(ins, site):
+                raise ValueError(f"Cannot inspect frame references at {site:#x}")
+            for op in ins.ops:
+                if op.type == ida_ua.o_void:
+                    break
+                if op.type != ida_ua.o_displ or not ida_bytes.is_stkvar(flags, op.n):
+                    continue
+                pos = ida_frame.calc_stkvar_struc_offset(func, ins, op.n)
+                span = max(1, ida_ua.get_dtype_size(op.dtype))
+                if pos < resize + var.width and pos + span > resize + tif.get_size():
+                    raise ValueError(f"Frame reference at {site:#x} overlaps the requested gap")
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     try:
@@ -1061,8 +1089,9 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             physical = next((ida_typeinf.tinfo_t(m.type) for m in frame.iter_udt()
                              if m.offset == resize * 8), None)
         if (physical and len(candidates) == len(current) == 1
-                and not tif.is_array() and physical.get_size() > tif.get_size()
-                and ((physical.is_array() and physical.get_array_element().equals_to(tif))
+                and physical.get_size() > tif.get_size()
+                and ((narrow_bytes and byte_array(physical) and physical.get_size() == var.width)
+                     or (not tif.is_array() and physical.is_array() and physical.get_array_element().equals_to(tif))
                      or (physical.get_size() == var.width and physical.is_integral() and tif.is_integral()))
                 and resize + physical.get_size() <= fence):
             # IDA can infer an array across an alignment hole even after a
@@ -1087,6 +1116,8 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             fresh.get_pseudocode()
             candidates = [v for v in fresh.get_lvars() if v.location.compare(saved.ll.location) == 0]
             current = candidates if len(candidates) == 1 and not candidates[0].is_arg_var else []
+        if narrow_bytes and (not padding or padding["size"] != gap_size):
+            raise ValueError("The exact requested stack gap could not be verified")
         # Hex-Rays can move the definition to the first partial store.
         # Keep the original binding and confirm both stores form one record.
         if (resize_allowed and single_slot and len(current) == 1
@@ -2022,7 +2053,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
-    Use kind=local for Hex-Rays selectors. Function signature preview is unsupported.
+    Use kind=local for Hex-Rays selectors. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
@@ -2050,6 +2081,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         return {"ty": s.strip()}
 
     edits = normalize_dict_list(edits, parse_addr_type)
+    if any("stack_tail_gap" in e and not _is_local_edit(e) for e in edits):
+        return [dict(edit=e, ok=False, applied=False, error="stack_tail_gap requires local edits") for e in edits]
     if any(type(e.get("preview", False)) is not bool for e in edits):
         return [dict(edit=e, ok=False, applied=False, error="preview must be boolean") for e in edits]
     if any(e.get("preview") and (e.get("kind") == "function" or
@@ -2178,6 +2211,8 @@ def _bind_local_edits(edits, baselines):
                     if key in selected:
                         raise ValueError(f"Local {key} already selected by edit {selected[key]}")
                     bound[i] = dict(local_id=key, ty=edits[i]["ty"])
+                    if "stack_tail_gap" in edits[i]:
+                        bound[i]["stack_tail_gap"] = edits[i]["stack_tail_gap"]
                     if "expected_type" in edits[i]:
                         bound[i]["expected_type"] = edits[i]["expected_type"]
                         if not var.is_arg_var and not var.is_split_var():

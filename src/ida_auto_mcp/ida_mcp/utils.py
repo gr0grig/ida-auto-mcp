@@ -264,6 +264,7 @@ class TypeEdit(TypedDict, total=False):
     register: Annotated[str,"Exact register from list_locals. Add definition if reused"]
     definition: Annotated[str,"Exact definition address from list_locals"]
     stack_offset: Annotated[int,"Hex-Rays stack offset from list_locals"]
+    stack_tail_gap: Annotated[int, "Local byte array only. Exact confirmed unused tail size in bytes. Requires expected_type."]
     local_id: Annotated[str, "Definition and storage identifier returned by list_locals"]
     struct: Annotated[str, "Named structure for kind=field"]
     field: Annotated[str, "Direct member name for kind=field"]

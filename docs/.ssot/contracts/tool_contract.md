@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.113
+Version: v1.114
 
 ## Store width and byte lifetimes
 
@@ -20,6 +20,8 @@ The [store repair](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) supports t
 Use [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) with only `forget` and an optional timeout. Pass 1–500 distinct existing review IDs. A duplicate or missing ID rejects the entire list before writing. Success requires a full readback of the remaining review dictionary. The response includes `forgotten` and `remaining`. [Live tests](../../../tests/test_log_scenarios_live.py) check invalid lists, retained decisions and resubmission.
 
 ## Separate folded stores
+
+When Hex-Rays extends a byte array into unused frame space, `set_type` accepts a local edit with `expected_type` and `stack_tail_gap` equal to the exact number of unused trailing bytes. Verify all indexed accesses and lengths passed to callees before declaring a gap. This check can reject direct references but cannot infer dynamic bounds. Preview first. The operation checks the fresh local, the physical frame member and the gap. It rejects overlapping bindings and mismatched sizes. See the [stack array test](../../../tests/test_recovery_gaps.py).
 
 For x86 low-bit AND masks, `register_evidence(conditions=[...])` reports `bounded_mask` when every known incoming edge directly checks an unsigned bound on the same register at the same or greater width. Unmatched edges remain unresolved. `decomp_scan` includes the comparisons and branches in optimized-away warnings, which still require review. See the [join and bypass tests](../../../tests/test_recovery_gaps.py).
 
