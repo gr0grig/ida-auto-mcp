@@ -25,13 +25,13 @@ def scanner(monkeypatch):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "Inspection":
             nodes.append(node)
-        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_data_audit_rows", "_check_finding_offset", "_continuation"):
+        if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_read_scan_page", "_save_scan_page", "_data_audit_rows", "_check_finding_offset", "_continuation"):
             node.decorator_list = []
             nodes.append(node)
     reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
     monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
-    bindings = dict(_warm_state={}, _prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
+    bindings = dict(_warm_state={}, _page_revision=lambda: None, _prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
                     CancelledError=Cancelled, IDASyncError=TimedOut, parse_address=lambda addr: int(addr, 16),
                     _select=lambda kinds, remnants: ({"placeholder_name"}, set()), DATA_AUDIT=set(),
                     operation_progress=lambda *args, **kwargs: None, time=Obj(monotonic=lambda: 0),
@@ -395,3 +395,65 @@ def test_final_function_with_305_findings_and_no_next_function(scanner):
     for key in ("global_start", "code_start", "offset"):
         assert "finding_offset=50" in hint(50, 305, 10, key)["coverage_warning"]
         assert f"{key}=10" in hint(305, 305, 10, key)["coverage_warning"]
+
+@pytest.mark.parametrize("unstable", [False, True])
+def test_finding_continuation_is_an_immutable_slice(scanner, unstable):
+    calls = []
+    def inspect(self, use_cache):
+        assert not use_cache
+        calls.append(self.ea)
+        self.cf = len(calls) if unstable else "same"
+        for i in range(7):
+            self.add("placeholder_name", self.ea + i, str(i))
+        return "failure" if unstable else None
+
+    scanner["Inspection"].inspect = inspect
+    scanner.update(IDAError=ValueError, _ctree_digest=str, _page_revision=lambda: 1)
+    scan = scanner["decomp_scan"]
+    opts = dict(addrs=["0x40"], verify_stability=True)
+    first = scan(**opts, limit=2)
+    assert len(calls) == 2 and first["findings_total"] == 7
+    first["counts"].clear()
+    first["errors"].clear()
+    first["ctree_digests"].clear()
+    first["unstable_functions"].clear()
+    token = first["page_digest"]
+    with pytest.raises(ValueError, match="changed"):
+        scan(**opts, finding_offset=2, expected_page_digest="wrong")
+    with pytest.raises(ValueError, match="outside"):
+        scan(**opts, finding_offset=7, expected_page_digest=token)
+    middle = scan(**opts, limit=3, finding_offset=2, expected_page_digest=token)
+    last = scan(**opts, limit=3, finding_offset=middle["next_finding_offset"])
+    assert middle["coverage_warning"] and "coverage_warning" not in last
+    assert [r["evidence"] for p in (first, middle, last) for r in p["findings"]] == list(map(str, range(7)))
+    assert middle["page_reused"] and last["page_reused"] and len(calls) == 2
+    assert last["page_digest"] == token and last["next_finding_offset"] is None
+    assert last["counts"] == {"placeholder_name": 7} and last["ctree_digests"]
+    assert last["partial"] == bool(last["unstable_functions"]) == bool(last["errors"]) == unstable
+    scan(**opts, limit=2)
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("different", [
+    {"strict_legacy": False}, {"include_reviewed": True}, {"count": 2},
+    {"verify_stability": True}, {"deduplicate_globals": True}, {"stabilize": False},
+    {"use_cache": True}, {"skip_failed": [{"addr": "0x80", "error": "failed"}]},
+    {"addrs": ["0x41"]}, {"revision": 2},
+])
+def test_finding_continuation_is_scoped(scanner, different):
+    calls = []
+    def inspect(self, use_cache):
+        calls.append(self.ea)
+        for i in range(3):
+            self.add("placeholder_name", self.ea + i, str(i))
+    scanner["Inspection"].inspect = inspect
+    scanner.update(IDAError=ValueError, _page_revision=lambda: 1)
+    scan = scanner["decomp_scan"]
+    opts = dict(addrs=["0x40"], limit=1, verify_stability=False)
+    scan(**opts)
+    if "revision" in different:
+        scanner["_page_revision"] = lambda: 2
+    else:
+        opts.update(different)
+    assert not scan(**opts, finding_offset=1).get("page_reused")
+    assert len(calls) >= 2

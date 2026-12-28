@@ -61,12 +61,15 @@ def _observe_cache_changes():
         return
 
     def dirty(*args):
+        MCP_SERVER._scan_epoch = getattr(MCP_SERVER, "_scan_epoch", 0) + 1
         reset_caches()
         return 0
 
     events = ("renamed func_added func_deleted deleting_func func_updated set_func_start set_func_end "
               "func_tail_appended func_tail_deleted ti_changed byte_patched destroyed_items make_code "
               "make_data segm_added segm_deleted segm_moved allsegs_moved auto_empty_finally "
+              "op_type_changed local_types_changed cmt_changed extra_cmt_changed "
+              "frame_udm_created frame_udm_deleted frame_udm_changed frame_udm_renamed "
               "ending_undo ending_redo closebase")
     def close(*args):
         from .sync import clear_integrity_history
@@ -81,12 +84,37 @@ def _observe_cache_changes():
         _warm_state.clear()
         return dirty()
 
+    def inferred(self, ea, *args):
+        from .api_decomp_scan import _warm_state
+        whole = _warm_state.get("whole")
+        if whole and whole.get("priming") and "inferred" in whole:
+            whole["inferred"].add(ea)
+            if "active" in whole:
+                whole["inferred"].add(whole["active"])
+        return dirty()
+
     def typed(self, ea, *args):
-        return changed() if ida_nalt.is_userti(ea) else dirty()
+        return changed() if ida_nalt.is_userti(ea) else inferred(self, ea)
 
     for event in ("byte_patched", "func_added", "func_deleted", "set_func_start", "set_func_end",
                   "func_tail_appended", "func_tail_deleted", "ending_undo", "ending_redo"):
         callbacks[event] = changed
+    for event in ("frame_udm_created", "frame_udm_deleted", "frame_udm_changed", "frame_udm_renamed"):
+        callbacks[event] = inferred
+
+    def added(*args):
+        from .api_decomp_scan import _warm_state
+        whole = _warm_state.get("whole")
+        if not whole or not whole.get("priming"):
+            return changed()
+        # A decompilation may discover a new function before the cursor.
+        # Keep only completed addresses. The primer will revisit the index.
+        _warm_state.clear()
+        _warm_state["whole"] = whole
+        whole["grew"] = True
+        return dirty()
+
+    callbacks["func_added"] = added
     callbacks["ti_changed"] = typed
     callbacks["closebase"] = close
     watch = type("MetadataWatch", (base,), callbacks)()
@@ -95,6 +123,8 @@ def _observe_cache_changes():
     if watch.hook():
         if old is not None:
             old.unhook()
+            if getattr(old, "views", None):
+                old.views.unhook()
         MCP_SERVER._metadata_watch = watch
 
 

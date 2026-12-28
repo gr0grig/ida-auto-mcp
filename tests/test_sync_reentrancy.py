@@ -549,3 +549,25 @@ def test_scan_loop_keeps_native_watchdog(sync_mod):
     with pytest.raises(sync_mod.CancelledError):
         _call_without_hanging(decomp_scan)
     assert native.is_set() and kernwin.clr_cancelled.call_count >= 2
+
+
+def test_cooperative_scan_cancel_does_not_race_next_call(sync_mod):
+    cancel = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: cancel
+    kernwin = sys.modules["ida_kernwin"]
+    kernwin.reset_mock()
+
+    def decomp_scan():
+        def walk(check):
+            cancel.set()
+            # Simulate one slow item that spans two watchdog ticks.
+            time.sleep(.055)
+            check()
+        sync_mod.scan_loop(walk)
+
+    with pytest.raises(sync_mod.CancelledError):
+        sync_mod.sync_wrapper(decomp_scan, 2)
+    cancel.clear()
+    assert sync_mod.sync_wrapper(lambda: 42, 2) == 42
+    kernwin.set_cancelled.assert_not_called()
+    assert not sync_mod.operations_snapshot()["native_cancel_pending"]

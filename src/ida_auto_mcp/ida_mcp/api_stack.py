@@ -12,7 +12,7 @@ import idaapi
 from . import compat
 
 from .rpc import tool
-from .sync import idasync
+from .sync import IDAError, idasync
 from .utils import (
     normalize_list_input,
     normalize_dict_list,
@@ -48,6 +48,108 @@ def stack_frame(addrs: Annotated[list[str] | str, "Address(es)"]) -> list[dict]:
             results.append({"addr": addr, "vars": None, "error": str(e)})
 
     return results
+
+
+def _frame_members(fn):
+    frame = ida_typeinf.tinfo_t()
+    fields = ida_typeinf.udt_type_data_t()
+    if not ida_frame.get_func_frame(frame, fn) or not frame.get_udt_details(fields):
+        raise IDAError("Cannot read the function frame")
+    return frame, fields
+
+
+def _member_identity(field):
+    return (field.offset, field.size, field.name, str(field.type), field.cmt,
+            field.is_retaddr(), field.is_savregs())
+
+
+@tool
+@idasync
+def repair_frame(addr: str, preview: bool = True) -> dict:
+    """Preview a missing return address slot for Hex-Rays 'function frame is wrong'. Apply with preview=false at an exact function entry. Requires a free slot, matching pointer width and undo support. Verify the special member, original fields and two fresh decompilations. Use undo_annotations with the returned token to undo."""
+    import ida_hexrays as hx
+    from .api_formats import _undoable
+    from .api_decomp_scan import _ctree_digest, _warm_state
+
+    ea = parse_address(addr)
+    fn = idaapi.get_func(ea)
+    if not fn or fn.start_ea != ea:
+        raise IDAError("Expected an exact function entry")
+    if not hx.init_hexrays_plugin():
+        raise IDAError("Hex-Rays is unavailable")
+    flags = hx.DECOMP_NO_CACHE | hx.DECOMP_NO_WAIT | hx.DECOMP_GXREFS_NOUPD
+    hf = hx.hexrays_failure_t()
+    if hx.decompile(ea, hf, flags) or hf.code != hx.MERR_BADFRAME:
+        raise IDAError("Expected a current MERR_BADFRAME failure")
+    frame, fields = _frame_members(fn)
+    offset = ida_frame.frame_off_retaddr(fn)
+    size = ida_frame.get_frame_retsize(fn)
+    ptr = ida_typeinf.tinfo_t()
+    if (size <= 0 or offset != fn.frsize + fn.frregs
+            or not ptr.create_ptr(ida_typeinf.tinfo_t(ida_typeinf.BT_UNKNOWN))
+            or ptr.get_size() != size):
+        raise IDAError("Inconsistent return address layout")
+    name = ida_frame.FRAME_UDM_NAME_R
+    start, stop = 8 * offset, 8 * (offset + size)
+    if any(m.is_retaddr() or m.name == name or
+           (m.offset < stop and m.offset + m.size > start) for m in fields):
+        raise IDAError("Return address already present or occupied")
+    original = {_member_identity(m): ida_typeinf.tinfo_t(m.type) for m in fields}
+    result = dict(addr=hex(ea), offset=offset, size=size, member=name, preview=preview)
+    if preview:
+        return dict(result, applied=False)
+
+    def verify(restore=False):
+        current, members = _frame_members(idaapi.get_func(ea))
+        if restore:
+            # Hex-Rays can infer new widths even on a NO_CACHE read. Restore
+            # original fields before each independent pass and before commit.
+            changed = original.keys() - {_member_identity(m) for m in members}
+            for key in sorted(changed):
+                off, _, old_name, *_ = key
+                same = any(m.offset == off and m.name == old_name and not m.is_special_member()
+                           for m in members)
+                if not same or off % 8 or not ida_frame.set_frame_member_type(
+                        idaapi.get_func(ea), off // 8, original[key], None, ida_typeinf.ETF_NO_ARRAY):
+                    raise IDAError("Cannot preserve original stack member")
+            if changed:
+                current, members = _frame_members(idaapi.get_func(ea))
+        slots = [i for i, m in enumerate(members) if m.is_retaddr()
+                 and m.offset == start and m.size == size * 8 and m.name == name]
+        if (len(slots) != 1 or not ida_frame.is_special_frame_member(current.get_udm_tid(slots[0]))
+                or not set(original).issubset({_member_identity(m) for m in members})):
+            raise IDAError("Frame member verification failed")
+
+    def apply():
+        member = ida_typeinf.udm_t(name, ptr, start)
+        member.set_retaddr()
+        if frame.add_udm(member) != ida_typeinf.TERR_OK:
+            raise IDAError("Cannot create the special return address member")
+        _warm_state.clear()
+        verify()
+        # Let Hex-Rays propagate guesses before comparing two independent
+        # inspections. Never pick one side of an oscillating prototype.
+        trees, returns = [], []
+        for index in range(4):
+            cf = hx.decompile(ea, None, flags)
+            if not cf:
+                raise IDAError("Repaired frame did not decompile")
+            cf.get_pseudocode()
+            if index >= 2:
+                trees.append(_ctree_digest(cf))
+                returns.append(str(cf.type.get_rettype()))
+            del cf
+            verify(restore=True)
+        if trees[0] != trees[1]:
+            reason = "Unstable decompilation after frame repair"
+            if returns[0] != returns[1]:
+                reason += (f". Return type changed from {returns[0]} to {returns[1]}. "
+                           "Confirm the prototype independently and apply it with set_type before retrying.")
+            raise IDAError(reason)
+        verify()
+
+    outcome = _undoable(result, apply)
+    return dict(outcome, verified=outcome["applied"])
 
 
 @tool

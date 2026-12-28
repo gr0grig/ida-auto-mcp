@@ -609,3 +609,103 @@ del m._original_index
             and not page["timed_out"]
             and page["functions_scanned"] == 1
         )
+
+def test_strict_scan_continuation_does_not_decompile_again(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        args = dict(addrs=[c.exports["sample0"], c.exports["sample1"]],
+                    verify_stability=True, use_cache=False, stabilize=False,
+                    max_output_chars=0, timeout_sec=120)
+        reference = c.call("decomp_scan", **args, limit=500)
+        assert not reference["errors"] and not reference["unstable_functions"]
+        assert 10 < reference["findings_total"] <= 500
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._native = m.hx.decompile
+m._visits = []
+def counted(ea, failure, flags):
+    assert flags & m.hx.DECOMP_NO_CACHE
+    m._visits.append(hex(ea))
+    return m._native(ea, failure, flags)
+m.hx.decompile = counted
+""")
+        try:
+            page = c.call("decomp_scan", **args, limit=7)
+            rows = list(page["findings"])
+            token = page["page_digest"]
+            assert token == reference["page_digest"]
+            while page["next_finding_offset"] is not None:
+                page = c.call("decomp_scan", **args, limit=11, finding_offset=len(rows),
+                              expected_page_digest=token)
+                assert page.get("page_reused") and page["page_digest"] == token
+                assert page["ctree_digests"] == reference["ctree_digests"]
+                assert page["counts"] == reference["counts"]
+                rows.extend(page["findings"])
+            assert rows == reference["findings"]
+            assert not page["partial"] and "coverage_warning" not in page
+            again = c.call("decomp_scan", **args, limit=7)
+            assert not again.get("page_reused")
+            assert again["page_digest"] == token
+            assert c.python("from ida_auto_mcp.ida_mcp import api_decomp_scan as m; print(len(m._visits))") == "8"
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m.hx.decompile = m._native
+del m._native, m._visits
+""")
+        fresh = c.call("decomp_scan", **args, limit=7)
+        c.python(f"import ida_name; assert ida_name.set_name({args['addrs'][0]}, 'modified_sample', ida_name.SN_NOWARN)")
+        import pytest
+        with pytest.raises(AssertionError, match="Function page changed"):
+            c.call("decomp_scan", **args, limit=7, finding_offset=7,
+                   expected_page_digest=fresh["page_digest"])
+
+def test_frame_repair_preserves_members_and_rolls_back_drift(build, tmp_path):
+    import pytest
+    with live_session(workload(build, tmp_path)) as c:
+        addr = c.exports["sample0"]
+        with pytest.raises(AssertionError, match="MERR_BADFRAME"):
+            c.call("repair_frame", addr=addr, preview=False)
+        c.python(f"""
+import ida_funcs as f, ida_frame as fr, ida_typeinf as ti, ida_hexrays as h
+from ida_auto_mcp.ida_mcp import api_stack as stack
+fn = f.get_func({addr})
+tf, fields = stack._frame_members(fn)
+index = next(i for i, m in enumerate(fields) if m.is_retaddr())
+assert tf.del_udm(index) == ti.TERR_OK
+h.clear_cached_cfuncs()
+hf = h.hexrays_failure_t()
+assert not h.decompile({addr}, hf, h.DECOMP_NO_CACHE) and hf.code == h.MERR_BADFRAME
+""")
+        def scan():
+            return c.call("decomp_scan", addrs=[addr], verify_stability=True,
+                          timeout_sec=120, max_output_chars=0)
+        before = scan()
+        assert len(before["errors"]) == 1 and before["partial"]
+        assert any(row["rule"] == "decompile_failed" for row in before["findings"])
+        preview = c.call("repair_frame", addr=addr)
+        assert not preview["applied"] and preview["size"] == 4
+        assert scan()["errors"] == before["errors"]
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._original_digest = m._ctree_digest
+m._ctree_digest = lambda cf, passes=iter(["first", "different"]): next(passes)
+""")
+        try:
+            rejected = c.call("repair_frame", addr=addr, preview=False)
+            assert not rejected["applied"] and rejected["rolled_back"]
+            assert "Unstable" in rejected["reason"]
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._ctree_digest = m._original_digest
+del m._original_digest
+""")
+        assert scan()["errors"] == before["errors"]
+        result = c.call("repair_frame", addr=addr, preview=False)
+        assert result["applied"] and result["offset"] == preview["offset"]
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert scan()["errors"] == before["errors"]
+        assert c.call("repair_frame", addr=addr, preview=False)["applied"]
+        page = scan()
+        assert not page["errors"] and not page["unstable_functions"]
+        assert list(page["ctree_digests"]) == [addr]

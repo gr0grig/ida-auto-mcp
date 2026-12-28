@@ -877,3 +877,99 @@ def test_repaired_items_survive_compaction():
         result = server._write_summary(name, [value] if batch else value, 1, "cache")
         row = result[0] if batch else result
         assert row["cache_id"] == "cache" and row["data_integrity"] == report
+
+@pytest.mark.parametrize("propagated,queued", [(False, True), (True, False), (True, True)])
+def test_whole_prime_reconciles_insertions_without_redecompiling(monkeypatch, propagated, queued):
+    import sys
+    from types import SimpleNamespace as Obj
+
+    class Hooks:
+        def hook(self):
+            return True
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    server_stub = Obj()
+    states = {}
+    entries = [20, 40, 60]
+    visits = []
+    waiting = [True] if queued else []
+    monkeypatch.setitem(sys.modules, pkg + ".rpc", Obj(MCP_SERVER=server_stub))
+    monkeypatch.setitem(sys.modules, pkg + ".api_decomp_scan", Obj(_warm_state=states))
+    monkeypatch.setitem(sys.modules, "ida_loader", Obj(get_path=lambda _: "test.i64", PATH_TYPE_IDB=1))
+    observe = _worker_function("api_core.py", "_observe_cache_changes", dict(
+        __package__=pkg, idaapi=Obj(IDB_Hooks=Hooks), ida_nalt=Obj(is_userti=lambda _: False), reset_caches=Mock()))
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Obj(_observe_cache_changes=observe))
+
+    def insert(ea):
+        entries.append(ea)
+        entries.sort()
+        server_stub._metadata_watch.func_added(Obj(start_ea=ea))
+
+    def decompile(ea, failure, flags):
+        assert flags == 7
+        visits.append(ea)
+        if ea == 40 and 10 not in entries:
+            if propagated:
+                server_stub._metadata_watch.ti_changed(40)
+            insert(10)
+            if not queued:
+                insert(30)
+        return Mock()
+
+    def wait():
+        waiting.clear()
+        insert(30)
+        return True
+
+    monkeypatch.setitem(sys.modules, "ida_auto", Obj(auto_is_ok=lambda: not waiting, auto_wait=wait))
+    env = dict(__package__=pkg, _warm_state=states, time=Obj(monotonic=lambda: 0),
+               ida_funcs=Obj(getn_func=lambda i: Obj(start_ea=entries[i]), get_func_qty=lambda: len(entries)),
+               hx=Obj(DECOMP_NO_CACHE=2, DECOMP_NO_WAIT=1, DECOMP_GXREFS_NOUPD=4,
+                      decompile=decompile), operation_progress=Mock())
+    _worker_function("api_decomp_scan.py", "_prime_analysis", env)
+    prime = _worker_function("api_decomp_scan.py", "_prime_whole", env)
+    assert prime(10, {}) == (5, 5, True)
+    repeated = [20] if propagated and queued else []
+    expected = [20, 40, 10] + repeated + [30] + ([40] if propagated else []) + [60]
+    if not queued:
+        expected = [20, 40, 30, 10, 40, 60]
+    assert bool(states["whole"].get("restarted")) == (propagated and queued)
+    assert visits == expected
+    assert prime(10, {}) == (5, 5, True) and visits == expected
+    # An external edit must invalidate even an otherwise identical index.
+    server_stub._metadata_watch.byte_patched()
+    assert prime(10, {}) == (5, 5, True)
+    assert visits[len(expected):] == entries
+    insert(90)
+    assert prime(10, {}) == (6, 6, True)
+    assert visits[len(expected) + 5:] == entries
+
+def test_page_guard_invalidates_on_native_view_edits(monkeypatch):
+    import sys
+    from types import SimpleNamespace as Obj
+
+    class ViewHooks:
+        def hook(self):
+            return True
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    metadata = Obj()
+    worker = Obj(_metadata_watch=metadata, _scan_epoch=0)
+    state = {}
+    monkeypatch.setitem(sys.modules, pkg + ".rpc", Obj(MCP_SERVER=worker))
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Obj(_observe_cache_changes=Mock()))
+    monkeypatch.setitem(sys.modules, "ida_loader", Obj(get_path=lambda _: "test.i64", PATH_TYPE_IDB=1))
+    monkeypatch.setitem(sys.modules, "ida_kernwin", Obj(is_idaq=lambda: True))
+    env = dict(__package__=pkg, _warm_state=state, hx=Obj(Hexrays_Hooks=ViewHooks),
+               ida_ida=Obj(inf_get_database_change_count=lambda: 0))
+    revision = _worker_function("api_decomp_scan.py", "_page_revision", env)
+    original = revision()
+    views = metadata.views
+    for event in ("lvar_name_changed", "lvar_type_changed", "lvar_cmt_changed",
+                  "lvar_mapping_changed", "cmt_changed"):
+        state["page"] = object()
+        getattr(views, event)()
+        assert "page" not in state
+        assert original == revision() and metadata.views is views
+    worker._scan_epoch += 1
+    assert revision() != original
