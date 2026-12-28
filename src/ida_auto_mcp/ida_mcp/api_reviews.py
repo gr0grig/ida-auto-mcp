@@ -1,4 +1,6 @@
 """Persist decompiler finding reviews in the open IDB and check their evidence."""
+import copy
+import functools
 import hashlib
 import re
 import zlib
@@ -27,12 +29,23 @@ _NODE = "$ ida_auto_mcp.finding_reviews.v1"
 _PREVIOUS_NODE = "$ ida_multi_mcp.finding_reviews.v1"
 
 
+@functools.lru_cache(maxsize=1)
+def _decoded_reviews(blob):
+    # Only cache the immutable bytes -> JSON conversion. All callers replace
+    # whole records, never mutate nested values. Detach values sent to clients.
+    return json.loads(blob)
+
+
 def _records():
     node = ida_netnode.netnode(_NODE)
     blob = node.getblob(0, "R")
-    current = json.loads(blob) if blob else {}
     if blob and node.altval(0):
-        return current
+        # Read IDA on every call, including after undo and external changes.
+        # Keep one bounded snapshot. Never cache evidence checks or writes.
+        if isinstance(blob, bytes) and len(blob) <= 16 * 1024 * 1024:
+            return _decoded_reviews(blob).copy()
+        return json.loads(blob)
+    current = json.loads(blob) if blob else {}
     old = ida_netnode.netnode(_PREVIOUS_NODE).getblob(0, "R")
     if old:
         return {**json.loads(old), **current}
@@ -440,7 +453,7 @@ def review_finding(
         if offset < 0 or not 1 <= count <= 100:
             raise IDAError("Expected offset >= 0 and count in 1..100")
         keys = sorted(records)
-        rows = [dict(review_id=k, finding=records[k]["finding"], note=records[k]["note"],
+        rows = [dict(review_id=k, finding=copy.deepcopy(records[k]["finding"]), note=records[k]["note"],
                      rules_version=records[k].get("rules_version"), legacy="components" not in records[k], related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
         return {"reviews": rows, "total": len(keys), "next_offset": offset+count if offset+count < len(keys) else None}
     if action == "reconfirm":

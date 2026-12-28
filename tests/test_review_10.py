@@ -1062,3 +1062,43 @@ def test_local_conflicts_survive_summary_when_they_fit():
     assert tiny["failed_indices"] == [34] and "type_conflicts" not in tiny
     full = server._write_summary("set_type", rows, 100000, "cache")
     assert all(full[34][key] == value for key, value in expected.items())
+
+
+def test_review_snapshot_compares_exact_bytes_and_respects_migration():
+    import functools
+    import json
+    from types import SimpleNamespace
+
+    calls = []
+    data = {"current": b'{"a":{"note":"one"}}', "old": b'{"b":2}'}
+    migrated = [True]
+
+    def node(name):
+        return SimpleNamespace(getblob=lambda *_: data[name], altval=lambda _: migrated[0])
+
+    env = dict(functools=functools, ida_netnode=SimpleNamespace(netnode=node),
+               _NODE="current", _PREVIOUS_NODE="old",
+               json=SimpleNamespace(loads=lambda b: calls.append(b) or json.loads(b)))
+    decode = _worker_function("api_reviews.py", "_decoded_reviews", env)
+    read = _worker_function("api_reviews.py", "_records", env)
+    snapshot = read()
+    del snapshot["a"]
+    assert read()["a"]["note"] == "one" and len(calls) == 1
+    data["current"] = b'{"a":{"note":"two"}}'
+    assert read()["a"]["note"] == "two" and len(calls) == 2
+    data["current"] = calls[0]
+    assert read()["a"]["note"] == "one" and len(calls) == 3
+    migrated[0] = False
+    assert read()["b"] == 2
+    data["old"] = b'{"b":3}'
+    assert read()["b"] == 3
+    migrated[0] = True
+    assert "b" not in read()
+    data["current"] = b"{bad"
+    with pytest.raises(json.JSONDecodeError):
+        read()
+    data["current"] = b"{}" + b" " * (16 * 1024 * 1024)
+    assert read() == {}
+    assert decode.cache_info().currsize == 1 and decode.cache_info().misses == 4
+    data["current"] = None
+    assert read() == {"b": 3}
