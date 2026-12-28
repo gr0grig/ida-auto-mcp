@@ -185,6 +185,8 @@ def _facts(row):
         values["prototype"] = packet["prototype"]
     for name, shape in packet.get("types", {}).get("shapes", {}).items():
         values["type", name] = shape
+    for name, item in packet.get("observed_types", {}).items():
+        values["type", name] = item["shape"]
     for group in ("globals", "locals"):
         for var in packet.get(group, []):
             for field, value in var["values"].items():

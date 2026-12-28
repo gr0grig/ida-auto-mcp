@@ -549,3 +549,39 @@ p.hx.decompile=count
     with live_session(Path(path)) as c:
         assert not c.call("knowledge_control", action="learning")["enabled"]
         assert "imprint" not in c.call("pseudocode_check", addrs=addr)
+
+
+def test_mixed_page_native_layouts(build, tmp_path, monkeypatch):
+    """Warnings only exclude their own entries. Never parse native review hints as C."""
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "reuse"))
+    with live_session(source(build, tmp_path, "Mixed", 3)) as c:
+        a, b = [c.exports[f"record{i}"] for i in range(2)]
+        c.declare("union ValuePair { unsigned number; char bytes[4]; };")
+        c.types(record0="unsigned int __cdecl record0(ValuePair *arg);")
+        c.call("analysis_wait")
+        c.python(f"""
+from ida_auto_mcp.ida_mcp import api_pseudocode as p, transfer_metadata as m
+def forbidden(*args):
+    raise AssertionError('private parser called')
+m._library=forbidden
+original=p._inspect
+def warned(check,ea,*args):
+    obs=original(check,ea,*args)
+    if ea=={b}:
+        obs['warnings']=[[9,hex(ea),'synthetic warning']]
+    return obs
+p._inspect=warned
+""")
+        r = c.call("pseudocode_check", addrs=[a,b])
+        assert not r["page_clean"] and set(r["issues"]) == {b}, r
+        assert r["imprint"]["stored"] == r["imprint"]["skipped"] == 1 and not r["imprint"]["errors"]
+        assert c.call("pseudocode_check", addrs=[a,b])["imprint"]["unchanged"] == 1
+        db = c.python("print(idc.get_idb_path())")
+        assert c.call("idb_save")["ok"]
+    from pathlib import Path
+    with live_session(Path(db)) as c:
+        assert c.call("knowledge_stats", collection="imprint_auto")["automatic"] == 1
+        item = c.call("knowledge_lookup", collection="imprint_auto", addrs=a, hints=True)["rows"][a]
+        hint = item["hints"][item["evidence"]]
+        assert hint["review_only"] and hint["types"]["ValuePair"]["kind"] == "union"
+        assert hint["types"]["ValuePair"]["state"] == "same"

@@ -287,6 +287,35 @@ def _notes(ea, cf):
     return notes
 
 
+def _observation(ea, cf, cache):
+    """Snapshot native layouts for review. Never feed these to the transfer importer."""
+    import ida_typeinf as ti
+    from .transfer_metadata import _layout, _source_inventory, _type_export
+
+    packet, declarations = _source_inventory(ea, OPTIONS, cf)
+    roots, header = _type_export((), declarations)
+    # IDA emits ordinal markers for dependencies, including nested anonymous
+    # unions whose qualified names do not round-trip through the C parser.
+    library = ti.get_idati()
+    ordinals = {ti.get_type_ordinal(None, name) for name in roots}
+    ordinals.update(int(i) for i in re.findall(r"(?m)^/\* ([0-9]{1,9}) \*/\s*$", header))
+    observed = {}
+    for ordinal in sorted(ordinals):
+        if ordinal not in cache:
+            t = library.get_numbered_type(ordinal)
+            if not t or not t.get_type_name():
+                continue
+            layout = _hint_layout(t, "source")
+            layout.pop("state")
+            cache[ordinal] = (t.get_type_name(), dict(shape=_layout(t), layout=layout))
+        name, item = cache[ordinal]
+        observed[name] = item
+    if not roots <= observed.keys():
+        raise ValueError("Missing source type layout")
+    packet["observed_types"] = observed
+    return packet
+
+
 class LearningPage:
     """Collect annotations from the already inspected second pass. Never authorize a write."""
 
@@ -294,6 +323,7 @@ class LearningPage:
         self.policy = None
         self.errors = []
         self.rows = []
+        self.layouts = {}
         self.size = 0
         try:
             self.scope = _learning_scope()
@@ -314,7 +344,7 @@ class LearningPage:
             name = _name(ea)
             fn = api_recovery._entry(ea)
             comments = [ida_funcs.get_func_cmt(fn, r) or "" for r in (False, True)]
-            packet = transfer_metadata(ea, OPTIONS, None, False, cf=cf)["metadata"]
+            packet = _observation(ea, cf, self.layouts)
             row = _evidence(lambda: None, ea, self.platform, bool(self.policy[1]))
             row.update(
                 entry=hex(ea),
@@ -331,9 +361,11 @@ class LearningPage:
                 library="",
                 ida=compat.SDK.kernel,
             )
-            self.size += len(kb.encode(row))
-            if self.size > kb.LIMIT:
+            kb.validate(row)
+            size = len(kb.encode(row))
+            if self.size + size > kb.LIMIT:
                 raise ValueError("Observation budget reached. Use a smaller page.")
+            self.size += size
             self.rows.append(row)
         except (CancelledError, IDASyncError):
             raise
@@ -347,7 +379,7 @@ class LearningPage:
         if not self.policy:
             return
         stats.update(collection=self.policy[0], review_only=True)
-        if not result["page_clean"]:
+        if "page_digest" not in result or (result["issues"] and not self.rows):
             stats["skipped_reason"] = "page_not_clean"
             return
         try:
@@ -358,6 +390,7 @@ class LearningPage:
             ):
                 raise IDAError("Database changed during inspection")
             stats.update(kb.learn_records(self.scope, self.policy, self.rows))
+            stats["skipped"] += len(result["issues"])
         except (CancelledError, IDASyncError):
             raise
         except Exception as exc:
@@ -831,6 +864,16 @@ def _code_hints(ea, keys, records):
                 hint[category] = _hint_variables(packet[category], target.get(category, []), uses)
         if local_error and hint.get("locals"):
             hint["local_error"] = local_error
+        if observed := packet.get("observed_types"):
+            import ida_typeinf as ti
+            from .transfer_metadata import _layout
+
+            hint["types"] = {}
+            for name, item in observed.items():
+                target_type = ti.get_idati().get_named_type(name)
+                state = ("missing" if not target_type else
+                         "same" if _layout(target_type) == item["shape"] else "conflict")
+                hint["types"][name] = dict(item["layout"], state=state)
         if bundle := packet.get("types"):
             try:
                 hint["types"] = _hint_layouts(bundle)

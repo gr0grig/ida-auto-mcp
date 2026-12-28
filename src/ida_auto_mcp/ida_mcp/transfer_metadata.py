@@ -43,12 +43,12 @@ def _library(header, stack):
     return lib
 
 
-def _type_bundle(names, declarations, stack):
+def _type_export(names, declarations):
     roots = set(names)
     for declaration in declarations:
         roots.update(n for n in _IDENT.findall(declaration) if ti.get_type_ordinal(None, n) > 0)
     if not roots:
-        return {}
+        return roots, ""
     ordinals = []
     for name in sorted(roots):
         ordinal = ti.get_type_ordinal(None, name)
@@ -56,6 +56,13 @@ def _type_bundle(names, declarations, stack):
             raise ValueError(f"No local type definition for {name}")
         ordinals.append(str(ordinal))
     header = idc.print_decls(",".join(ordinals), idc.PDF_INCL_DEPS | idc.PDF_DEF_FWD)
+    return roots, header
+
+
+def _type_bundle(names, declarations, stack):
+    roots, header = _type_export(names, declarations)
+    if not roots:
+        return {}
     lib = _library(header, stack)
     shapes = {}
     for typ in lib.numbered_types():
@@ -380,6 +387,14 @@ def _apply_local_batch(ea, edits):
     return True
 
 
+def _source_inventory(ea, opts, cf):
+    data = _inventory(ea, opts, "source", cf=cf)
+    declarations = [data["prototype"]] if data.get("prototype") else []
+    for category in ("globals", "locals"):
+        declarations.extend(r["values"]["type"] for r in data.get(category, []) if "type" in r["values"])
+    return data, declarations
+
+
 def transfer_metadata(ea, opts, source, apply, *, cf=None):
     with ExitStack() as stack:
         return _transfer_metadata(ea, opts, source, apply, stack, cf)
@@ -387,10 +402,7 @@ def transfer_metadata(ea, opts, source, apply, *, cf=None):
 
 def _transfer_metadata(ea, opts, source, apply, stack, cf=None):
     if source is None:
-        data = _inventory(ea, opts, "source", cf=cf)
-        declarations = [data["prototype"]] if data.get("prototype") else []
-        for category in ("globals", "locals"):
-            declarations.extend(r["values"]["type"] for r in data.get(category, []) if "type" in r["values"])
+        data, declarations = _source_inventory(ea, opts, cf)
         data["types"] = _type_bundle(opts.get("types", []), declarations, stack)
         return {"metadata": data}
     current_data = _inventory(ea, opts, "target")
