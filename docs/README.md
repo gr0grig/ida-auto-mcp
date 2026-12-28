@@ -1,6 +1,6 @@
 # ida-auto-mcp documentation
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ## Start here
 
@@ -34,6 +34,10 @@ See [saving, backups and reconnection](recovery-workflows.md#session-checklist) 
 - [0.99 recovery changes, per-call timeouts and incident tests](recovery-099.md)
 - [Packed database startup on 9.4 and 9.5](remaining-recovery-work.md#packed-database-startup-on-94-and-95)
 - [Original recovery scenarios](original-scenarios.md), [follow-up audit](remaining-recovery-work.md) and [compiler and target matrix](compiler-test-matrix.md)
+
+## Proposed work
+
+- [Cross-module knowledge, local FLIRT-like signatures and shared read caching](plans/01-recovery-reuse/README.md)
 
 ## Project references
 

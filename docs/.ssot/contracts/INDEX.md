@@ -12,6 +12,8 @@ Other documents do not redefine contracts; they only link to or reference them.
 - [Registry v1.9](registry_contract.md)
 - [Tool federation v1.52](tool_contract.md)
 
+- [Reuse v1](reuse.md)
+
 ## Traceability
 - Router impl: `src/ida_auto_mcp/router.py`
 - Registry impl: `src/ida_auto_mcp/registry.py`

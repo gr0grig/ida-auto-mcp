@@ -1,6 +1,6 @@
 # AGENTS
 
-Last updated: 2026-12-25
+Last updated: 2026-12-28
 
 ## 1) Entry Rules
 - Read order: `docs/README.md` -> `docs/.ssot/PRD.md` -> `docs/.ssot/contracts/*` -> target domain docs.
@@ -29,6 +29,6 @@ Last updated: 2026-12-25
 ## 6) Project Profile
 - CLI-centric project
 - No external HTTP API spec
-- No DB-backed schema docs
+- Document local reuse schemas under docs/.ssot/contracts. No external database service.
 - Uses AI agents
 - Does not use RAG KB currently

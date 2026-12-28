@@ -12,6 +12,10 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 3. Automate the doc-code consistency verification routine (pre-release).
 4. Keep the [worker coverage table](../tool-test-coverage.csv) aligned with the [bundled catalogue](../../src/ida_auto_mcp/ida_tool_schemas.json) and record new results separately from the [six-release regression](../remaining-recovery-work.md#full-gui-and-headless-regression).
 
+## Proposed recovery work
+
+- [Verified function reuse and read caching](../plans/01-recovery-reuse/README.md) starts with reviewed cross-module knowledge and [local FLIRT-like signature packs](../plans/01-recovery-reuse/README.md#4-local-flirt-like-signature-packs). Later phases cover guarded transfers, cache invalidation, shared reads and token measurements. [Delivery gates](../plans/01-recovery-reuse/README.md#7-delivery-sequence-and-acceptance-gates) are pending.
+
 ## Implemented
 - [Local naming evidence](../../src/ida_auto_mcp/ida_mcp/api_bulk.py) covers local_evidence. See Tool Federation v1.52 and [live tests](../../tests/test_bulk_evidence_live.py).
 - [Database metadata differences](../../src/ida_auto_mcp/ida_mcp/api_bulk.py) covers metadata_snapshot. See Tool Federation v1.52 and [live tests](../../tests/test_bulk_evidence_live.py).

@@ -54,7 +54,7 @@ Change class: B (scope/architecture)
 
 ## 4. Out of Scope
 - External public HTTP API platform
-- DB-backed persistent storage
+- External database services and automatic sharing across users
 - On-call operational services (services requiring a runbook)
 
 ## 5. Project Profile
@@ -65,7 +65,7 @@ project_profile:
     external_api: false
     cli: true
   persistence:
-    has_db_or_persistent_store: false
+    has_db_or_persistent_store: true
   ai_tooling:
     uses_ai_agents: true
     uses_rag_kb: false
@@ -73,9 +73,13 @@ project_profile:
 
 ## 6. N/A Document Types
 - API Spec: `N/A`
-- Data Model/Schema (DB): `N/A`
+- Local schema is covered by [Reuse v1](contracts/reuse.md)
 - Runbook: `N/A`
 - KB Config: `N/A`
+
+## Local persistence
+
+The [recovery reuse plan](../plans/01-recovery-reuse/README.md) proposes local signature packs, reviewed knowledge and a shared read cache. It builds on [name_library](../../src/ida_auto_mcp/ida_mcp/api_workflow.py) and [cross-build matching](../../src/ida_auto_mcp/tools/build_match.py). [ADR-005](decisions/INDEX.md) admits local stores under [Reuse v1](contracts/reuse.md). Only shipped commands appear in the tool catalogue.
 
 ## 7. Authority Links
 - Contracts (SSOT): `docs/.ssot/contracts/INDEX.md`
