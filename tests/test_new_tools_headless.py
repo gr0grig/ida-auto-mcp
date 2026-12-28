@@ -368,3 +368,40 @@ assert storage.setblob({bad_blob!r},0,'B')""")
             rejected(c, "repair_status", "Cannot load repairs", addrs=addr)
             c.python(f"import ida_netnode\nassert {node}.supval({addr},'R')=={raw!r}")
             assert c.call("repair_status", addrs=c.exports["recover_store"])["rows"][0]["records"] == 0
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_callback_names_and_receiver_evidence(build, arch):
+    with sample(build, arch) as c:
+        c.declare("struct BufferedInput { int size; };",
+                  "struct InputOps { int (__fastcall *readByte)(BufferedInput *, int); };")
+        target = c.exports["read_index"]
+        c.python(f"assert ida_name.set_name({target}, 'BufferedInputReadByte', ida_name.SN_NOWARN)")
+        c.types(read_index="int __fastcall BufferedInputReadByte(BufferedInput *input, int offset);")
+        slot = int(c.exports["blob"], 0) + 256
+        patch = "patch_qword" if arch == "x64" else "patch_dword"
+        c.python(f"ida_bytes.{patch}({slot}, {target})")
+        inspect = """import ida_typeinf as ti
+f=ti.tinfo_t()
+assert f.get_named_type(None,'InputOps')
+print(f.get_udm('readByte')[1].type)"""
+        old = c.python(inspect)
+        edit = dict(kind="field", struct="InputOps", field="readByte", expected_type=old,
+                    ty="int (__fastcall *)(BufferedInput *input, int offset)")
+        prev = c.call("set_type", edits=dict(edit, preview=True), timeout_sec=120)[0]
+        assert prev["ok"] and not prev["applied"] and c.python(inspect) == old, prev
+        after = prev["changes"]["readByte"]["after"][2]
+        assert "*input" in after and "int offset" in after
+        applied = c.call("set_type", edits=edit, timeout_sec=120)[0]
+        assert applied["ok"] and applied["applied"] and c.python(inspect) == after, applied
+        assert not c.call("set_type", edits=edit, timeout_sec=120)[0]["ok"]
+        assert not c.call("field_accesses", addrs=[target], struct="InputOps", timeout_sec=120)["errors"]
+        rejected(c, "field_accesses", "timeout_sec", addrs=[target], timeout_sec=0)
+        opts = dict(name="InputOps", addr=hex(slot))
+        report = c.call("audit_vtables", tables=[opts, dict(opts, expected={"0": "seek"})], timeout_sec=120)
+        assert report["total"] == 1, report
+        row = report["findings"][0]
+        assert row["table_index"] == 1 and row["addr"] == hex(slot) and row["conflict"]
+        c.python(f"assert ida_name.set_name({target}, 'OtherReadByte', ida_name.SN_NOWARN)")
+        row, = c.call("audit_vtables", tables=[opts], timeout_sec=120)["findings"]
+        assert row["suggested"] == "OtherReadByte"

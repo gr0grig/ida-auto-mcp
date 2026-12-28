@@ -1444,6 +1444,38 @@ def _set_stack_type(edit):
     return dict(result, ok=True, applied=True, error=None)
 
 
+def _callback_field_type(declaration, parsed):
+    """The IDA pointer parser can silently drop parameter names. Recover them via a function."""
+    if not parsed.is_funcptr() or any(ch in declaration.rstrip().removesuffix(";") for ch in ";{}#"):
+        return parsed
+    match = re.fullmatch(
+        r"\s*([^()]+?)\s*\(\s*(__[A-Za-z0-9_]+)?\s*\*\s*\)\s*(\(.*\))\s*;?\s*",
+        declaration, re.S)
+    if not match:
+        return parsed
+    ret, cc, args = match.groups()
+    source = f"{ret} {cc or ''} mcp_callback_field{args};"
+    _, direct = compat.SDK.named_function(source)
+    if direct is None:
+        return parsed
+    prototype = ida_typeinf.func_type_data_t()
+    details = ida_typeinf.func_type_data_t()
+    if not (direct.get_func_details(prototype) and parsed.get_pointed_object().get_func_details(details)
+            and len(prototype) == len(details)):
+        return parsed
+    changed = False
+    for target, original in zip(details, prototype):
+        if original.name and not target.name:
+            target.name = original.name
+            changed = True
+    if not changed:
+        return parsed
+    function, pointer = ida_typeinf.tinfo_t(), ida_typeinf.tinfo_t()
+    if not (function.create_func(details) and pointer.create_ptr(function) and pointer.equals_to(parsed)):
+        raise ValueError("Cannot preserve callback argument names without changing the type")
+    return pointer
+
+
 def _set_field_type(edit):
     if not all(edit.get(key) for key in ("struct", "field", "ty")):
         return dict(edit=edit, ok=False, applied=False, error="kind=field requires struct, field, ty and expected_type")
@@ -1464,6 +1496,7 @@ def _set_field_type(edit):
     new_type = ida_typeinf.tinfo_t()
     if not new_type.get_named_type(None, edit["ty"]):
         new_type = compat.SDK.type_info(edit["ty"])
+        new_type = _callback_field_type(edit["ty"], new_type)
     old_bits = member.size
     new_bits = new_type.get_size() * 8
     before = _member_layout(owner)
@@ -1489,6 +1522,8 @@ def _set_field_type(edit):
                  (trial.is_fixed_struct() or trial.set_fixed_struct() == ida_typeinf.TERR_OK) and
                  trial.set_struct_size(owner.get_size()) == ida_typeinf.TERR_OK)
     after = _member_layout(trial)
+    if new_type.is_funcptr() and after.get(field, (None, None, None))[2] != str(new_type):
+        raise ValueError("IDA did not retain the requested callback declaration in preview")
     if before.keys() != after.keys():
         raise ValueError("Field edit would remove or add other members")
     resized = owner.get_size() != trial.get_size() or any(
@@ -1841,6 +1876,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
              timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.
 
+    For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
     Use kind=local for Hex-Rays selectors. Function signature preview is unsupported.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.

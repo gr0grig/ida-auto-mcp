@@ -571,6 +571,24 @@ def _method_name(name):
     return pretty.partition("(")[0].split("::")[-1].strip().split(" ")[-1]
 
 
+def _receiver_method_matches(target, implementation, field):
+    """Only treat ReceiverMethod as method when the prototype confirms Receiver."""
+    import ida_nalt
+    import ida_typeinf
+
+    if not field or not implementation.endswith(field[0].upper() + field[1:]):
+        return False
+    function = ida_typeinf.tinfo_t()
+    args = ida_typeinf.func_type_data_t()
+    if not ida_nalt.get_tinfo(function, target) or not function.get_func_details(args) or not len(args):
+        return False
+    receiver = args[0].type
+    if not receiver.is_ptr():
+        return False
+    obj = receiver.get_pointed_object()
+    return obj.is_udt() and obj.get_type_name() == implementation[:-len(field)]
+
+
 class VtableAudit(TypedDict):
     name: Annotated[str, "Existing table structure type name"]
     base: NotRequired[str]
@@ -587,7 +605,7 @@ def audit_vtables(
     ],
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
-    """Identify stale or generated virtual slot names by comparing table members with a base, an explicit map and named implementations. Conflicting evidence stays a review candidate. Read-only."""
+    """Identify stale or generated virtual slot names by comparing table members with a base, an explicit map and named implementations. Each finding includes table_index and the supplied table address if available. Receiver-qualified implementation names can match existing slots. Conflicting evidence stays a review candidate. Read-only."""
     import ida_name
     from .utils import get_type_by_name
     from .api_decomp_scan import AUTO_FN
@@ -595,7 +613,6 @@ def audit_vtables(
     if not 1 <= len(tables) <= 100:
         raise IDAError("Select 1..100 table types")
     rows = []
-    from .sync import operation_progress
     for index, spec in enumerate(tables):
         operation_progress(table_index=index, total_tables=len(tables))
         prefix = f"tables[{index}]"
@@ -648,7 +665,9 @@ def audit_vtables(
                             and not AUTO_FN.fullmatch(name)
                             and not ida_bytes.has_dummy_name(ida_bytes.get_flags(target))
                         ):
-                            hints["implementation"] = _method_name(name)
+                            method = _method_name(name)
+                            hints["implementation"] = (member.name if _receiver_method_matches(
+                                target, method, member.name) else method)
             generated = bool(
                 re.fullmatch(r"(?:field|slot|func|sub|method|nullsub)_?[0-9a-f]+", member.name, re.I)
             )
@@ -657,6 +676,8 @@ def audit_vtables(
                 rows.append(
                     dict(
                         table=spec["name"],
+                        table_index=index,
+                        **({"addr": hex(address)} if address is not None else {}),
                         offset=pos,
                         current=member.name,
                         sources=hints,

@@ -827,6 +827,7 @@ def field_accesses(
     ] = 0,
     offset: int = 0,
     count: int = 10,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Page functions for ctree member and global accesses. Filter by owner, member, global or argument index. Returns writes, assigned values, call targets and direct argument use. Follow unambiguous aliases, embedded fields and constant array offsets. Each path includes the forwarded expression. Does not resolve aliases through arbitrary memory."""
     if not 1 <= count <= 100:

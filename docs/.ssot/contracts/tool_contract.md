@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.77
+Version: v1.78
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -9,8 +9,9 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Discovery and request compatibility
 
 - [Discovery](../../../src/ida_auto_mcp/server.py) responds to `server/discover` before initialization. Clients can negotiate the advertised 2025-06-18 protocol with `initialize`. The response is private and has zero cache lifetime.
-- [Field references](../../../src/ida_auto_mcp/ida_mcp/api_analysis.py) use the member index of the selected structure or union. Missing members still return individual errors.
-- [Virtual table audits](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) accept an integer `timeout_sec` from 1 to 900 with a default of 120.
+- [Field references](../../../src/ida_auto_mcp/ida_mcp/api_analysis.py) use the member index of the selected structure or union. Missing members still return individual errors. IDA member references can be empty for calls visible only in pseudocode. Check [field_accesses](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with a scoped list of functions and an explicit `timeout_sec` from 1 to 900.
+- [Callback field edits](../../../src/ida_auto_mcp/ida_mcp/api_types.py) preserve parameter names from simple anonymous function pointer declarations by recovering names from the corresponding direct function declaration. The reconstructed pointer must match the parsed type. Preview and readback include the rendered names.
+- [Virtual table audits](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) accept an integer `timeout_sec` from 1 to 900 with a default of 120. Each finding identifies the input table index and any supplied table address. For a method such as `BufferedInputReadByte`, the existing `readByte` slot matches only when the first argument is a pointer to the corresponding `BufferedInput` record. Explicit expected and base names remain independent evidence.
 - [Global previews](../../../src/ida_auto_mcp/ida_mcp/api_types.py) report `size_matches` when `expected_size` is supplied. A successful preview with `can_apply=false` describes a blocked edit. A write requires the proposed type size to match the expectation.
 - [Python evaluation](../../../src/ida_auto_mcp/ida_mcp/api_python.py) resolves legacy calls to missing `get_ordinal_qty` and `tinfo_t.get_type_alignment` through `get_ordinal_limit` and `get_alignment` respectively. The fallback runs in the script without repeating earlier statements.
 

@@ -463,7 +463,7 @@ def xrefs_to_field(
     queries: list[StructFieldQuery] | StructFieldQuery,
     limit: Annotated[int, "Max xrefs per field (default: 100, max: 1000)"] = 100,
 ) -> list[dict]:
-    """Get cross-references to named structure or union fields"""
+    """Get IDA member cross-references to named structure or union fields. Empty results do not exclude decompiler-only uses. Check field_accesses on relevant functions."""
     if isinstance(queries, dict):
         queries = [queries]
 
