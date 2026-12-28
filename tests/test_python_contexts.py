@@ -195,3 +195,16 @@ def test_count_and_type_helpers_keep_restricted_builtins(api):
     assert "get_explicit_cc" not in api.py_eval("None.cc")["stderr"]
     assert "without parentheses" not in api.py_eval("flag=True\nflag()")["stderr"]
     assert "mcp_counts" not in str(api.py_context("inspect", context_id=ctx)["variables"])
+
+
+@pytest.mark.parametrize("accessor,missing", [
+    ("cc", "get_explicit_cc"), ("get_explicit_cc", "cc"), ("get_cc", "cc"),
+])
+def test_calling_convention_hint_uses_available_sdk_member(api, accessor, missing):
+    owner = type("func_type_data_t", (), {accessor: 48 if accessor == "cc" else lambda self: 48})()
+    with pytest.raises(AttributeError) as error:
+        getattr(owner, missing)
+    hint = api._script_hint(error.value, "")
+    spelling = "details.cc" if accessor == "cc" else f"details.{accessor}()"
+    assert spelling in hint
+    assert (owner.cc if accessor == "cc" else getattr(owner, accessor)()) == 48

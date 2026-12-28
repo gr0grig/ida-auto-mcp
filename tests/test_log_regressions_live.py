@@ -135,8 +135,10 @@ local=cf.get_lvars()[0]
 seen=0
 """)
         assert not state["stderr"], state
+        legacy = str(c.call("server_health")["ida_version"]).startswith(("9.0", "9.1"))
+        cc, alternative = ("details.cc", "details.get_explicit_cc()") if legacy else ("details.get_explicit_cc()", "details.cc")
         for line, hint in [
-            ("details.cc", "get_explicit_cc()"),
+            (alternative, cc),
             ("ida_typeinf.get_ordinal_qty(None)", "get_ordinal_limit(None)"),
             ("ida_typeinf.reg_info_t()", "ida_idp.reg_info_t()"),
             ("ida_typeinf.get_tinfo(tif,0)", "ida_nalt.get_tinfo"),
@@ -156,7 +158,7 @@ seen=0
 assert seen==13
 assert mcp_type_name(ida_idp.reg_info_t())=="reg_info_t"
 assert mcp_type_name(local)=="lvar_t"
-assert isinstance(details.get_explicit_cc(),int)
+assert isinstance({cc},int)
 assert ida_typeinf.get_ordinal_limit(None)>=0
 assert ida_nalt.get_tinfo(tif,{addr})
 assert ida_nalt.is_userti({addr})

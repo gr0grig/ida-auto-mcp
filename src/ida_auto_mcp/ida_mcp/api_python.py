@@ -164,8 +164,12 @@ def _script_hint(exc, code):
             return "Use ida_typeinf.get_ordinal_limit(None) as the exclusive upper bound."
         if owner_name in ("ida_nalt", "ida_bytes") and exc.name in ("is_user_ti", "is_userti", "has_user_ti", "has_user_type"):
             return "Use ida_nalt.is_userti(ea) to check a user-defined item type."
+        if owner_name == "func_type_data_t" and exc.name in ("cc", "get_cc", "get_explicit_cc"):
+            for name in ("get_explicit_cc", "get_cc", "cc"):
+                if name != exc.name and name in dir(type(owner)):
+                    accessor = name if name == "cc" else name + "()"
+                    return f"Use details.{accessor} to read the calling convention on this IDA version."
         return {
-            ("func_type_data_t", "cc"): "Use details.get_explicit_cc() to read the explicit calling convention.",
             ("argloc_t", "get_scattered"): "Check loc.is_scattered() before iterating loc.scattered().",
             ("tinfo_t", "get_type_alignment"): "Use tif.get_alignment() for effective alignment.",
             ("tinfo_t", "get_final_type"): "Use tif.get_realtype() for the type code, not a tinfo_t object.",
