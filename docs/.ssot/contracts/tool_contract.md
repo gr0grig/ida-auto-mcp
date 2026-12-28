@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.104
+Version: v1.105
+
+## Folded record stores
+
+[decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) reports a type_conflict review candidate when a struct or union assignment through the address of a field spans beyond the surrounding struct. Compare the native store destinations with the displayed assignment before changing types. A combined assignment can stand for separate writes to parallel arrays. [Live tests](../../../tests/test_log_scenarios_live.py) cover a 16-byte copy, two separate lane assignments and full-width destinations.
 
 ## Sequential local type edits
 

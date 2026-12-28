@@ -587,3 +587,40 @@ ida_auto.auto_wait()
         with pytest.raises(AssertionError, match="same function"):
             c.call("union_selection", addr=sites[0], inspect_addrs=["0x30000020"])
         assert c.call("union_selection", **params)["sites"] == singles
+
+
+def test_store_through_narrow_record_member(build, tmp_path):
+    source = tmp_path / "wide_store.c"
+    source.write_text("""
+typedef struct { unsigned a,b,c,d; } Pair;
+__declspec(dllexport) unsigned assign(Pair *dst, const Pair *src) {
+    *dst = *src;
+    return dst->a;
+}
+""", encoding="ascii")
+    with live_session(build(str(source))) as c:
+        c.declare("struct Lane { unsigned value, mask; };",
+                  "struct Pair { Lane key; Lane value; };")
+        c.types(assign="unsigned assign(Lane *dst, const Pair *src)")
+        addr = c.exports["assign"]
+        code = c.call("decompile", addr=addr)["code"]
+        assert "dst[1]" in code and "src->value" in code, code
+        assert not c.scan(addrs=addr, kinds="type_conflict")["findings"]
+
+    source64 = tmp_path / "wide_store64.c"
+    source64.write_bytes(source.read_bytes())
+    with live_session(build(str(source64), architecture="x64")) as c:
+        c.declare("struct Lane { unsigned value, mask; };",
+                  "struct Pair { unsigned __int64 key; unsigned __int64 value; };",
+                  "struct Full { unsigned a,b,c,d; };")
+        for typ in ("Lane", "Full", "Pair"):
+            c.types(assign=f"unsigned assign({typ} *dst, const Pair *src)")
+            addr = c.exports["assign"]
+            code = c.call("decompile", addr=addr)["code"]
+            rows = c.scan(addrs=addr, kinds="type_conflict", verify_stability=True)["findings"]
+            folded = [r for r in rows if "folded copy" in r["evidence"]]
+            if typ == "Lane":
+                assert len(folded) == 1, (code, rows)
+                assert folded[0]["status"] == "review" and "16-byte" in folded[0]["evidence"]
+            else:
+                assert not folded, (code, rows)
