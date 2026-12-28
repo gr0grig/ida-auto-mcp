@@ -276,19 +276,24 @@ def _switch_cases(switch, enum_type=None):
 def preview_switch_enum(
     addr: Annotated[str, "Exact pseudocode address of the switch statement"],
     enum_name: Annotated[str, "Name of the IDB enum to preview"],
+    compact: Annotated[bool, "Return columns and rows sharing verified case values and targets"] = False,
 ) -> dict:
     """Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning."""
-    return _switch_enum(addr, enum_name, False)
+    return _switch_enum(addr, enum_name, False, compact)
 
 
 @tool
 @idasync
-def apply_switch_enum(addr: str, enum_name: str) -> dict:
+def apply_switch_enum(
+    addr: str,
+    enum_name: str,
+    compact: Annotated[bool, "Return columns and rows sharing verified case values and targets"] = False,
+) -> dict:
     """Apply a reviewed enum format to all cases at the exact switch address. Verify case values and destination addresses and restore on failure."""
-    return _switch_enum(addr, enum_name, True)
+    return _switch_enum(addr, enum_name, True, compact)
 
 
-def _switch_enum(addr, enum_name, apply):
+def _switch_enum(addr, enum_name, apply, compact=False):
     ea, entry, _ = _instruction(addr)
     enum_type = ida_typeinf.tinfo_t()
     if not enum_type.get_named_type(enum_name) or not enum_type.is_enum():
@@ -315,12 +320,21 @@ def _switch_enum(addr, enum_name, apply):
         cases = _switch_cases(proposed, enum_type)
         if [(r.get("value"), r["target"]) for r in cases] != [(r.get("value"), r["target"]) for r in before]:
             raise IDAError("Switch case destinations changed")
+        result = {"addr": hex(ea), "enum_name": enum_name}
+        if compact:
+            result["columns"] = ["value", "target", "before", "label", "residual_bits"]
+            result["rows"] = [
+                [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
+                for old, new in zip(before, cases)
+            ]
+        else:
+            result.update(before=before, cases=cases)
         keep = apply
     finally:
         if not keep:
             hx.save_user_numforms(entry, original)
             hx.mark_cfunc_dirty(entry)
-    return {"addr": hex(ea), "enum_name": enum_name, "before": before, "cases": cases}
+    return result
 
 
 def _literals(cf, ea, operand):

@@ -756,6 +756,19 @@ cf.save_user_numforms(); h.mark_cfunc_dirty({addr}); print(hex(sw.ea))
             (r.get("value"), r["target"]) for r in preview["cases"]]
         assert c.code("integer_codes") == before
 
+        args = dict(addr=site, enum_name="PreviewCases", compact=True)
+        short = c.call("preview_switch_enum", **args)
+        assert c.code("integer_codes") == before
+        assert short["columns"] == ["value", "target", "before", "label", "residual_bits"]
+        assert short["rows"] == [
+            [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
+            for old, new in zip(preview["before"], preview["cases"])
+        ]
+        assert short["addr"] == preview["addr"] and short["enum_name"] == preview["enum_name"]
+        assert "before" not in short and "cases" not in short
+        assert c.call("apply_switch_enum", **args) == short
+        assert "Preview65" in c.code("integer_codes")
+
 
 def test_abi_export_names_scattered_fields_and_stack_arguments(build):
     with live_session(build("decomp_evidence")) as c:

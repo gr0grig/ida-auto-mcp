@@ -834,6 +834,10 @@
         },
         "enum_name": {
           "type": "string"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Return columns and rows sharing verified case values and targets"
         }
       },
       "required": [
@@ -5348,6 +5352,10 @@
         "enum_name": {
           "type": "string",
           "description": "Name of the IDB enum to preview"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Return columns and rows sharing verified case values and targets"
         }
       },
       "required": [
