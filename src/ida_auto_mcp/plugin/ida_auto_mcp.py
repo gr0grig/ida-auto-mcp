@@ -209,6 +209,7 @@ class IdaAutoMcpPlugin(idaapi.plugin_t):
                     binary_name=metadata["binary_name"],
                     input_fingerprint=metadata.get("input_fingerprint"),
                     arch=metadata["arch"],
+                    plugin_version=mcp_server.version,
                     host="127.0.0.1",
                 )
                 print(f"[ida-auto-mcp] Registered as instance '{self.instance_id}' "

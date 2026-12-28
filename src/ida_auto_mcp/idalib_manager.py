@@ -49,7 +49,7 @@ def _startup_identity(host, port, proc, timeout):
             module = identity.get("module")
             fingerprint = normalize_fingerprint(identity.get("input_fingerprint"))
             if isinstance(module, str) and module.strip() and fingerprint:
-                return module, fingerprint
+                return module, fingerprint, identity.get("plugin_version")
         if delay:
             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
     raise ValueError("Worker did not provide a module name and valid stored input fingerprint")
@@ -327,7 +327,7 @@ class IdalibManager:
 
             # A listening HTTP endpoint can precede a readable IDB. Wait
             # for the same identity the router requires before publishing it.
-            binary_name, fingerprint = _startup_identity(host, port, proc, timeout)
+            binary_name, fingerprint, plugin_version = _startup_identity(host, port, proc, timeout)
             instance_id = self.registry.register(
                 pid=proc.pid,
                 port=port,
@@ -336,6 +336,7 @@ class IdalibManager:
                 binary_name=binary_name,
                 binary_path=resolved_path,
                 input_fingerprint=fingerprint,
+                plugin_version=plugin_version,
                 type="idalib",
                 **({"persistent": True, "close_namespace": self._close_namespace,
                     "py_eval_enabled": unsafe} if persistent else {}),

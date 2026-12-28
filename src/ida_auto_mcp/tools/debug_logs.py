@@ -440,6 +440,8 @@ class DebugLogs:
                 "list_instances",
                 "get_instructions",
                 "refresh_tools",
+                "server_status",
+                "server_update",
                 "list_cached_outputs",
                 "idalib_list",
                 "idalib_open",

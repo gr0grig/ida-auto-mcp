@@ -49,6 +49,7 @@ def idb_identity_resource() -> dict:
    result = {"module": ida_nalt.get_root_filename(), "input_fingerprint": read_input_fingerprint()}
    result["segments"] = ida_segment.get_segm_qty()
    from .rpc import MCP_SERVER
+   result["plugin_version"] = MCP_SERVER.version
    listener = MCP_SERVER._http_server
    previous = getattr(listener, "operation_identity", None)
    if (previous and previous.get("input_fingerprint") is None and result["input_fingerprint"]

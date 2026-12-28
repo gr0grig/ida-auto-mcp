@@ -458,6 +458,8 @@ class IdaAutoMcpServer:
         similarity.set_registry(self.registry)
         similarity.set_router(self.router)
 
+        from .central import Central
+        self.central = Central(self)
         # Register handlers
         self._register_handlers()
 
@@ -518,6 +520,11 @@ class IdaAutoMcpServer:
             """Route tool call to appropriate handler."""
             if arguments is None:
                 arguments = {}
+
+            if name == "server_status":
+                result = self.central.status(arguments)
+                return {"content": [{"type":"text","text":_json_text(result)}],
+                        "structuredContent":result,"isError":"error" in result}
 
             if name == "cache_read":
                 from .vendor.zeromcp.jsonrpc import RequestCancelledError
@@ -736,6 +743,8 @@ class IdaAutoMcpServer:
                     except Exception:
                         structured = None
 
+                if name in ("server_health", "plugin_update") and not is_error and isinstance(owner_id, str):
+                    self.central.observe(owner_id, owners.get(owner_id), structured)
                 structured = _coerce_structured_for_schema(name, structured)
 
                 # If IDA didn't provide content, generate a readable one.
@@ -1095,6 +1104,8 @@ class IdaAutoMcpServer:
         cache["cache_control"] = copy.deepcopy(read_cache.CONTROL)
         cache["cache_read"] = copy.deepcopy(read_cache.READ)
         cache["debug_logs"] = copy.deepcopy(debug_logs.SCHEMA)
+        from .central import STATUS
+        cache["server_status"] = copy.deepcopy(STATUS)
 
         # Add management tools
         cache["list_instances"] = {
