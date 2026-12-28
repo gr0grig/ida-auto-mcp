@@ -4265,6 +4265,42 @@
     }
   },
   {
+    "name": "metadata_snapshot",
+    "description": "Compare stored IDB names, types, comments, function flags, frames, saved locals and numbered types.\n    Each call reads the whole IDB without decompilation. Use analysis_snapshot for rendered functions.\n    For pagination pass digest as expected_digest. Capture only after analysis_wait.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "capture replaces this context's baseline, compare shows changed keys, details adds old/new values"
+        },
+        "context_id": {
+          "type": "string",
+          "description": "ID from py_context(create). Reset or delete to release."
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "expected_digest": {
+          "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "context_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "name_audit",
     "description": "Count sub_<hex> names including embedded markers, unknown_libname_* and library overlap,\n    or find generic record names and placeholder fields. Fast read-only triage without decompilation.\n    Counts include all matches. Type rows report [bit_offset,name] for suspect members.\n    Verify candidates with decomp_scan. Naming alone cannot establish recovery completeness.",
     "inputSchema": {

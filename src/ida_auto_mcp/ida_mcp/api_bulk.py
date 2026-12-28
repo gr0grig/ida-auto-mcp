@@ -7,11 +7,19 @@ import re
 from typing import Annotated
 
 import ida_auto
+import ida_bytes
 import ida_funcs
+import ida_ida
+import ida_nalt
+import ida_segment
+import ida_idaapi
+import ida_typeinf as ti
+import idautils
+import idc
 import ida_hexrays as hx
 import ida_lines
 
-from . import api_pseudocode
+from . import api_pseudocode, compat
 from .api_decomp_scan import _children
 from .rpc import tool
 from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, scan_loop
@@ -146,3 +154,114 @@ def local_evidence(
         functions[address] = dict(fields, **{k: v for k, v in obs.items() if k not in ("text", "tree")})
     return dict(page, functions=functions, columns=["local_id", "name", "type", "assignments",
                                                    "calls", "fields", "lines"])
+
+
+def _stable_walk(walk, *args):
+    if not ida_auto.auto_is_ok():
+        raise IDAError("Call analysis_wait before reading the database")
+    generation = ida_ida.inf_get_database_change_count()
+    result = scan_loop(walk, *args)
+    if generation != ida_ida.inf_get_database_change_count() or not ida_auto.auto_is_ok():
+        raise IDAError("Database changed during inspection. Retry after analysis_wait.")
+    return result
+
+
+def _declaration(t, name):
+    return ti.print_tinfo("", 0, 0, ti.PRTYPE_MULTI | ti.PRTYPE_TYPE | ti.PRTYPE_DEF,
+                          t, name or "", "") or str(t)
+
+
+def _records(check):
+    rows = {}
+    for ea, name in idautils.Names():
+        check()
+        rows["name", ea] = [name, ida_bytes.has_user_name(ida_bytes.get_flags(ea))]
+    # A name or comment can live at an undefined byte, outside Heads().
+    # Search mapped segments only, including the first byte in each segment.
+    for start in idautils.Segments():
+        stop = ida_segment.getseg(start).end_ea
+        ea = start
+        while ea != ida_idaapi.BADADDR and ea < stop:
+            check()
+            if ida_bytes.has_cmt(ida_bytes.get_flags(ea)):
+                rows["comment", ea] = [idc.get_cmt(ea, 0), idc.get_cmt(ea, 1)]
+            ea = ida_bytes.next_that(ea, stop, ida_bytes.has_cmt)
+    for ea in idautils.Heads():
+        check()
+        flags = ida_bytes.get_flags(ea)
+        if ida_bytes.has_any_name(flags) and ("name", ea) not in rows:
+            rows["name", ea] = [idc.get_name(ea), ida_bytes.has_user_name(flags)]
+        typ = ti.tinfo_t()
+        if ida_nalt.get_tinfo(typ, ea):
+            rows["type", ea] = [str(typ), ida_nalt.is_userti(ea)]
+    for i in range(ida_funcs.get_func_qty()):
+        check()
+        fn = ida_funcs.getn_func(i)
+        ea = fn.start_ea
+        rows["function", ea] = [fn.flags, fn.frsize, fn.frregs, fn.argsize,
+                                idc.get_func_cmt(ea, 0), idc.get_func_cmt(ea, 1)]
+        stored = hx.lvar_uservec_t()
+        if hx.restore_user_lvar_settings(stored, ea):
+            locals_ = []
+            for item in stored.lvvec:
+                check()
+                ll = item.ll
+                loc = (local_id(ea, ll) if ll.is_reg1() or ll.is_reg2() or ll.is_stk_var()
+                       else [ll.defea, hx.print_vdloc(ll.location, max(1, item.size))])
+                locals_.append([loc, item.name, str(item.type), item.cmt, item.flags])
+            if locals_:
+                rows["locals", ea] = locals_
+    for ordinal in range(1, compat.get_ordinal_limit()):
+        check()
+        t = ti.tinfo_t()
+        if not t.get_numbered_type(None, ordinal):
+            continue
+        name = ti.get_numbered_type_name(None, ordinal)
+        members = ti.udt_type_data_t()
+        layout = []
+        if t.is_udt() and t.get_udt_details(members):
+            for m in members:
+                check()
+                layout.append([m.name, m.offset, m.size, str(m.type), m.cmt])
+        rows["definition", ordinal] = [name, _declaration(t, name), t.get_size(), t.get_alignment(), layout]
+    return rows
+
+
+@tool
+@idasync
+def metadata_snapshot(
+    action: Annotated[str, "capture replaces this context's baseline, compare shows changed keys, details adds old/new values"],
+    context_id: Annotated[str, "ID from py_context(create). Reset or delete to release."],
+    offset: int = 0, count: int = 50, expected_digest: str = "", timeout_sec: int = 120,
+) -> dict:
+    """Compare stored IDB names, types, comments, function flags, frames, saved locals and numbered types.
+    Each call reads the whole IDB without decompilation. Use analysis_snapshot for rendered functions.
+    For pagination pass digest as expected_digest. Capture only after analysis_wait."""
+    from .api_python import _get_python_context
+    if action not in ("capture", "compare", "details") or (action == "capture" and (offset or expected_digest)):
+        raise IDAError("Expected capture without cursor, compare or details")
+    if offset < 0 or not 1 <= count <= 500:
+        raise IDAError("Expected offset >= 0 and count 1..500")
+    context = _get_python_context(context_id)
+    base = context.get("metadata_snapshot")
+    if action != "capture" and base is None:
+        raise IDAError("Capture a metadata baseline in this context first")
+    current = _stable_walk(_records)
+    if action == "capture":
+        result = dict(captured=True, checked=len(current))
+        context["metadata_snapshot"] = current
+        return result
+    changes = []
+    for key in sorted(base.keys() | current.keys()):
+        old, new = base.get(key), current.get(key)
+        if old != new:
+            section, where = key
+            changes.append([section, where if section == "definition" else hex(where),
+                            "added" if old is None else "removed" if new is None else "modified",
+                            old, new])
+    digest = _digest(changes)
+    if expected_digest and expected_digest != digest:
+        raise IDAError("Metadata changes differ. Restart at offset=0.")
+    indices, following = _page(len(changes), offset, count, 500)
+    return dict(checked=len(current), total=len(changes), next_offset=following, digest=digest,
+                changes=[changes[i] if action == "details" else changes[i][:3] for i in indices])

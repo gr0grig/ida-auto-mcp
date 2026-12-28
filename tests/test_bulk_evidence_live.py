@@ -99,3 +99,56 @@ def test_local_evidence_members(build):
         assert any("value" in t for _,t in arg[5])
         normal = c.call("local_evidence", addrs=ea)
         assert all(row[1] != "input" for row in normal["functions"][ea]["rows"])
+
+
+def test_metadata_snapshot(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        ctx = c.call("py_context", action="create")["context_id"]
+        other = c.call("py_context", action="create")["context_id"]
+        args = dict(context_id=ctx)
+        ea, storage = c.exports["sample0"], c.exports["storage"]
+        c.call("list_locals", addr=ea)
+        c.call("analysis_wait")
+        assert c.call("metadata_snapshot", action="capture", **args)["captured"]
+        reject(c, "metadata_snapshot", context_id=other, action="compare")
+        script = """import ida_funcs as f, ida_hexrays as h, ida_typeinf as ti, ida_nalt, idautils, idc, ida_bytes, json
+entries=[];locals_=[];comments=[];types=[]
+for ea in idautils.Functions():
+ fn=f.get_func(ea)
+ entries.append([ea,fn.flags,fn.frsize,idc.get_func_cmt(ea,0),idc.get_func_cmt(ea,1)])
+ lv=h.lvar_uservec_t()
+ if h.restore_user_lvar_settings(lv,ea):
+  locals_.extend([ea,x.ll.defea,x.name,str(x.type),x.cmt] for x in lv.lvvec)
+for ea in idautils.Heads():
+ if ida_nalt.is_userti(ea):types.append([ea,idc.get_type(ea)])
+ if ida_bytes.has_cmt(ida_bytes.get_flags(ea)):comments.append([ea,idc.get_cmt(ea,0),idc.get_cmt(ea,1)])
+print(json.dumps([entries,list(idautils.Names()),types,locals_,comments]))
+"""
+        old, new = compare(c, script, "metadata_snapshot", dict(action="compare", **args))
+        assert old[0] and new["total"] == 0
+        c.python(f"""
+import ida_name,ida_hexrays as h
+assert ida_name.set_name({storage},'testStorage',ida_name.SN_NOWARN)
+assert idc.set_cmt({storage},'test comment',0)
+assert idc.set_cmt({storage}+100,'unnamed byte',1)
+assert idc.set_func_cmt({ea},'fn comment',1)
+cf=h.decompile({ea},None,h.DECOMP_NO_CACHE)
+v=next(x for x in cf.get_lvars() if not x.is_arg_var and x.is_stk_var())
+saved=h.lvar_saved_info_t()
+saved.ll=v
+saved.name='explicitLocal'
+assert h.modify_user_lvar_info({ea},h.MLI_NAME,saved)
+""")
+        c.declare("struct BulkSnapshot { int tag; int value; };")
+        c.types(sample0="int __cdecl sample0(int knownInput);")
+        c.call("analysis_wait")
+        page = c.call("metadata_snapshot", action="compare", count=1, **args)
+        assert page["next_offset"] == 1
+        full = c.call("metadata_snapshot", action="details", expected_digest=page["digest"], **args)
+        assert {"name","comment","function","locals","definition","type"} <= {r[0] for r in full["changes"]}
+        assert "unnamed byte" in str(full)
+        assert "explicitLocal" in str(full) and "testStorage" in str(full) and "BulkSnapshot" in str(full)
+        c.python(f"assert idc.set_cmt({storage},'modified',0)")
+        reject(c, "metadata_snapshot", action="compare", expected_digest=page["digest"], **args)
+        c.call("py_context", action="reset", **args)
+        reject(c, "metadata_snapshot", action="compare", **args)

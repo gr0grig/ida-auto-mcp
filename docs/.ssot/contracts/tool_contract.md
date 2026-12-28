@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.47
+Version: v1.48
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -62,6 +62,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Local naming evidence
 
 [local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. Generated locals are selected by default. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
+
+## Database metadata differences
+
+[metadata_snapshot](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) stores a detached, in-memory inventory per [Python context](../../../src/ida_auto_mcp/ida_mcp/api_python.py). It covers names, stored item types, both ordinary and repeatable comments including undefined bytes, function flags and frame sizes, saved local names, types and comments, and numbered definitions with member layouts. A successful capture replaces the previous baseline. Comparisons rescan the IDB without decompilation. Each change includes section, address or type ordinal, and added, removed or modified status. Use analysis_snapshot for rendered functions.
 
 ## Paired pseudocode diagnostics
 

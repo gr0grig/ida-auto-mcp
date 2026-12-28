@@ -126,6 +126,7 @@ def py_context(
             return {"context_id": context_id, "deleted": True}
         if action == "reset":
             record.pop("analysis_snapshot", None)
+            record.pop("metadata_snapshot", None)
             record.pop("checkpoints", None)
             record.update(namespace=None, reserved_names=set(), executions=0,
                           last_used_at=None, last_status="new")
