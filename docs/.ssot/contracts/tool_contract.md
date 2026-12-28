@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.106
+Version: v1.107
+
+## Removing superseded reviews
+
+Use [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) with only `forget` and an optional timeout. Pass 1–500 distinct existing review IDs. A duplicate or missing ID rejects the entire list before writing. Success requires a full readback of the remaining review dictionary. The response includes `forgotten` and `remaining`. [Live tests](../../../tests/test_log_scenarios_live.py) check invalid lists, retained decisions and resubmission.
 
 ## Separate folded stores
 

@@ -6482,6 +6482,22 @@
         "failures_only": {
           "type": "boolean",
           "description": "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."
+        },
+        "forget": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 500,
+          "description": "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."
         }
       },
       "required": []

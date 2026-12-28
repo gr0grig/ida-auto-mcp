@@ -655,8 +655,26 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
                  use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False,
                  function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None,
-                 failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False) -> dict:
+                 failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False,
+                 forget: Annotated[list[str] | None, {"minItems": 1, "maxItems": 500}, "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."] = None) -> dict:
     """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
+    if forget is not None:
+        if any(x is not None for x in (items, function_items, reconfirm)) or partial or verbose or use_cache or failures_only:
+            raise IDAError("Use forget alone with optional timeout_sec")
+        if (not isinstance(forget, list) or not 1 <= len(forget) <= 500
+                or any(not isinstance(key, str) or not key for key in forget)
+                or len(set(forget)) != len(forget)):
+            raise IDAError("Expected 1..500 distinct review IDs")
+        records = _records()
+        for i, key in enumerate(forget):
+            if key not in records:
+                raise IDAError(f"Unknown review ID at index {i}. Nothing removed.")
+        for key in forget:
+            del records[key]
+        _save(records)
+        if _records() != records:
+            raise IDAError("Review deletion readback failed. Verify saved reviews before retrying.")
+        return dict(forgotten=len(forget), remaining=len(records))
     if failures_only and verbose:
         raise IDAError("Choose either verbose or failures_only")
     options = dict(partial=partial, use_cache=use_cache)

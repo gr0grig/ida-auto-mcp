@@ -231,6 +231,18 @@ for i in range(170):
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
         cached = c.call("review_batch", function_items=items, use_cache=True, max_output_chars=0)
         assert cached == result
+        ids = [row["review_id"] for row in cached["reviews"]]
+        for invalid in ([], ids + ["missing"], ids + ids[:1], ids[:1] + [None], ids * 3):
+            reject(forget=invalid)
+        for other in (dict(items=items[:1]), dict(reconfirm=ids[:1]), dict(function_items=items),
+                      dict(partial=True), dict(verbose=True), dict(failures_only=True), dict(use_cache=True)):
+            reject(forget=ids, **other)
+        assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
+        removed = c.call("review_batch", forget=ids[:-1])
+        assert removed["forgotten"] == 169
+        assert [x["review_id"] for x in scan() if x.get("review_state") == "reviewed"] == ids[-1:]
+        reject(forget=ids)
+        assert c.call("review_batch", function_items=items, failures_only=True) == ok
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
         c.python("import ida_problems as p; p.forget_problem(p.PR_ILLADDR, 0x30000000)")
         reject(function_items=items, use_cache=True)
