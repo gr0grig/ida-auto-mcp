@@ -5955,7 +5955,7 @@
               "type": "null"
             }
           ],
-          "description": "Up to 100 x86 compare/test or conditional branch sites. Check earlier identical comparisons and writes on every incoming path."
+          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges."
         },
         "caller_limit": {
           "type": "integer",

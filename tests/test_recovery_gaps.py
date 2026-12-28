@@ -688,3 +688,44 @@ useSlots endp""",
         assert r["active"] == 0 and len(r["inactive"]) == 11 and "bytes" in r["inactive"][0]["reason"]
         c.python(f"ida_bytes.revert_byte({patch})")
         assert status()["active"] == 10
+
+
+def test_mask_guard_join(build, tmp_path):
+    cases = dict(
+        bounded=("cmp rcx, 8", "jb", "cmp rcx, 8", 7),
+        unrelated=("cmp rdx, 8", "jb", "cmp rcx, 8", 7),
+        tooWide=("cmp rcx, 9", "jb", "cmp rcx, 8", 7),
+        narrow=("cmp cx, 8", "jb", "cmp rcx, 8", 7),
+        signedJump=("cmp rcx, 8", "jl", "cmp rcx, 8", 7),
+        clobber=("cmp rcx, 8", "jb", "cmp rcx, 8\n  mov ecx, edx", 7),
+        holes=("cmp rcx, 8", "jb", "cmp rcx, 8", 5),
+    )
+    def body(name, first, jump, second, mask):
+        return f"""
+{name} proc
+  {first}
+  {jump} short join_{name}
+loop_{name}:
+  sub rcx, 8
+  {second}
+  jae short loop_{name}
+join_{name}:
+  and ecx, {mask}
+  mov eax, ecx
+  ret
+{name} endp"""
+    dll = assemble(tmp_path, ".code" + "".join(body(k, *v) for k, v in cases.items()), " ".join(cases))
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        for name in cases:
+            site = c.python(
+                f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({a[name]}) if idc.print_insn_mnem(e)=='and')))"
+            )
+            row = c.call("register_evidence", addrs=a[name], conditions=[site])["rows"][0]["conditions"][0]
+            if name == "bounded":
+                assert row["status"] == "bounded_mask" and not row["unresolved"], row
+                assert len(row["comparisons"]) == 2 and row["mask"] == 7
+            else:
+                assert row["status"] == "unknown", row
+                if name != "holes":
+                    assert len(row["comparisons"]) == len(row["unresolved"]) == 1, row

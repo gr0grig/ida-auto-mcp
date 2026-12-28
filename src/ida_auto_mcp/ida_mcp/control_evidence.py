@@ -20,6 +20,51 @@ def _comparison(ins):
     return (ins.get_canon_mnem(), a.reg, a.dtype, b.type, b.reg if b.type == ida_ua.o_reg else b.value)
 
 
+def _mask_guards(func, ins, result, depth):
+    """Report only direct unsigned bounds. Never infer through a missing edge."""
+    from .recovery_evidence import _line
+
+    dst, imm = ins.ops[0], ins.ops[1]
+    if dst.type != ida_ua.o_reg or imm.type != ida_ua.o_imm:
+        return result
+    width = ida_ua.get_dtype_size(dst.dtype)
+    mask = imm.value
+    if width not in (4, 8) or not 0 < mask < 0x7FFFFFFF or mask & (mask + 1):
+        return result
+    site = ins.ea
+    result.update(test=_line(site), mask=mask)
+    incoming = sorted(set(idautils.CodeRefsTo(site, True)))
+    if site == func.start_ea or not incoming or len(incoming) > depth:
+        result["unresolved"].append(hex(site))
+        if len(incoming) > depth:
+            result["truncated"] = True
+        return result
+    for edge in incoming:
+        branch = ida_ua.insn_t()
+        cmp = ida_ua.insn_t()
+        if (not ida_funcs.func_contains(func, edge) or edge == func.start_ea
+                or not ida_ua.decode_insn(branch, edge) or branch.ops[0].type != ida_ua.o_near):
+            result["unresolved"].append(hex(edge))
+            continue
+        taken, fall = branch.ops[0].addr, edge + branch.size
+        op = branch.get_canon_mnem()
+        below = ((op in ("jb", "jc", "jnae") and taken == site)
+                 or (op in ("jnb", "jae", "jnc") and fall == site))
+        refs = list(idautils.CodeRefsTo(edge, True))
+        if (not below or taken == fall or len(refs) != 1
+                or not ida_funcs.func_contains(func, refs[0])
+                or not ida_ua.decode_insn(cmp, refs[0]) or cmp.ea + cmp.size != edge
+                or cmp.get_canon_mnem() != "cmp" or cmp.ops[0].type != ida_ua.o_reg
+                or cmp.ops[0].reg != dst.reg or ida_ua.get_dtype_size(cmp.ops[0].dtype) < width
+                or cmp.ops[1].type != ida_ua.o_imm or not 0 < cmp.ops[1].value <= mask + 1):
+            result["unresolved"].append(hex(edge))
+            continue
+        result["comparisons"].append(_line(cmp.ea) + " -> " + _line(edge))
+    if not result["unresolved"]:
+        result["status"] = "bounded_mask"
+    return result
+
+
 def condition(ea, depth=64):
     """Does an identical earlier comparison reach this test without input writes?"""
     from .recovery_evidence import _accesses, _line
@@ -29,6 +74,8 @@ def condition(ea, depth=64):
     result = dict(site=hex(ea), status="unknown", comparisons=[], writes=[], unresolved=[])
     if not func or not ida_ua.decode_insn(ins, ea):
         return result
+    if ins.get_canon_mnem() == "and" and ida_ida.inf_get_procname() == "metapc":
+        return _mask_guards(func, ins, result, depth)
     if ins.get_canon_mnem().startswith("j") and ins.get_canon_mnem() != "jmp":
         refs = list(idautils.CodeRefsTo(ea, True))
         if (
