@@ -35,6 +35,25 @@ Example target survey with `knowledge_restore`
 
 The [extractor](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) frames chunks and verifies two independent digests and retained material. Supported x86 PC-relative references and fixups can be normalized. It checks reference roles and resolves dependent routines from verified anchors. It does not remove arbitrary immediates. Other instruction families default to conservative byte matching. Short functions, shared chunks, ambiguous references, duplicate targets and derived evidence require review.
 
+## Code hints in 1.62
+
+Use `knowledge_lookup` with `hints=true` to compare reviewed code against the open target. The [lookup](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) caps a page at 16 functions and reports `next_offset`. Request a single function for a large type graph. Each entry has a hints object keyed by evidence ID. Inspect the IDs on the match, candidates and optional ranking. A similarity suggestion always remains advisory.
+
+~~~json
+{"instance_id":"target","collection":"project_a","addrs":["0x402000"],"hints":true,"timeout_sec":120}
+~~~
+
+* Compare function names, both function comments, prototypes, globals, locals and argument positions. Each value carries a source and a state. A conflict includes the current value. Missing means no corresponding explicit value. Unbound means the target identity is uncertain. Declarations use the placeholder `__mcp_value`.
+* The [metadata reader](../src/ida_auto_mcp/ida_mcp/transfer_metadata.py) binds only unique variable anchors. For each binding, uses lists up to 16 target addresses. Source references list up to 32 named code and data sites by chunk and byte offset. Omitted counts indicate additional sites.
+* Type summaries include byte size and alignment, field offsets and widths in bits, nested types, arrays, unions and enum members. A private type library checks the source layouts without installing them in the target. Look for local_error and type_error. Use `details=true` for the underlying declarations. No token or change is made by lookup.
+* Existing packs work without recapture. Metadata cannot be reconstructed from fingerprints alone. [Live checks](../tests/test_knowledge_live.py) cover closed sources, conflicting comments, changed builds and subsequent strict save and reopen.
+
+## What persists
+
+`knowledge_index` keeps an inventory revision digest per collection, source SHA-256 and function address. It cannot restore annotations. `knowledge_store` keeps reviewed names, function comments, origin, platform, external references, masks, length, instruction count and fingerprint keys. Each key combines encoded length, BLAKE3 and SHA-256. With the default metadata setting, the record also contains explicit declarations, local and global identifiers, binding keys and type definitions with dependencies. Local default names and guessed types are filtered.
+
+With `retain_material=false` the bytes and normalized bytes are omitted. Optional ranking retains hashed feature windows. Enabling material also retains the canonical inputs to each selected fingerprint, including normalized instruction data and optional structural or semantic features. IMPRINT does not store a rendered pseudocode listing. A matching digest alone permits review only. See [storage and export](../src/ida_auto_mcp/knowledge.py).
+
 ## Transfer selected fields
 
 Preview with `knowledge_apply`. Check existing values, names, declarations, bindings and conflicts. A preview has no write permission for unlisted fields. Reissue the exact request with its `token` within five minutes. A token is single use. Re-preview after an edit, expiry or restart. Each batch contains up to 32 entries.

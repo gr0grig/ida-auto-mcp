@@ -21,6 +21,10 @@ Last updated: 2026-12-28
 
 Enable ranking at capture and lookup with structural or semantic. The latter requires two matching fresh trees. [Ranked suggestions](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) are page-local, at most five per unresolved function and never authorize a transfer. Survey totals precede ranking. Stable hashes of instruction and tree windows serve only as retrieval features.
 
+## Code hints in 1.62
+
+[Lookup](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) with hints=true compares up to 16 entries per page. Each candidate retains its evidence ID, source provenance and review status. Bindings require unique anchors. Reconstruct type summaries in a private type library with layout checks. Never issue an application token from a hint. Reject target generation drift and collection revision changes. See [live coverage](../../../tests/test_knowledge_live.py).
+
 ## Read generation
 
 The [publisher](../../../src/ida_auto_mcp/read_generation.py) is limited to Windows IDALib workers. A single IDB per process, serialized SDK calls and active hooks are required. The marker is invalid throughout a call. Only passive operations can preserve the generation. Other tools and metadata changes invalidate all results. A lease expires after five seconds without a completed worker operation. Hot replacement retires the publisher until the next open. See [generation checks](../../../tests/test_reuse_live.py).

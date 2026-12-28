@@ -64,6 +64,21 @@ def test_recognizer(build, tmp_path, monkeypatch):
         key = c.call("knowledge_control", collection="hints", action="trust")["checksum"]
         c.call("knowledge_control", collection="hints", action="trust", confirm=key)
         assert c.call("knowledge_lookup", collection="hints", addrs=addr)["rows"][addr]["status"] == "review"
+        first = c.call("knowledge_lookup", collection="hints", addrs=entries, hints=True, max_output_chars=0)
+        assert list(first["rows"]) == entries[:16] and first["next_offset"] == 16
+        candidate = first["rows"][addr]
+        assert candidate["status"] == "review" and candidate["hints"][candidate["evidence"]]["review_only"]
+        assert "material" not in candidate["hints"][candidate["evidence"]]
+        second = c.call(
+            "knowledge_lookup",
+            collection="hints",
+            addrs=entries,
+            hints=True,
+            offset=first["next_offset"],
+            max_output_chars=0,
+        )
+        assert list(second["rows"]) == entries[16:32]
+        reject(c, "knowledge_apply", collection="hints", addrs=addr, fields=["name"])
         c.python(f"assert ida_bytes.patch_byte({addr}+6, ida_bytes.get_byte({addr}+6)^1)")
         c.call("analysis_wait")
         assert c.call("knowledge_index", **args, addrs=entries)["changed"] == [addr]
@@ -102,7 +117,12 @@ def test_reference_binding(build, tmp_path, monkeypatch):
     for variant in ["B", "C"]:
         with live_session(wrappers(build, tmp_path, variant)) as c:
             addr = c.exports["outer"]
-            row = c.call("knowledge_lookup", collection="lib", addrs=addr, details=True)["rows"][addr]
+            row = c.call("knowledge_lookup", collection="lib", addrs=addr, details=True, hints=True)["rows"][
+                addr
+            ]
+            only = next(iter(row["hints"].values()))
+            assert only["review_only"] and not only["metadata"]
+            assert only["source_refs"][0]["name"] == "helper" and "locals" not in only
             if variant == "C":
                 assert row["status"] == "review" and "references" in row["reason"]
             else:
@@ -136,6 +156,14 @@ def test_guarded_apply(build, tmp_path, monkeypatch):
         token = c.call("knowledge_apply", **args)["token"]
         c.python(f"assert idc.set_func_cmt({addr},'Do not replace',1)")
         reject(c, "knowledge_apply", **args, token=token)
+        c.call("analysis_wait")
+        row = c.call("knowledge_lookup", collection="ref", addrs=addr, hints=True)["rows"][addr]
+        hint = row["hints"][row["evidence"]]
+        assert hint["library"] == "fixture" and hint["name"]["source"] == "record0"
+        assert "arg" in hint["prototype"]["source"]
+        assert hint["repeatable_comment"] == dict(
+            source="Reviewed reference", current="Do not replace", state="conflict"
+        )
         assert c.python(f"print(idc.get_func_cmt({addr},1))") == "Do not replace"
         c.python(f"assert idc.set_func_cmt({addr},'',1)")
         token = c.call("knowledge_apply", **args)["token"]
@@ -247,7 +275,12 @@ print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e
         hide(c, entries)
         changed = sketches(c, entries)
         page = c.call(
-            "knowledge_lookup", collection="sample", addrs=entries, ranking="semantic", max_output_chars=0
+            "knowledge_lookup",
+            collection="sample",
+            addrs=entries,
+            ranking="semantic",
+            hints=True,
+            max_output_chars=0,
         )
         base, after = [], []
         for i, addr in enumerate(entries):
@@ -255,6 +288,7 @@ print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e
             base.append(1 + sum(s >= scores[i] for j, s in enumerate(scores) if i != j))
             row = page["rows"][addr]
             assert row["status"] == "review" and row["ranking"]
+            assert all(row["hints"][rec["evidence"]]["review_only"] for rec in row["ranking"])
             after.append([x["name"] for x in row["ranking"]].index(f"fun{i}") + 1)
         print("RANK", base, after)
         assert max(after) == 1
@@ -299,12 +333,47 @@ def test_metadata_closure_and_strict_reopen(build, tmp_path, monkeypatch):
         )
     saved = tmp_path / "checked.i64"
     with live_session(other) as c:
+        lookup = dict(collection="saved", addrs=addr, max_output_chars=0)
+
+        def hints():
+            row = c.call("knowledge_lookup", **lookup, hints=True)["rows"][addr]
+            assert row["status"] == "exact" and not row.get("token")
+            item = row["hints"][row["evidence"]]
+            assert item["metadata"] and item["review_only"]
+            assert "prints" not in item and "keys" not in str(item)
+            return item
+
+        assert "hints" not in c.call("knowledge_lookup", **lookup)["rows"][addr]
+        proposal = hints()
+        layout = proposal["types"]
+        assert layout["Ledger"]["size"] == 12 and layout["Ledger"]["state"] == "missing"
+        fields = layout["Ledger"]["fields"]
+        assert [(f["name"], f["offset_bits"], f["size_bits"]) for f in fields] == [
+            ("count", 0, 3),
+            ("rest", 3, 29),
+            ("items", 32, 64),
+        ]
+        assert "Slot" in fields[2]["type"] and "[2]" in fields[2]["type"]
+        assert layout["Slot"]["kind"] == "union"
+        assert [f["offset_bits"] for f in layout["Slot"]["fields"]] == [0, 0]
+        assert layout["Choice"]["members"] == [dict(name="CHOOSE", value=19)]
+        glob = next(r for r in proposal["globals"] if r["source_id"] == g)
+        assert glob["target_id"] == g and glob["name"]["source"] == "globalChoice"
+        assert "Choice" in glob["type"]["source"] and glob["uses"]
+        assert any(r["name"] == "globalChoice" for r in proposal["source_refs"])
+        local = next(r for r in proposal["locals"] if r.get("name", {}).get("source") == "savedCount")
+        assert local["target_id"] and local["name"]["state"] == "missing" and local["type"]["source"]
+        assert local["uses"] and all(int(site, 16) >= int(addr, 16) for site in local["uses"])
+        assert c.python(f"print(ida_name.get_name({g}))") != "globalChoice"
+        assert "savedCount" not in c.call("decompile", addr=addr)["code"]
+        assert c.python("import ida_typeinf as t;print(t.get_type_ordinal(None,'Ledger'))") == "0"
         args = dict(collection="saved", addrs=addr, fields=["types", "globals", "locals"])
         token = c.call("knowledge_apply", **args)["token"]
         result = c.call("knowledge_apply", **args, token=token)
         assert result["applied"], result.get("reason", result)
         assert c.python(f"print(ida_name.get_name({g}),idc.get_type({g}))") == "globalChoice Choice"
         assert "savedCount" in c.call("decompile", addr=addr)["code"]
+        assert hints()["types"]["Ledger"]["state"] == "same"
         assert c.call("idb_save", path=str(saved), timeout_sec=240)["ok"]
     with live_session(saved) as c:
         assert (

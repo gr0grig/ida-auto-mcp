@@ -153,7 +153,7 @@ def _data_head(ea):
             and ida_bytes.is_data(flags) and ida_bytes.get_item_head(ea) == ea and not ida_funcs.get_func(ea))
 
 
-def _globals(sites, selection, side):
+def _globals(sites, selection, side, *, use_sites=None):
     anchors = defaultdict(list)
     for site, key in sites.items():
         refs = set(idautils.DataRefsFrom(site))
@@ -161,6 +161,8 @@ def _globals(sites, selection, side):
             ea = refs.pop()
             if _data_head(ea):
                 anchors[ea].append(key)
+                if use_sites is not None:
+                    use_sites[hex(ea)].add(site)
     if isinstance(selection, list):
         addrs = [parse_address(pair[side]) for pair in selection]
     else:
@@ -179,7 +181,7 @@ def _globals(sites, selection, side):
     return rows
 
 
-def _locals(ea, sites, side):
+def _locals(ea, sites, side, *, use_sites=None):
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     indices = {addr: index for index, addr in enumerate(sites)}
@@ -187,6 +189,7 @@ def _locals(ea, sites, side):
     from .api_decomp_scan import _children
     parents = {child.index: item.cexpr for item in cf.treeitems if item.is_expr() for child in _children(item.cexpr)}
     uses = defaultdict(list)
+    addresses = defaultdict(set) if use_sites is not None else None
     for item in cf.treeitems:
         if not item.is_expr() or item.op != hx.cot_var:
             continue
@@ -199,11 +202,15 @@ def _locals(ea, sites, side):
             children = list(_children(parent))
             position = next((i for i, child in enumerate(children) if child.index == item.index), -1)
             uses[expr.v.idx].append((sites[site], parent.op, position))
+            if addresses is not None:
+                addresses[expr.v.idx].add(site)
     from .local_names import name_info
     origins = name_info(cf)
     rows = []
     for i, v in enumerate(cf.get_lvars()):
         ident = local_id(ea, v)
+        if use_sites is not None and i in addresses:
+            use_sites[ident] = addresses[i]
         values = {}
         protected_name = (origins[i]["name_source"] == "user"
                           or (side == "target" and (v.has_user_name or v.has_nice_name)))

@@ -570,6 +570,146 @@ def knowledge_restore(
     return result
 
 
+def _hint_value(value, current, bound=True):
+    state = (
+        "unbound" if not bound else ("missing" if not current else "same" if value == current else "conflict")
+    )
+    out = dict(source=value, state=state)
+    if current and current != value:
+        out["current"] = current
+    return out
+
+
+def _hint_layouts(bundle):
+    # Reconstruct the verified transitive closure in a temporary TIL, never
+    # importing it into the target database. Works with existing v1 records.
+    from contextlib import ExitStack
+    from .transfer_metadata import _merge_types
+
+    with ExitStack() as stack:
+        states, library = _merge_types(bundle, False, stack)
+        return {
+            t.get_type_name(): _hint_layout(t, states[t.get_type_name()]) for t in library.numbered_types()
+        }
+
+
+def _hint_layout(t, state):
+    row = dict(
+        size=t.get_size(),
+        alignment=t.get_alignment(),
+        state="missing" if state == "pending" else "same" if state == "unchanged" else state,
+    )
+    if t.is_udt():
+        row["kind"] = "union" if t.is_union() else "struct"
+        row["fields"] = [
+            dict(
+                name=m.name,
+                offset_bits=m.offset,
+                size_bits=m.size,
+                type=str(m.type),
+                **({"comment": m.cmt} if m.cmt else {}),
+            )
+            for m in t.iter_udt()
+        ]
+    elif t.is_enum():
+        row.update(kind="enum", members=[dict(name=m.name, value=m.value) for m in t.iter_enum()])
+    else:
+        import ida_typeinf
+
+        row.update(kind="type", declaration=t._print("", ida_typeinf.PRTYPE_DEF))
+    return row
+
+
+def _hint_variables(rows, targets, sites):
+    from .transfer_metadata import _bindings
+
+    links = _bindings(rows, targets, True)
+    values = {row["id"]: row["values"] for row in targets}
+    result = []
+    for row in rows:
+        if not row["values"]:
+            continue
+        target = links.get(row["id"])
+        current = values.get(target, {})
+        out = dict(source_id=row["id"], target_id=target)
+        for key in row["keys"]:
+            if key.startswith("argument/"):
+                out["argument_index"] = int(key.split("/")[1])
+        for name, value in row["values"].items():
+            out[name] = _hint_value(value, current.get(name), target is not None)
+        if target in sites:
+            addresses = sorted(sites[target])
+            out["uses"] = [hex(a) for a in addresses[:16]]
+            if len(addresses) > 16:
+                out["omitted_uses"] = len(addresses) - 16
+        result.append(out)
+    return result
+
+
+def _code_hints(ea, keys, records):
+    from .transfer_metadata import _globals, _type_at, _decl, _locals, _sites
+
+    hints = {}
+    packets = [records[k].get("metadata") or {} for k in keys]
+    uses = defaultdict(set)
+    target = {}
+    local_error = None
+    if any(packets):
+        sites = _sites(ea)
+        if prototype := _type_at(ea):
+            target["prototype"] = _decl(prototype)
+        target["globals"] = _globals(sites, True, "target", use_sites=uses)
+        if any(any(r["values"] for r in p.get("locals", [])) for p in packets):
+            try:
+                target["locals"] = _locals(ea, sites, "target", use_sites=uses)
+            except (CancelledError, IDASyncError):
+                raise
+            except (ValueError, RuntimeError, IDAError) as exc:
+                local_error = str(exc)
+    for key, packet in zip(keys, packets):
+        source = records[key]
+        hint = dict(
+            review_only=True,
+            source_entry=source["entry"],
+            reviewer=source["reviewer"],
+            source_sha256=source["source"],
+            name=_hint_value(source["name"], _name(ea)),
+            metadata=bool(packet),
+        )
+        hints[key] = hint
+        for field in ("library", "version", "compiler"):
+            if source.get(field):
+                hint[field] = source[field]
+        for field, text in zip(("comment", "repeatable_comment"), source.get("comments", [])):
+            if text:
+                current = ida_funcs.get_func_cmt(api_recovery._entry(ea), field == "repeatable_comment")
+                hint[field] = _hint_value(text, current)
+        refs = [
+            dict(chunk=chunk, offset=offset, kind=kind, name=label, source_id=addr)
+            for chunk, offset, kind, internal, label, addr, *_ in source.get("refs", [])
+            if internal is None and label and not label.startswith("literal:")
+        ]
+        if refs:
+            hint["source_refs"] = refs[:32]
+            if len(refs) > 32:
+                hint["omitted_refs"] = len(refs) - 32
+        if packet.get("prototype"):
+            hint["prototype"] = _hint_value(packet["prototype"], target.get("prototype"))
+        for category in ("globals", "locals"):
+            if category in packet:
+                hint[category] = _hint_variables(packet[category], target.get(category, []), uses)
+        if local_error and hint.get("locals"):
+            hint["local_error"] = local_error
+        if bundle := packet.get("types"):
+            try:
+                hint["types"] = _hint_layouts(bundle)
+            except (CancelledError, IDASyncError):
+                raise
+            except (ValueError, RuntimeError, IDAError) as exc:
+                hint.update(type_error=str(exc), declarations=bundle["header"])
+    return hints
+
+
 @tool
 @idasync
 def knowledge_lookup(
@@ -580,8 +720,16 @@ def knowledge_lookup(
     offset: int = 0,
     count: int = 50,
     timeout_sec: int = 120,
+    hints: bool = False,
 ) -> dict:
-    """IMPRINT. Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes."""
+    """IMPRINT. Read-only lookup. Set hints=true for reviewed code hints by evidence ID on up to 16 entries per page.
+    Compare prototypes, comments, globals, arguments and locals with target names, types and use sites. Inspect nested layouts, bit offsets, enums and source references.
+    Candidate bindings are advisory. Review conflicts and unbound variables before knowledge_apply. ranking=structural or semantic adds five review-only suggestions for unresolved entries. details returns raw annotations without bytes."""
+    if hints:
+        if not 1 <= count <= 500:
+            raise IDAError("Expected count 1..500")
+        count = min(count, 16)
+        generation = ida_ida.inf_get_database_change_count()
     result, records, _ = _survey(collection, addrs, False, offset, count, False)
     if ranking:
         if ranking not in ("structural", "semantic") or len(result["rows"]) > 32:
@@ -596,14 +744,23 @@ def knowledge_lookup(
                 if item["ranking"] and item["status"] == "unknown":
                     item.update(status="review", reason="similarity only")
         result["page_totals"] = dict(Counter(item["status"] for item in result["rows"].values()))
-    if details:
-        for item in result["rows"].values():
+    if details or hints:
+        for addr, item in result["rows"].items():
             keys = [item["evidence"]] if "evidence" in item else item.get("candidates", [])
             keys = keys + [r["evidence"] for r in item.get("ranking", [])]
+            if hints:
+                item["hints"] = _code_hints(int(addr, 16), list(dict.fromkeys(keys)), records)
+            if not details:
+                continue
             item["sources"] = {
                 k: {name: value for name, value in records[k].items() if name not in ("prints", "grams")}
                 for k in keys
             }
+    if hints:
+        if not ida_auto.auto_is_ok() or generation != ida_ida.inf_get_database_change_count():
+            raise IDAError("Target changed during hint lookup. Retry after analysis_wait.")
+        if kb.load(collection, selectors=[])[0] != result["revision"]:
+            raise IDAError("Collection changed during hint lookup. Retry.")
     return result
 
 

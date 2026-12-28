@@ -4187,7 +4187,7 @@
   },
   {
     "name": "knowledge_lookup",
-    "description": "IMPRINT. Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes.",
+    "description": "IMPRINT. Read-only lookup. Set hints=true for reviewed code hints by evidence ID on up to 16 entries per page.\n    Compare prototypes, comments, globals, arguments and locals with target names, types and use sites. Inspect nested layouts, bit offsets, enums and source references.\n    Candidate bindings are advisory. Review conflicts and unbound variables before knowledge_apply. ranking=structural or semantic adds five review-only suggestions for unresolved entries. details returns raw annotations without bytes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4221,6 +4221,9 @@
         },
         "timeout_sec": {
           "type": "integer"
+        },
+        "hints": {
+          "type": "boolean"
         }
       },
       "required": [
