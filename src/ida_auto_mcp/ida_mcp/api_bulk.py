@@ -20,10 +20,10 @@ import ida_hexrays as hx
 import ida_lines
 
 from . import api_pseudocode, compat
-from .api_decomp_scan import _children
+from .api_decomp_scan import _children, _unnamed_global, _page_revision, _warm_state
 from .rpc import tool
 from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, scan_loop
-from .utils import local_id, parse_address
+from .utils import iter_function_entries, local_id, parse_address
 
 
 def _digest(data):
@@ -265,3 +265,98 @@ def metadata_snapshot(
     indices, following = _page(len(changes), offset, count, 500)
     return dict(checked=len(current), total=len(changes), next_offset=following, digest=digest,
                 changes=[changes[i] if action == "details" else changes[i][:3] for i in indices])
+
+
+def _scope(check, addrs, details):
+    entries, missing, rows = set(), [], []
+    for address in addrs:
+        check()
+        ea = parse_address(address)
+        owners = sorted(iter_function_entries(ea))
+        if not owners:
+            missing.append(hex(ea))
+            continue
+        entries.update(owners)
+        if details:
+            chunk = ida_funcs.get_fchunk(ea)
+            kind = "tail" if chunk.flags & ida_funcs.FUNC_TAIL else "entry" if ea == chunk.start_ea else "body"
+            rows.append([hex(ea), kind, hex(chunk.start_ea), hex(chunk.end_ea), list(map(hex, owners))])
+    return dict(entries=list(map(hex, sorted(entries))), unowned=missing,
+                **({"chunks": rows} if details else {}))
+
+
+@tool
+@idasync
+def function_scope(
+    addrs: Annotated[list[str] | str, "Addresses, including interiors or shared tail addresses"],
+    details: Annotated[bool, "Add [address,entry/body/tail,start,exclusive end,all owners] for owned inputs"] = False,
+    timeout_sec: int = 120,
+) -> dict:
+    """Resolve the union of owning function entries using IDA's live chunk index. Unowned addresses stay explicit."""
+    return _stable_walk(_scope, _entries(addrs), details)
+
+
+_DUMMY_REF = re.compile(r"(?:unk|off|byte|word|dword|qword|xmmword|stru)_[0-9A-F]+")
+
+
+def _globals(check):
+    targets, objects = set(), {}
+    total = generated = 0
+    for i in range(ida_funcs.get_func_qty()):
+        check()
+        ea = ida_funcs.getn_func(i).start_ea
+        total += 1
+        generated += ida_funcs.get_func_name(ea).startswith("sub_")
+        for site in idautils.FuncItems(ea):
+            check()
+            for target in idautils.DataRefsFrom(site):
+                if target not in targets and not ida_funcs.get_func(target):
+                    targets.add(target)
+    dummy = 0
+    for ea in sorted(targets):
+        check()
+        dummy += bool(_DUMMY_REF.fullmatch(idc.get_name(ea)))
+        obj = _unnamed_global(ea)
+        if obj:
+            objects[obj[0]] = obj[1]
+    patched = 0
+
+    def visit(*args):
+        nonlocal patched
+        patched += 1
+        return 0
+
+    if ida_bytes.visit_patched_bytes(0, ida_idaapi.BADADDR, visit):
+        raise IDAError("Patched byte enumeration interrupted")
+    return (dict(functions=total, sub_prefix=generated, referenced=len(targets),
+                 generated_refs=dummy, unnamed=len(objects), patched_bytes=patched),
+            sorted(objects.items()))
+
+
+@tool
+@idasync
+def global_audit(
+    offset: int = 0, count: Annotated[int, "0 for totals, 1..500 unnamed global objects"] = 0,
+    fresh: Annotated[bool, "Force an index rebuild for independent validation"] = False,
+    timeout_sec: int = 120,
+) -> dict:
+    """Count functions, sub_ names, referenced non-function targets, generated target names and patched bytes.
+    Unnamed objects follow decomp_scan global ownership rules. Rows are [head,name]. Reuse only within a monitored IDB generation."""
+    if offset < 0 or not 0 <= count <= 500 or (not count and offset):
+        raise IDAError("Expected count=0 for totals or count=1..500 with offset >= 0")
+    revision = _page_revision()
+    cached = _warm_state.get("global_audit")
+    reuse = bool(not fresh and revision is not None and cached and cached[0] == revision)
+    if not ida_auto.auto_is_ok():
+        raise IDAError("Call analysis_wait before reading the database")
+    if reuse:
+        totals, rows = cached[1]
+    else:
+        totals, rows = _stable_walk(_globals)
+        if revision is not None and revision == _page_revision():
+            _warm_state["global_audit"] = revision, (totals, rows)
+    result = dict(totals, reused=reuse)
+    if count:
+        indices, following = _page(len(rows), offset, count, 500)
+        result.update(rows=[[hex(rows[i][0]), rows[i][1]] for i in indices], next_offset=following)
+    return result

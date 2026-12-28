@@ -152,3 +152,70 @@ assert h.modify_user_lvar_info({ea},h.MLI_NAME,saved)
         reject(c, "metadata_snapshot", action="compare", expected_digest=page["digest"], **args)
         c.call("py_context", action="reset", **args)
         reject(c, "metadata_snapshot", action="compare", **args)
+
+
+def test_function_scope(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        starts = [int(c.exports[f"sample{i}"], 16) for i in range(24)]
+        addresses = [a + 1 for a in starts] + [starts[0], 0]
+        script = """import ida_funcs as f, idautils, json
+skip=[]
+for i in range(f.get_func_qty()):
+ a=f.getn_func(i).start_ea
+ if any(s<=k<e for s,e in idautils.Chunks(a) for k in mcp_data):skip.append(hex(a))
+print(json.dumps(skip))
+"""
+        old, page = compare(c, script, "function_scope", dict(addrs=list(map(hex, addresses))), addresses)
+        assert page["entries"] == old == [hex(a) for a in sorted(starts)]
+        assert page["unowned"] == ["0x0"]
+        c.python("""
+import ida_segment,ida_ua,ida_bytes,ida_funcs as f
+b=0x30000000
+assert ida_segment.add_segm(0,b,b+64,"chunks","CODE")
+for off in (0,8,24):
+ a=b+off
+ ida_bytes.put_bytes(a,bytes([0x90,0xc3]))
+ assert ida_ua.create_insn(a) and ida_ua.create_insn(a+1)
+for a in [b,b+8]:
+ assert f.add_func(a,a+2)
+ assert f.append_func_tail(f.get_func(a),b+24,b+26)
+""")
+        c.call("analysis_wait")
+        result = c.call("function_scope", addrs=["0x30000019","0x3000001a"], details=True)
+        assert result["entries"] == ["0x30000000","0x30000008"]
+        assert result["chunks"][0][1] == "tail" and result["unowned"] == ["0x3000001a"]
+        c.python("assert ida_funcs.remove_func_tail(ida_funcs.get_func(0x30000008),0x30000018)")
+        c.call("analysis_wait")
+        assert c.call("function_scope", addrs="0x30000019")["entries"] == ["0x30000000"]
+
+
+GLOBAL_QUERY = """import idautils as u, ida_funcs as f, idc, ida_bytes as b, re, json
+fs=list(u.Functions())
+targets={i for a in fs for k in u.FuncItems(a) for i in u.DataRefsFrom(k) if not f.get_func(i)}
+patches=[]
+b.visit_patched_bytes(0,idaapi.BADADDR,lambda *a: patches.append(a) or 0)
+print(json.dumps([len(fs),sum(idc.get_func_name(a).startswith('sub_') for a in fs),len(targets),
+ sum(1 for i in targets if re.fullmatch(r'(?:unk|off|byte|word|dword|qword|xmmword|stru)_[0-9A-F]+',idc.get_name(i))),len(patches)]))
+"""
+
+
+def test_global_audit(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        old, page = compare(c, GLOBAL_QUERY, "global_audit", dict(fresh=True))
+        assert old == [page[k] for k in ("functions","sub_prefix","referenced","generated_refs","patched_bytes")]
+        assert page["referenced"] and page["unnamed"] and not page["reused"]
+        # py_eval at the end of the alternating benchmark invalidates the index.
+        assert c.call("global_audit", fresh=True) == page
+        first = c.call("global_audit", count=1)
+        assert first["reused"] and len(first["rows"]) == 1
+        ea = first["rows"][0][0]
+        c.python(f"""
+assert ida_name.set_name({ea},'knownObject',ida_name.SN_NOWARN)
+assert ida_bytes.patch_byte({c.exports['storage']}, 0x42)
+""")
+        c.call("analysis_wait")
+        after = c.call("global_audit", count=500)
+        assert not after["reused"] and after["patched_bytes"] == page["patched_bytes"] + 1
+        assert ea not in [r[0] for r in after["rows"]]
+        forced = c.call("global_audit", fresh=True, count=500)
+        assert forced == after

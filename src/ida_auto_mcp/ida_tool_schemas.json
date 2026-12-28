@@ -3089,6 +3089,42 @@
     }
   },
   {
+    "name": "function_scope",
+    "description": "Resolve the union of owning function entries using IDA's live chunk index. Unowned addresses stay explicit.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Addresses, including interiors or shared tail addresses"
+        },
+        "details": {
+          "type": "boolean",
+          "description": "Add [address,entry/body/tail,start,exclusive end,all owners] for owned inputs"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "get_bytes",
     "description": "Read raw bytes at one or more addresses.\n\n    Reads the static IDB image. Unloaded bytes in data, BSS and common segments read as zero. Missing bytes elsewhere return an error with the first unavailable address.",
     "inputSchema": {
@@ -3313,6 +3349,33 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "global_audit",
+    "description": "Count functions, sub_ names, referenced non-function targets, generated target names and patched bytes.\n    Unnamed objects follow decomp_scan global ownership rules. Rows are [head,name]. Reuse only within a monitored IDB generation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer",
+          "description": "0 for totals, 1..500 unnamed global objects"
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Force an index rebuild for independent validation"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {

@@ -62,6 +62,8 @@ Use `local_evidence(addrs=[...])` for assignments, callees, fields and lines bef
 
 Use `metadata_snapshot` with a dedicated `py_context` to capture and compare stored database metadata. Inspect `details` only for changes. This is separate from checking fresh pseudocode.
 
+Use `function_scope` for ownership including shared tails and `global_audit` for referenced globals and patch counts. Follow the separate full globals pass for unreferenced objects.
+
 For a batch of edited functions prefer `pseudocode_check(addrs=[...])` over Python loops. It compares two fresh reads of text, trees, warnings, red tokens and overlapping locals. Inspect `issues`, `errors`, both observations in `unstable_functions` and `next_offset`. A red token can be unrelated to a local. Check its line and candidate IDs. Use `include_digests=true` for per-entry fingerprints. Keep the broader strict `decomp_scan` checks.
 
 For quick progress checks, use `name_audit()` for unfinished function names and library overlap or `name_audit(scope="types")` for suspect records and fields. Add `limit=50` for rows, then follow `next_offset`. These counts are hints. Keep the required strict checks.

@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.48
+Version: v1.49
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -66,6 +66,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Database metadata differences
 
 [metadata_snapshot](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) stores a detached, in-memory inventory per [Python context](../../../src/ida_auto_mcp/ida_mcp/api_python.py). It covers names, stored item types, both ordinary and repeatable comments including undefined bytes, function flags and frame sizes, saved local names, types and comments, and numbered definitions with member layouts. A successful capture replaces the previous baseline. Comparisons rescan the IDB without decompilation. Each change includes section, address or type ordinal, and added, removed or modified status. Use analysis_snapshot for rendered functions.
+
+## Function ownership and referenced globals
+
+[Function scope and global audit](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) read the live SDK chunk index and distinct data-reference targets respectively. Function scope reports unowned addresses and half-open chunk bounds. Global audit includes the patched byte count. Only the detached global index may be reused while a monitored IDB generation, path and worker epoch still match. Arbitrary Python calls invalidate it. Missing monitoring forces fresh enumeration.
 
 ## Paired pseudocode diagnostics
 
