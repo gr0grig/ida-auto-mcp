@@ -987,3 +987,35 @@ def test_metadata_review_cache_is_local_to_selected_entry():
     cache["cf", 10] = "scanned"
     assert get(10, cache) == "scanned"
     assert calls == [(10, None, 8), (10, None, 0), (20, None, 8)]
+
+
+def test_split_avx_incomplete_or_read_modify_write_is_not_a_definition():
+    from types import SimpleNamespace as O
+    hx = O(cot_memref=1, cot_idx=2, cot_num=3, cot_ref=4, cot_cast=5, cot_ptr=6,
+           cot_asg=7, mreg2reg=lambda reg, width: reg)
+    ops = [O(type=1, reg=r, dtype=32) for r in (1, 2, 3)] + [O(type=0)]
+    ua = O(insn_t=lambda: O(ops=ops, get_canon_mnem=lambda: "vpxor"),
+           o_void=0, o_reg=1, decode_insn=lambda *a: 4, get_dtype_size=lambda d: d)
+    env = dict(hx=hx, ida_ua=ua, BAD=-1, ida_ida=O(inf_get_procname=lambda: "metapc"),
+               ida_bytes=O(get_item_head=lambda ea: 10))
+    check = _worker_function("api_decomp_scan.py", "_split_vector_definition", env)
+    var = O(width=32, defea=11, get_reg1=lambda: 1)
+    member = O(op=1, index=2, type=O(is_array=lambda: True, get_size=lambda: 32),
+               x=O(type=O(is_union=lambda: True)))
+    ptr = O(op=6, index=4, type=O(get_size=lambda: 16))
+    parents = {1: member, 2: O(op=5, index=3), 3: ptr, 4: O(op=7, x=ptr, ea=10)}
+    uses = [O(index=1), O(index=5)]
+    parents.update({5: O(**{**vars(member), "index": 6}),
+                    6: O(op=2, index=7, y=O(op=3, numval=lambda: 2), type=O(get_size=lambda: 8)),
+                    7: O(op=4, index=8), 8: O(op=5, index=9),
+                    9: O(op=6, index=10, type=ptr.type), 10: O(op=7, x=O(index=10), ea=10)})
+    assert check(var, 10, uses, parents) == "vpxor"
+    assert check(var, 10, uses[:1], parents) is None
+    parents[10].ea = 14
+    assert check(var, 10, uses, parents) is None
+    parents[10].ea = 10
+    ops[1].reg = 1
+    assert check(var, 10, uses, parents) is None
+    ops[1].reg = 2
+    parents[6].y.numval = lambda: 1
+    assert check(var, 10, uses, parents) is None

@@ -237,3 +237,44 @@ os._exit(0)
                     request_close(namespace, pid)
                     _winapi.WaitForSingleObject(handle, 20000)
                 _winapi.CloseHandle(handle)
+
+
+def test_split_avx_register_definition(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_avx", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# vmovdqu ymm2,[rcx]; vmovdqu ymm3,[rdx]; logical op ymm1,ymm2,ymm3
+# vptest ymm1,ymm3; sete al; ret
+for k, op in enumerate((0xef,0xdb,0xdf,0xeb)):
+    ea=start+32*k
+    code=bytes.fromhex("c5 fe 6f 11 c5 fe 6f 1a c5 ed")+bytes([op,0xcb])+bytes.fromhex("c4 e2 7d 17 cb 0f 94 c0 c3")
+    ida_bytes.put_bytes(ea,code)
+    pos=ea
+    while pos<ea+len(code):
+        size=ida_ua.create_insn(pos)
+        assert size>0
+        pos+=size
+    assert ida_funcs.add_func(ea,pos)
+    assert idc.SetType(ea, "char __fastcall logical_test(const void *left, const void *right);")
+ida_auto.auto_wait()
+""")
+        addrs = [hex(0x30000000 + 32*i) for i in range(4)]
+        r = c.call("decomp_scan", addrs=addrs, kinds=["uninitialized_local"], verify_stability=True,
+                   include_reviewed=True, max_output_chars=0)
+        assert not r["errors"] and not r["unstable_functions"]
+        by_addr = {row["function"]: row for row in r["findings"]}
+        assert len(r["findings"]) == len(by_addr) == 4
+        for a, op in zip(addrs, ("vpxor", "vpand", "vpandn", "vpor")):
+            code = c.call("decompile", addr=a)["code"]
+            row = by_addr[a]
+            if "__asm" in code:
+                # 9.2 leaves VPTEST in inline assembly. Its flag is a distinct finding.
+                assert "vptest" in code and row["subject"] == "_ZF" and row["status"] == "review"
+            else:
+                assert row["status"] == "remnant" and row["ea"] == hex(int(a, 16) + 8)
+                assert op + " defines all 32 bytes" in row["evidence"]

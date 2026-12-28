@@ -559,6 +559,51 @@ def _global_destination(expr):
     return None
 
 
+def _split_vector_definition(var, ea, uses, parents):
+    """Recognize two aligned ctree half-stores from one full AVX2 definition."""
+    if (var.width != 32 or var.defea == BAD or ida_ida.inf_get_procname() != "metapc"
+            or ida_bytes.get_item_head(var.defea) != ea):
+        return None
+    insn = ida_ua.insn_t()
+    if not ida_ua.decode_insn(insn, ea):
+        return None
+    mnemonic = insn.get_canon_mnem()
+    if mnemonic not in ("vpxor", "vpand", "vpandn", "vpor"):
+        return None
+    dst, a, b = (insn.ops[i] for i in range(3))
+    if (dst.type != ida_ua.o_reg or ida_ua.get_dtype_size(dst.dtype) != 32
+            or dst.reg != hx.mreg2reg(var.get_reg1(), 32)
+            or a.type != ida_ua.o_reg or a.reg == dst.reg
+            or b.type == ida_ua.o_void or (b.type == ida_ua.o_reg and b.reg == dst.reg)
+            or insn.ops[3].type != ida_ua.o_void):
+        return None
+    halves = set()
+    for use in uses:
+        member = parents.get(use.index)
+        if member is None or member.op != hx.cot_memref or not member.type.is_array():
+            continue
+        if member.type.get_size() != 32 or not member.x.type.is_union():
+            continue
+        ptr = parents.get(member.index)
+        offset = 0
+        if ptr is not None and ptr.op == hx.cot_idx:
+            if ptr.y.op != hx.cot_num:
+                continue
+            offset = ptr.y.numval() * ptr.type.get_size()
+            ptr = parents.get(ptr.index)
+            if ptr is None or ptr.op != hx.cot_ref:
+                continue
+            ptr = parents.get(ptr.index)
+        if ptr is not None and ptr.op == hx.cot_cast:
+            ptr = parents.get(ptr.index)
+        if ptr is None or ptr.op != hx.cot_ptr or ptr.type.get_size() != 16:
+            continue
+        store = parents.get(ptr.index)
+        if store is not None and store.op == hx.cot_asg and store.x.index == ptr.index and store.ea == ea:
+            halves.add(offset)
+    return mnemonic if halves == {0, 16} else None
+
+
 def _zero_byte_store_source(func, ea, var):
     """Prove a stored AL is zero on the fallthrough of TEST AL, AL / JNZ."""
     if (ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly()
@@ -2776,7 +2821,12 @@ class Inspection:
                 unique_name = bool(v.name) and local_names[v.name] == 1
                 native = self.undefined_warnings.get((ea, f"variable '{v.name}' is possibly undefined"))
                 source = _zero_byte_store_source(self.func, ea, v) if unique_name and len(used) == 1 else None
-                if source is not None:
+                vector = _split_vector_definition(v, ea, used, self.parents) if unique_name and native is None else None
+                if vector:
+                    self.add("uninitialized_local", ea, f"{v.name}: {vector} defines all 32 bytes "
+                             "via two 16-byte ctree stores at offsets 0 and 16",
+                             status="remnant", subject=v.name)
+                elif source is not None:
                     if native is not None:
                         self.rows.pop(("uninitialized_local", ea, native["evidence"]))
                     self.add("uninitialized_local", ea, f"{v.name}: AL is zero on loop exit "

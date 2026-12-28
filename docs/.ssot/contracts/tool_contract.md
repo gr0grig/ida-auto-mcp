@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.88
+Version: v1.89
 
 ## Windows session lifetime
 
@@ -11,6 +11,8 @@ When Windows reuses an IDA PID, a local process created more than one second aft
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
 
 ## Scan progress and coverage
+
+- `uninitialized_local` retains a remnant with the exact instruction when a full YMM logical result is represented by two 16-byte writes to the same union at byte offsets 0 and 16. Both stores must match the instruction address and destination. Native warnings, missing halves, self-inputs, and assembly-only flags remain reviewable.
 
 - Review calls default to fresh decompilation. For an unchanged database, explicit `use_cache=true` also permits Hex-Rays to reuse a ctree for metadata-only findings such as `ida_problem`. The current findings, references, layouts, and review fingerprints are still checked. Unrequested related functions keep fresh decompilation.
 
