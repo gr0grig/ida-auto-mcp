@@ -856,3 +856,21 @@ def test_guard_rename_after_loop_binding_changes(build):
         assert "wrong_index" not in final
         assert final["inner_index"] == before["j"]
         assert final["outer_index"] == before["i"]
+
+
+def test_compact_rename_keeps_failures_clears_and_adjusted_names(build):
+    with live_session(build("decomp_nested_loops", optimization="/Od")) as c:
+        ea = c.exports["weighted_sum"]
+        ids = {x["name"]: x["local_id"] for x in c.call("list_locals", addr=ea)["locals"]}
+        edits = [dict(func_addr=ea, old="i", new="outer_index"),
+                 dict(func_addr=ea, old="j", expected_local_id=ids["i"], new="invalid"),
+                 dict(func_addr=ea, old="j", new="outer_index")]
+        r = c.call("rename", batch={"local": edits}, suffix_conflicts=True, compact_locals=True)
+        assert (r["local_verified"], r["local_failed"], r["local_omitted"]) == (2, 1, 1)
+        failed, adjusted = r["local"]
+        assert failed["index"] == 1 and not failed["ok"] and failed["observed_local_id"] == ids["j"]
+        assert adjusted["index"] == 2 and adjusted["ok"] and adjusted["name_after"] == "outer_index_2"
+        clear = dict(func_addr=ea, old=ids["i"], new="")
+        r = c.call("rename", batch={"local": clear}, compact_locals=True)
+        assert r["local_omitted"] == 0 and r["local"][0]["index"] == 0 and r["local"][0]["ok"]
+        assert r["local"][0]["name_after"] != "outer_index"

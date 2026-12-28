@@ -744,14 +744,18 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 @idasync
 @guard_records
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
-           timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
+           timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
+           compact_locals: bool = False) -> dict:
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. compact_locals=true omits ordinary verified local successes only. local_omitted counts them. Retained local rows include zero-based index, failures, prototype details, clears and adjusted names. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
         if items is None:
             return []
         return [items] if isinstance(items, dict) else items
+
+    if type(compact_locals) is not bool:
+        raise IDAError("compact_locals must be a boolean")
 
     # Security: limit total rename operations across all categories
     total_items = sum(
@@ -971,9 +975,22 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
         result["data"] = _rename_globals(_normalize_items(batch["data"]))
         invalidate_globals_cache()
     if "local" in batch:
-        result["local"] = _rename_locals(_normalize_items(batch["local"]))
+        local_items = _normalize_items(batch["local"])
+        result["local"] = _rename_locals(local_items)
         result["local_verified"] = sum(row["ok"] for row in result["local"])
         result["local_failed"] = len(result["local"]) - result["local_verified"]
+        if compact_locals:
+            ordinary = {"func_addr", "old", "new", "expected_local_id", "ok", "error", "local_id", "name_after"}
+            retained = []
+            for index, row in enumerate(result["local"]):
+                requested = local_items[index].get("new")
+                if (requested and row.get("ok") is True and not row.get("error")
+                        and row.get("name_after") == requested == row.get("new")
+                        and row.keys() <= ordinary):
+                    continue
+                retained.append(dict(row, index=index))
+            result["local_omitted"] = len(result["local"]) - len(retained)
+            result["local"] = retained
     if "stack" in batch:
         result["stack"] = _rename_stack(_normalize_items(batch["stack"]))
 
