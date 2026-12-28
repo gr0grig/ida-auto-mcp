@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.111
+Version: v1.112
 
 ## Store width and byte lifetimes
 
@@ -20,6 +20,8 @@ The [store repair](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) supports t
 Use [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) with only `forget` and an optional timeout. Pass 1–500 distinct existing review IDs. A duplicate or missing ID rejects the entire list before writing. Success requires a full readback of the remaining review dictionary. The response includes `forgotten` and `remaining`. [Live tests](../../../tests/test_log_scenarios_live.py) check invalid lists, retained decisions and resubmission.
 
 ## Separate folded stores
+
+Use `separate_stores(mode="movd_zext")` at a reported x64 MOVD or VMOVD register transfer when Hex-Rays leaves the upper half of the destination live in a LODWORD assignment. The plugin checks for an unsigned 32-bit source assigned to a separate 64-bit local. An inline assembly instruction without that lifted assignment (observed on 9.2) is rejected. Preview before applying and keep the plugin installed on reopen.
 
 Preview `separate_stores(addr="function", sites=["first_store"])` for x86/x64 copies that Hex-Rays folded into one double-width assignment. Check the original MOV store, load and second store against both returned assignments. Use `preview=false` to persist the change and retain the undo token. The plugin prevents propagation of the second load during decompilation. `repair_status` checks both assignments on reopen. A change to function bytes or chunk boundaries disables the repair.
 

@@ -2154,6 +2154,11 @@ class Inspection:
 
     def expression(self, e):
         op = e.op
+        if op == hx.cot_asg and "type_conflict" in self.selected and e.x.op == hx.cot_call and e.ea != BAD:
+            from .ctree_repairs import partial_movd
+            if partial_movd(e):
+                self.add("type_conflict", e.ea,
+                         "x64 MOVD zero-extends its 32-bit destination. Preview separate_stores with mode=movd_zext.")
         if (op == hx.cot_call and "type_conflict" in self.selected and e.x.op == hx.cot_helper
                 and e.x.helper == "_mm_stream_si32" and e.ea != BAD):
             from .ctree_repairs import is_stream64

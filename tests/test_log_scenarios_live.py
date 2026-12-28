@@ -855,3 +855,56 @@ ida_auto.auto_wait()
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == before
+
+
+def test_movd_zero_extension(build, tmp_path):
+    source = tmp_path / "stream_words.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+assert ida_segment.add_segm(0, 0x30000000, 0x30001000, "stream", "CODE")
+seg = ida_segment.getseg(0x30000000)
+seg.bitness = 2
+seg.update()
+for start, raw, decl in [
+    (0x30000000, "48 89 c8 85 d2 74 0c f3 0f 6f 01 c5 f9 7e c0 48 c1 e0 05 c3",
+     "unsigned __int64 readIndex(const void *p, int enabled);"),
+]:
+    code = bytes.fromhex(raw)
+    ida_bytes.put_bytes(start, code)
+    pos = start
+    while pos < start + len(code):
+        size = ida_ua.create_insn(pos)
+        assert size > 0
+        pos += size
+    assert ida_funcs.add_func(start, pos) and idc.SetType(start, decl)
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, sites=["0x3000000b"], mode="movd_zext")
+        original = c.call("decompile", addr=addr)["code"]
+        hits = c.scan(addrs=addr, kinds="type_conflict")["findings"]
+        if "__asm" in original:
+            # 9.2 has no lifted VMOVD here. Never claim this was repaired.
+            assert "vmovd eax, xmm0" in original and "LODWORD" not in original
+            assert not any("movd_zext" in x["evidence"] for x in hits)
+            rejected = c.server.router.route_request("tools/call", {"name": "separate_stores",
+                "arguments": dict(opts, instance_id=c.instance, preview=False)})
+            assert rejected["isError"] and "No partial MOVD assignment" in str(rejected)
+            assert c.call("decompile", addr=addr)["code"] == original
+            return
+        assert [x["ea"] for x in hits if "movd_zext" in x["evidence"]] == opts["sites"], original
+        bad = c.server.router.route_request("tools/call", {"name": "separate_stores",
+            "arguments": dict(opts, sites=[addr], instance_id=c.instance, preview=False)})
+        assert bad["isError"] and "Internal Error" not in str(bad)
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and c.call("decompile", addr=addr)["code"] == original
+        saved = c.call("separate_stores", **opts, preview=False)
+        assert saved["applied"] and saved["rows"] == preview["rows"]
+        assert c.call("separate_stores", **opts)["unchanged"]
+        assert "LODWORD" not in c.call("decompile", addr=addr)["code"]
+        assert not any("movd_zext" in x["evidence"] for x in c.scan(addrs=addr, kinds="type_conflict")["findings"])
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == original

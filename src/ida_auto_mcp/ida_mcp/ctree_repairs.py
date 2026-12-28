@@ -38,6 +38,7 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "movd_zext": {},
     "stream64": {},
     "low_byte": {},
     "separate": {"load": str, "second": str, "width": int},
@@ -416,28 +417,77 @@ def byte_assignment(cf, record):
         return [stores[0].dstr()]
 
 
+def movd_dest(site):
+    import ida_ida
+    import ida_idp
+
+    ins = ida_ua.insn_t()
+    if (ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_is_64bit()
+            and ida_bytes.is_code(ida_bytes.get_flags(site))
+            and ida_ua.decode_insn(ins, site) and ins.get_canon_mnem() in ("movd", "vmovd")
+            and ins.ops[0].type == ida_ua.o_reg and ins.ops[1].type == ida_ua.o_reg
+            and ida_ua.get_dtype_size(ins.ops[0].dtype) == 4):
+        name = (ida_idp.get_reg_name(ins.ops[0].reg, 4) or "").lower()
+        if name not in ("eax", "ebx", "ecx", "edx", "esi", "edi", "esp", "ebp",
+                        "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"):
+            return
+        reg = h.reg2mreg(ins.ops[0].reg)
+        if reg >= 0:
+            return reg
+
+
+def partial_movd(e):
+    return (e.op == h.cot_asg and e.x.op == h.cot_call and e.x.x.op == h.cot_helper
+            and e.x.x.helper == "LODWORD" and len(e.x.a) == 1 and e.x.a[0].op == h.cot_var
+            and e.x.a[0].type.get_size() == 8 and movd_dest(e.ea) is not None)
+
+
+def movd_assignment(cf, record):
+    ea = int(record["site"], 0)
+    if movd_dest(ea) is None:
+        return
+    assignments = [x.cexpr for x in cf.treeitems if x.ea == ea and x.op == h.cot_asg]
+    if len(assignments) == 1:
+        x = assignments[0]
+        if (x.x.op == h.cot_var and x.x.type.get_size() == 8
+                and x.y.type.get_size() == 4 and x.y.type.is_unsigned()):
+            return [x.dstr()]
+
+
+def _extend_movd(ins):
+    if (ins.opcode == h.m_mov and ins.d.t == h.mop_r and ins.l.t == h.mop_r
+            and ins.d.size == ins.l.size == 4 and ins.d.r == movd_dest(ins.ea)):
+        ins.opcode = h.m_xdu
+        ins.d.size = 8
+        ins.iprops |= h.IPROP_DONT_PROP
+
+
 def _separate_loads(mba):
     entry = mba.entry_ea
     edits = _read(entry)
     records = edits.get("separate", {})
     streams = edits.get("stream64", {})
     tails = set(edits.get("low_byte", {}))
-    if (records or streams or tails) and edits["digest"] != _digest(entry):
-        records, streams, tails = {}, {}, set()
+    extensions = {int(key, 0) for key in edits.get("movd_zext", {})}
+    if (records or streams or tails or extensions) and edits["digest"] != _digest(entry):
+        records, streams, tails, extensions = {}, {}, set(), set()
     preview = _store_preview.get(entry)
-    if not records and not streams and not tails and not preview:
+    if not records and not streams and not tails and not extensions and not preview:
         return
     loads = {int(r["load"], 0): r for r in records.values()}
     stream_sites = {int(key, 0) for key in streams}
     if preview:
         loads.update({int(r["load"], 0): r for r in preview if "load" in r})
-        stream_sites.update(int(r["site"], 0) for r in preview if "load" not in r and not r.get("low_byte"))
+        stream_sites.update(int(r["site"], 0) for r in preview if "load" not in r and not r.get("low_byte") and not r.get("movd_zext"))
+        extensions.update(int(r["site"], 0) for r in preview if r.get("movd_zext"))
         tails.update(r["site"] for r in preview if r.get("low_byte"))
     if len(tails) == 1:
         _track_byte(mba, int(next(iter(tails)), 0))
     for i in range(mba.qty):
         ins = mba.get_mblock(i).head
         while ins:
+            if ins.ea in extensions:
+                _extend_movd(ins)
             if ins.ea in stream_sites:
                 _stream64(ins)
             if ins.ea in loads and ins.opcode == h.m_ldx and ins.d.size == loads[ins.ea]["width"]:
@@ -492,6 +542,9 @@ def status(ea):
             for key, record in edits.get("low_byte", {}).items():
                 if byte_assignment(cf, record):
                     seen.add(("low_byte", key))
+            for key, record in edits.get("movd_zext", {}).items():
+                if movd_assignment(cf, record):
+                    seen.add(("movd_zext", key))
             for key, record in edits.get("stream64", {}).items():
                 if stream_assignment(cf, record):
                     seen.add(("stream64", key))
