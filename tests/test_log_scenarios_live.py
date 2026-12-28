@@ -946,3 +946,58 @@ assert records[{keys[1]!r}]["name_signature"]
                                   "signature": "int __cdecl sample(int first, int second, int third)"})
         row, = c.scan(addrs=caller, kinds="placeholder_name")["findings"]
         assert row["review_state"] == "reopened"
+
+
+def test_pointer_index_sign(build, tmp_path):
+    source = tmp_path / "stream_words.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+assert ida_segment.add_segm(0, 0x30000000, 0x30001000, "stream", "CODE")
+seg = ida_segment.getseg(0x30000000)
+seg.bitness = 2
+seg.update()
+for start, raw, decl in [
+    (0x30000000, "48 c1 fa 03 48 8d 04 95 00 00 00 00 48 29 c1 8b 11 49 29 c0 41 03 10 49 29 c1 41 03 11 89 11 48 01 d0 c3",
+     "__int64 readIndex(int *first, __int64 step, int *second, int *third);"),
+]:
+    code = bytes.fromhex(raw)
+    ida_bytes.put_bytes(start, code)
+    pos = start
+    while pos < start + len(code):
+        size = ida_ua.create_insn(pos)
+        assert size > 0
+        pos += size
+    assert ida_funcs.add_func(start, pos) and idc.SetType(start, decl)
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        original = c.call("decompile", addr=addr)["code"]
+        sites = ["0x3000000c", "0x30000011", "0x30000017"]
+        def conflicts():
+            hits = c.scan(addrs=addr, kinds="type_conflict")["findings"]
+            return sorted(x["ea"] for x in hits if "repair_pointer_index" in x["evidence"])
+        assert conflicts() == sites, original
+        def reject(targets):
+            bad = c.server.router.route_request("tools/call", {"name": "repair_pointer_index",
+                "arguments": dict(addr=addr, instance_id=c.instance, sites=targets, preview=False)})
+            assert bad["isError"], bad
+        reject(sites)
+        assert c.call("decompile", addr=addr)["code"] == original
+        var, = [v for v in c.call("list_locals", addr=addr)["locals"] if v["type"] == "unsigned __int64"]
+        c.edit("set_type", edits={"kind":"local", "addr":addr, "local_id":var["local_id"], "ty":"__int64"})
+        before = c.call("decompile", addr=addr)["code"]
+        assert conflicts() == sites
+        reject(sites + sites[:1])
+        reject(sites + ["0x30000004"])
+        preview = c.call("repair_pointer_index", addr=addr, sites=sites)
+        assert [x["width"] for x in preview["indexes"]] == [4, 4, 4]
+        assert c.call("decompile", addr=addr)["code"] == before
+        saved = c.call("repair_pointer_index", addr=addr, sites=sites, preview=False)
+        after = c.call("decompile", addr=addr)["code"]
+        assert after.count(" / 4LL)") == 3 and after.count("[-(") == 3 and not conflicts(), after
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 3
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == before
+        assert conflicts() == sites

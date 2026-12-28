@@ -1,10 +1,10 @@
 # Tool index by task
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 [Documentation index](README.md) · [Examples and parameters](tools.md) · [Recovery workflows](recovery-workflows.md)
 
-The [server](../src/ida_auto_mcp/server.py) advertises **168 bundled tools** without IDA Library and **172** when it detects the library. These totals include the same 146 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
+The [server](../src/ida_auto_mcp/server.py) advertises **169 bundled tools** without IDA Library and **173** when it detects the library. These totals include the same 147 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
 
 ## Central server
 
@@ -38,7 +38,7 @@ The central server handles these requests. Some still require one or more live w
 | Types and prototypes | `declare_type`, `set_type`, `infer_types`, `propagate_types`, `apply_header`, `apply_import_prototypes`, `apply_call_types`, `remove_unused_arguments`, `narrow_parameter` |
 | Records and constants | `build_struct`, `infer_record`, `define_records`, `rename_field`, `union_selection`, `enum_upsert`, `apply_constants`, `constant_stores` |
 | C++ and dispatch | `cpp_evidence`, `cpp_metadata`, `derive_vtable`, `audit_vtables`, `resolve_virtual_call`, `table_convention` |
-| Locals and stack | `list_locals`, `saved_local_names`, `local_usage`, `auto_rename_locals`, `stack_frame`, `declare_stack`, `delete_stack`, `split_stack_local`, `split_register_local`, `merge_stack_locals`, `reconstruct_stack_store`, `separate_stores` |
+| Locals and stack | `list_locals`, `saved_local_names`, `local_usage`, `auto_rename_locals`, `stack_frame`, `declare_stack`, `delete_stack`, `split_stack_local`, `split_register_local`, `merge_stack_locals`, `reconstruct_stack_store`, `separate_stores`, `repair_pointer_index` |
 | Instructions and data | `define_code`, `define_func`, `edit_func`, `undefine`, `patch`, `patch_asm`, `put_int`, `operand_offset`, `join_string_items`, `set_instruction_intrinsic`, `set_pseudocode_constant` |
 | Switches | `set_switch`, `preview_switch_enum`, `apply_switch_enum` |
 | Export and matching | `export_funcs`, `func_features`, `func_tokens`, `transfer_features`, `transfer_annotations`, `transfer_instruction_window` |

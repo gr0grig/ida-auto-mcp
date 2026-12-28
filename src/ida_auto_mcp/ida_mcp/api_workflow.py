@@ -2521,6 +2521,48 @@ def _store_pair(func, site):
 
 @tool
 @idasync
+def repair_pointer_index(
+    addr: str, sites: list[str], preview: bool = True,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+) -> dict:
+    """Preview or persist signed array indexes for x64 SUB sites reported by type_conflict.
+    Supply 1..32 exact instruction addresses. Check that the signed byte offset is
+    an aligned multiple of the element size before applying. Requires the plugin
+    on reopen. Does not change instructions. Verify with repair_status.
+    """
+    from . import ctree_repairs as fixes
+    from .api_formats import _undoable
+
+    if (type(preview) is not bool or not isinstance(sites, list) or not 1 <= len(sites) <= 32
+            or any(not isinstance(s, str) or not s.strip() for s in sites)):
+        raise IDAError("Expected 1..32 SUB addresses and a boolean preview")
+    fn = api_recovery._entry(parse_address(addr))
+    ea = fn.start_ea
+    addresses = [parse_address(s) for s in sites]
+    if len(set(addresses)) != len(addresses) or not all(ida_funcs.func_contains(fn, s) for s in addresses):
+        raise IDAError("Expected distinct sites inside the selected function")
+    cf = _tree(ea)
+    records = []
+    for site in addresses:
+        plan = fixes._index_plan(cf, site)
+        if not plan:
+            raise IDAError(f"Unverified signed index at {site:#x}")
+        records.append(plan[0])
+    result = dict(preview=preview, indexes=records)
+    if preview:
+        return result
+
+    def apply():
+        fixes.save(ea, "indexes", records)
+        status = fixes.status(ea)
+        if status["active"] != status["records"]:
+            raise IDAError("Repair verification failed")
+
+    return _undoable(result, apply)
+
+
+@tool
+@idasync
 def separate_stores(
     addr: str, sites: list[str], preview: bool = True,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,

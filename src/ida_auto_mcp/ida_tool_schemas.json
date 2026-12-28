@@ -6357,6 +6357,38 @@
     }
   },
   {
+    "name": "repair_pointer_index",
+    "description": "Preview or persist signed array indexes for x64 SUB sites reported by type_conflict.\n    Supply 1..32 exact instruction addresses. Check that the signed byte offset is\n    an aligned multiple of the element size before applying. Requires the plugin\n    on reopen. Does not change instructions. Verify with repair_status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
+        }
+      },
+      "required": [
+        "addr",
+        "sites"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "repair_status",
     "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Requires the plugin after reopening. Does not rewrite the saved records.",
     "inputSchema": {

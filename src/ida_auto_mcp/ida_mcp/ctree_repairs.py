@@ -38,6 +38,7 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "indexes": {"local": str, "width": int, "count": int},
     "movd_zext": {},
     "stream64": {},
     "low_byte": {},
@@ -273,6 +274,105 @@ def _restore_win64_cc(cf, saved):
                 call.x.type = op
 
 
+def wrapped_index(expr):
+    """Recognize a negative element scale rendered as an unsigned divisor."""
+    if expr.op != h.cot_idx:
+        return
+    div = expr.y
+    if div.op == h.cot_sub and div.y.op == h.cot_num:
+        div = div.x
+    if div.op != h.cot_udiv or div.y.op != h.cot_num:
+        return
+    size = div.type.get_size()
+    width = expr.type.get_size()
+    if (size in (4, 8) and width in (2, 4, 8, 16)
+            and div.y.type.get_size() == size and div.y.numval() == (1 << (size * 8)) - width):
+        return div, width
+
+
+def _index_plan(cf, site):
+    from .utils import local_id
+    import ida_ida
+
+    ins = ida_ua.insn_t()
+    if (not ida_ida.inf_is_64bit() or ida_ida.inf_get_procname() != "metapc"
+            or not ida_ua.decode_insn(ins, site) or ins.get_canon_mnem() != "sub"
+            or any(ins.ops[i].type != ida_ua.o_reg or ida_ua.get_dtype_size(ins.ops[i].dtype) != 8
+                   for i in (0, 1))):
+        return
+    exprs, _ = _tree_items(cf)
+    found = []
+    for expr in exprs:
+        match = wrapped_index(expr)
+        if match and match[0].ea == site:
+            found.append(match)
+    if not found:
+        return
+    div, width = found[0]
+    if (div.x.op != h.cot_var or not div.x.type.is_signed() or not div.x.type.is_integral()
+            or div.x.type.get_size() != 8 or div.type.get_size() != 8):
+        return
+    idx = div.x.v.idx
+    var = cf.get_lvars()[idx]
+    if (not var.is_reg1() or var.get_reg1() != h.reg2mreg(ins.ops[1].reg)
+            or any(w != width or d.x.op != h.cot_var or d.x.v.idx != idx
+                   or not d.x.type.equals_to(div.x.type) or d.type.get_size() != 8 for d, w in found)):
+        return
+    mutations = (h.cot_ref, h.cot_preinc, h.cot_predec, h.cot_postinc, h.cot_postdec)
+    writes = [e for e in exprs if (h.is_assignment(e.op) or e.op in mutations)
+              and e.x.op == h.cot_var and e.x.v.idx == idx]
+    if len(writes) != 1 or writes[0].op != h.cot_asg or writes[0].y.op != h.cot_mul:
+        return
+    mul = writes[0].y
+    if not any(x.op == h.cot_num and x.numval() in (width, 2 * width) for x in (mul.x, mul.y)):
+        return
+    return dict(site=hex(site), local=local_id(cf.entry_ea, var), width=width, count=len(found)), found
+
+
+def _verified_index(cf, record):
+    from .utils import local_id
+
+    count = 0
+    for expr in _tree_items(cf)[0]:
+        if expr.op != h.cot_idx:
+            continue
+        neg = expr.y
+        if neg.op == h.cot_sub and neg.y.op == h.cot_num:
+            neg = neg.x
+        if neg.ea != int(record["site"], 0) or neg.op != h.cot_neg:
+            continue
+        div = neg.x
+        if (div.op != h.cot_sdiv or div.x.op != h.cot_var or div.y.op != h.cot_num
+                or not div.type.is_signed() or div.type.get_size() != 8
+                or div.y.numval() != record["width"] or expr.type.get_size() != record["width"]
+                or local_id(cf.entry_ea, cf.get_lvars()[div.x.v.idx]) != record["local"]):
+            return False
+        count += 1
+    return count == record["count"] > 0
+
+
+def _fix_index(cf, record):
+    plan = _index_plan(cf, int(record["site"], 0))
+    if not plan or plan[0] != record:
+        return False
+    for div, width in plan[1]:
+        quotient = h.cexpr_t()
+        quotient.op = h.cot_sdiv
+        quotient.ea = div.ea
+        quotient.type = div.x.type
+        quotient.x = h.cexpr_t(div.x)
+        quotient.y = h.cexpr_t(div.y)
+        quotient.y.type = div.x.type
+        quotient.y.n._value = width
+        neg = h.cexpr_t()
+        neg.op = h.cot_neg
+        neg.ea = div.ea
+        neg.type = div.x.type
+        neg.x = quotient
+        div.assign(neg)
+    return True
+
+
 def _repair(cf, edits):
     observed = _observed.get(cf.entry_ea)
     if edits.get("virtual") or (observed is not None and edits.get("calls")):
@@ -295,7 +395,7 @@ def _repair(cf, edits):
                     and expr.a.functype.equals_to(operand.get_pointed_object())
                 ):
                     observed.add(("calls", key))
-    for kind, apply in (("registers", _split_branch), ("stores", _insert_store)):
+    for kind, apply in (("registers", _split_branch), ("stores", _insert_store), ("indexes", _fix_index)):
         for key, record in edits.get(kind, {}).items():
             if apply(cf, record) and observed is not None:
                 observed.add((kind, key))
@@ -559,6 +659,9 @@ def status(ea):
         try:
             h.mark_cfunc_dirty(ea)
             cf = _tree(ea)
+            for key, record in edits.get("indexes", {}).items():
+                if not _verified_index(cf, record):
+                    seen.discard(("indexes", key))
             for key, record in edits.get("low_byte", {}).items():
                 if byte_assignment(cf, record):
                     seen.add(("low_byte", key))
