@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.90
+Version: v1.91
 
 ## Windows session lifetime
 
@@ -9,6 +9,10 @@ When Windows reuses an IDA PID, a local process created more than one second aft
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
+
+## Local rename conflicts
+
+When a local rename conflicts with a name in the same function, the rejected row reports `conflict_source` (`existing` or `batch`) and `conflict_local_id` (null if the owner is ambiguous). The ID describes ownership during binding. Check the owning row's outcome before retrying. With `suffix_conflicts=true`, suffix selection starts at 2, takes the first free name, and reconsiders names freed during the batch.
 
 ## Type edit diagnostics
 

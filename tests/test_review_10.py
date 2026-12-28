@@ -1019,3 +1019,22 @@ def test_split_avx_incomplete_or_read_modify_write_is_not_a_definition():
     ops[1].reg = 2
     parents[6].y.numval = lambda: 1
     assert check(var, 10, uses, parents) is None
+
+
+def test_suffix_scan_scales_with_assigned_names():
+    choose = _worker_function("api_modify.py", "_next_local_suffix", {})
+    class Names(set):
+        probes = 0
+
+        def __contains__(self, value):
+            self.probes += 1
+            return super().__contains__(value)
+
+    taken = Names(["entry", "entry_2", "entry_10"])
+    hints = {}
+    for i in range(3, 20001):
+        if i != 10:
+            name = choose("entry", taken, hints)
+            assert name == f"entry_{i}"
+            taken.add(name)
+    assert taken.probes == 19999

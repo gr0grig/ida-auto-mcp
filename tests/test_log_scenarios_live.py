@@ -297,3 +297,22 @@ def test_signature_parameter_diagnostics_do_not_edit(build):
         for row, hint in zip(errors, ("signature", "signature", "addr", "Unknown kind")):
             assert row["ok"] is False and row["applied"] is False and hint in row["error"]
         assert read() == before
+
+
+def test_local_conflict_owner_and_suffix(build):
+    with live_session(build("decomp_workflow", optimization="/Od")) as c:
+        addr = c.exports["writer"]
+        c.types(writer="int __cdecl writer(void *objectPtr, int value)")
+        def rename(old, new):
+            return dict(func_addr=addr, old=old, new=new)
+        rows = c.call("rename", batch=dict(local=[
+            rename("objectPtr", "value"), rename("objectPtr", "groupEnd"),
+            rename("value", "groupEnd")]))["local"]
+        assert rows[1]["ok"], rows
+        for index, source in ((0, "existing"), (2, "batch")):
+            assert not rows[index]["ok"] and rows[index]["conflict_source"] == source
+        assert rows[2]["conflict_local_id"] == rows[1]["local_id"]
+        suffixed = c.call("rename", batch=dict(local=[rename("value", "groupEnd")]),
+                          suffix_conflicts=True)["local"][0]
+        assert suffixed["ok"] and suffixed["name_after"] == "groupEnd_2"
+        assert suffixed["local_id"] == rows[0]["conflict_local_id"]

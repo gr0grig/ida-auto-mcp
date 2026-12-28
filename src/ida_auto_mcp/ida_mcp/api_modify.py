@@ -559,6 +559,15 @@ def _resolve_frame_collision(ea, key, name, clear_stale):
                 retired_overrides=[local_id(ea, s.ll) for s in stale])
 
 
+def _next_local_suffix(base, names, hints):
+    """Reuse the previous search frontier within one function's rename batch."""
+    i = hints.get(base, 2)
+    while f"{base}_{i}" in names:
+        i += 1
+    hints[base] = i + 1
+    return f"{base}_{i}"
+
+
 def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     """Bind all names before the first change. Commit and verify one vector per function."""
     h = ida_hexrays
@@ -583,6 +592,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     live_vars = cf.get_lvars()
     origins = name_info(cf, previous) if any(isinstance(r["old"], dict) for r in rows) else None
     original = names.copy()
+    suffix_hints = {}
     wanted = {}
     for row in rows:
         old, new = row["old"], row["new"]
@@ -610,17 +620,19 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
             continue
         if new and new in names and names[new] != key:
             if not suffix_conflicts:
-                row.update(error="Another local or argument already uses the requested name")
+                owner = names[new]
+                row.update(error="Another local or argument already uses the requested name",
+                           conflict_source="batch" if owner in wanted else "existing",
+                           conflict_local_id=owner)
                 continue
-            base = new
-            i = 2
-            while new in names:
-                new = f"{base}_{i}"
-                i += 1
+            new = _next_local_suffix(new, names, suffix_hints)
             row["new"] = new
         prior = var.name
         if names.get(prior) == key:
             del names[prior]
+            if suffix_hints and prior != new:
+                # A vacated name can make a lower suffix available again.
+                suffix_hints.pop(prior.rpartition("_")[0], None)
         if new:
             names[new] = key
         wanted[key] = new
