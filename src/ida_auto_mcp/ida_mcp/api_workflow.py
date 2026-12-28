@@ -1402,7 +1402,8 @@ def merge_stack_locals(
         if preview:
             result.update(local=observed[0], verified=True)
         else:
-            return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
+            return dict(result, applied=True, verified=True,
+                        undo_token=compat.SDK.finish_undo(ida_undo, token), local=observed[0])
     except BaseException as exc:
         rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
         if indices:
@@ -1422,6 +1423,14 @@ def merge_stack_locals(
                     or any(a != b for a, b in zip(previous.lvvec, restored.lvvec))):
                 hx.save_user_lvar_settings(ea, previous)
             hx.mark_cfunc_dirty(ea)
+            original = ida_funcs.get_func(ea)
+            if not original or not ida_frame.get_func_frame(frame, original):
+                raise IDAError("Cannot verify the original frame after preview rollback")
+            restored_fields = [dict(name=m.name, offset=m.offset // 8, type=str(m.type))
+                               for m in frame.iter_udt()
+                               if m.offset < end * 8 and m.offset + m.size > offset * 8]
+            if restored_fields != affected:
+                raise IDAError("Frame members changed after preview rollback. Inspect the stack frame.")
     return dict(result, rolled_back=True)
 
 

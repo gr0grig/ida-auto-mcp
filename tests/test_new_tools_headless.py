@@ -170,9 +170,12 @@ def test_stack_store_batch_is_atomic(build):
     with sample(build, fixture="decomp_extended") as c:
         addr = c.exports["recover_store"]
         c.declare("struct Inner { short low; short high; };", "struct Pair { Inner first; int second; };")
-        assert c.call("merge_stack_locals", addr=addr, offset=0, ty="Pair", name="pair", preview=False)[
-            "applied"
-        ]
+        args = dict(addr=addr, offset=0, ty="Pair", name="pair")
+        plan = c.call("merge_stack_locals", **args)
+        assert plan["verified"] and plan["rolled_back"] and not plan["applied"]
+        merged = c.call("merge_stack_locals", **args, preview=False)
+        assert merged["applied"] and merged["verified"]
+        assert merged["before"] == plan["before"] and merged["local"] == plan["local"]
         preview = c.call("reconstruct_stack_store", addr=addr, timeout_sec=600)
         row = preview["rows"][0]
         before = c.code("recover_store")

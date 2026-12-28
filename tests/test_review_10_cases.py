@@ -243,7 +243,7 @@ def _merge_checked(c, addr, offset, name, ty, size):
     assert plan["size"] == size and plan["saved_overrides"] and not plan["applied"]
     assert plan["verified"] and plan["rolled_back"] and plan["local"]["width"] == size, plan
     done = c.call("merge_stack_locals", **args, preview=False)
-    assert done["saved_overrides"] == plan["saved_overrides"]
+    assert done["verified"] and done["saved_overrides"] == plan["saved_overrides"]
     assert done["applied"], done.get("reason")
     assert done["local"]["width"] == size and done["local"]["type"].removeprefix("struct ") == ty, done
     assert c.call("undo_annotations", undo_token=done["undo_token"])["rolled_back"]
