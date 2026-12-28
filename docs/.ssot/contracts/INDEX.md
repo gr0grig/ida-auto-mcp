@@ -10,7 +10,7 @@ Other documents do not redefine contracts; they only link to or reference them.
 ## Contract Set
 - [Routing v2.7](routing_contract.md)
 - [Registry v1.9](registry_contract.md)
-- [Tool federation v1.46](tool_contract.md)
+- [Tool federation v1.47](tool_contract.md)
 
 ## Traceability
 - Router impl: `src/ida_auto_mcp/router.py`

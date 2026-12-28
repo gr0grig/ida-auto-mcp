@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.46
+Version: v1.47
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -58,6 +58,10 @@ This contract defines the central MCP server's tool schema federation and large-
 - Cache retrieval is performed via `get_cached_output` using offset/size.
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
+
+## Local naming evidence
+
+[local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. Generated locals are selected by default. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
 
 ## Paired pseudocode diagnostics
 

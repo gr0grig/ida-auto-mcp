@@ -68,6 +68,7 @@ join_string_items,success,success,tests/test_new_tools_headless.py::test_string_
 list_funcs,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 list_globals,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 list_locals,success,success,tests/test_coverage_gui.py::test_infer_record,tests/test_coverage_gui.py::test_infer_record
+local_evidence,9.2 and 9.5 only,not run,tests/test_bulk_evidence_live.py::test_local_evidence,
 local_usage,success,success,tests/test_original_cases.py::test_locals,tests/test_original_cases.py::test_locals
 lookup_funcs,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 merge_stack_locals,success,success,tests/test_new_tools_headless.py::test_stack_store_batch_is_atomic,tests/test_new_tools_headless.py::test_stack_store_batch_is_atomic

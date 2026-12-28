@@ -56,7 +56,7 @@ def _spans(line, colors, check):
 _CONTROL = re.compile("[" + re.escape(ida_lines.SCOLOR_ON + ida_lines.SCOLOR_OFF + ida_lines.SCOLOR_ESC) + "]")
 
 
-def _inspect(check, ea):
+def _inspect(check, ea, project=None):
     cf = decompile_checked(ea, fresh=True)
     if cf.entry_ea != ea:
         raise IDAError("Decompiler returned a different entry")
@@ -85,6 +85,8 @@ def _inspect(check, ea):
         warnings.append([warning.id, where, warning.text])
     issues = {k: v for k, v in (("warnings", warnings), ("red", red),
                                ("local_ids", names), ("overlaps", overlap)) if v}
+    if project is not None:
+        issues["projection"] = project(check, cf, plain)
     return dict(text=hashlib.sha256("\n".join(plain).encode("utf-8")).hexdigest(),
                 tree=ctree_digest(cf, hx, checkpoint=check), **issues)
 

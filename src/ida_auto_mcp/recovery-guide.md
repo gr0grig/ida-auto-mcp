@@ -58,6 +58,8 @@ For different builds of the same module, use `transfer_functions(action="match",
 
 Preview `apply_annotations` and check conflicting rows before writing. Mark verified library functions with `set_func_flags(library=true, preview=false)` and confirm with `func_query`. Inspect `call_arguments`, `local_usage` and `read_table` before choosing types. Verify field offsets and global sizes. Inspect `declaration_verified` and `layout_matches` separately. After signature changes use `verify_locals` and a bounded `caller_limit`. Review any lost names or changed bindings.
 
+Use `local_evidence(addrs=[...])` for assignments, callees, fields and lines before naming locals. Check errors and both unstable observations.
+
 For a batch of edited functions prefer `pseudocode_check(addrs=[...])` over Python loops. It compares two fresh reads of text, trees, warnings, red tokens and overlapping locals. Inspect `issues`, `errors`, both observations in `unstable_functions` and `next_offset`. A red token can be unrelated to a local. Check its line and candidate IDs. Use `include_digests=true` for per-entry fingerprints. Keep the broader strict `decomp_scan` checks.
 
 For quick progress checks, use `name_audit()` for unfinished function names and library overlap or `name_audit(scope="types")` for suspect records and fields. Add `limit=50` for rows, then follow `next_offset`. These counts are hints. Keep the required strict checks.

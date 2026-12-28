@@ -4113,6 +4113,52 @@
     }
   },
   {
+    "name": "local_evidence",
+    "description": "Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]\n    and one-based line references for local naming. Function warnings and colored spans are unfiltered.\n    Two fresh passes compare all evidence. Inspect errors and unstable_functions. Follow next_offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Entries or function names"
+        },
+        "all_locals": {
+          "type": "boolean",
+          "description": "Include arguments and named locals. Default selects generated non-arguments."
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "First 0..10 pseudocode lines mentioning each name. Text matches can be ambiguous."
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addrs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "local_usage",
     "description": "Inspect every local in one ctree traversal or select one storage location, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness.",
     "inputSchema": {
