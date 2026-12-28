@@ -485,12 +485,22 @@ class McpServer:
 
         write_lock = threading.Lock()
 
-        def emit(response) -> None:
+        announced_version = None
+
+        def emit(response, initializing=False) -> None:
+            nonlocal announced_version
             if response is None:
                 return
             payload = json.dumps(response).encode("utf-8") + b"\n"
             with write_lock:
                 write_all(stdout, payload)
+                if getattr(self, "notify_tool_changes", False):
+                    if initializing:
+                        announced_version = (response.get("result") or {}).get("serverInfo", {}).get("version")
+                    version = self.version
+                    if announced_version is not None and version != announced_version:
+                        write_all(stdout, b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n')
+                        announced_version = version
 
         # Each shared-host client owns a separate stdio reader and pool.
         connection = {"id": uuid.uuid4().hex, "prefix": getattr(stdin, "prefix", None), "queued": {}}
@@ -504,7 +514,7 @@ class McpServer:
                 finally:
                     del self.stdio_client.connection
                 phase += " write"
-                emit(response)
+                emit(response, initializing)
             except OSError as exc:
                 print(f"[MCP {os.getpid()}] {phase} failed: {exc!r}", file=sys.stderr, flush=True)
                 # The output may be partially written. Never replay a frame.
@@ -638,7 +648,7 @@ class McpServer:
         result = {
             "protocolVersion": getattr(self._protocol_version, "data", protocolVersion),
             "capabilities": {
-                "tools": {"listChanged": False},
+                "tools": {"listChanged": getattr(self, "notify_tool_changes", False)},
                 "resources": {
                     "subscribe": False,
                     "listChanged": False,

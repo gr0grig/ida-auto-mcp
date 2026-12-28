@@ -1,5 +1,6 @@
 """Local installation and passive worker version reporting for an MCP session."""
 
+import json
 import os
 import threading
 
@@ -13,6 +14,18 @@ STATUS = dict(
     "No IDA calls or discovery. Filter by instance_id. Unknown workers need a separate server_health call.",
     inputSchema=dict(
         type="object", properties={"instance_id": dict(type="string")}, additionalProperties=False
+    ),
+)
+
+
+UPDATE = dict(
+    name="server_update",
+    description="Check or apply the newer locally installed central runtime without reconnecting. "
+    "Does not download, restart IDA or reload workers. Busy hosts defer to the next idle request.",
+    inputSchema=dict(
+        type="object",
+        properties={"action": dict(type="string", enum=["check", "apply"], default="apply")},
+        additionalProperties=False,
     ),
 )
 
@@ -36,10 +49,23 @@ class Central:
         self.folder = update_dir(self.base)
         self.lock = threading.RLock()
         self.observed = {}
+        self.active = 0
+        self.generation = 0
+        self.runtime = None
+        self.failed = None
+        self.last_error = None
+
+    def attach(self):
+        self.transport = self.owner.server
+        self.target = self.transport.registry.dispatch
+        self.transport.registry.dispatch = self.dispatch
 
     def selection(self):
         try:
-            raw = (self.folder / "current.json").read_bytes()
+            with (self.folder / "current.json").open("rb") as stream:
+                raw = stream.read(4097)
+                if len(raw) > 4096:
+                    raise ValueError("Oversized installation pointer")
         except FileNotFoundError:
             return BASE_VERSION, None
         meta = manifest(raw)
@@ -64,10 +90,12 @@ class Central:
         with self.lock:
             owner = self.owner
             running = owner.server.version
+            diagnostic = self.last_error
             try:
                 installed, _ = self.selection()
                 available = version_key(installed) > version_key(running)
-            except (OSError, ValueError, TypeError, AttributeError):
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+                diagnostic = str(exc)[:500]
                 installed, available = None, None
             rows = owner.registry.peek_instances()
             if rows is None:
@@ -94,5 +122,101 @@ class Central:
                 running_version=running,
                 installed_version=installed,
                 update_available=available,
+                generation=self.generation,
+                active_requests=max(0, self.active - 1),
+                last_error=diagnostic,
+                auto_update=True,
                 workers=workers,
             )
+
+    @staticmethod
+    def _control_call(request):
+        if isinstance(request, (str, bytes, bytearray)):
+            marker = "server_" if isinstance(request, str) else b"server_"
+            if marker not in request:
+                return False
+            try:
+                request = json.loads(request)
+            except (TypeError, ValueError, RecursionError):
+                return False
+        if not isinstance(request, dict) or request.get("method") != "tools/call":
+            return False
+        params = request.get("params")
+        name = (
+            params.get("name")
+            if isinstance(params, dict)
+            else params[0]
+            if isinstance(params, list) and params
+            else None
+        )
+        return name in ("server_status", "server_update")
+
+    def dispatch(self, request):
+        # Only admission and replacement are serialized. Never hold this lock
+        # while dispatching, including while a worker is waiting for cancellation.
+        with self.lock:
+            if not self.active and not self._control_call(request):
+                self._apply(automatic=True)
+            self.active += 1
+            dispatch = self.target
+        try:
+            return dispatch(request)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def update(self, arguments):
+        action = arguments.get("action", "apply")
+        if set(arguments) - {"action"} or action not in ("check", "apply"):
+            return dict(error="Pass only action=check or apply")
+        with self.lock:
+            return self._apply(check=action == "check")
+
+    def _apply(self, *, automatic=False, check=False):
+        before = self.owner.server.version
+        selected = None
+        staged = None
+        result = dict(previous_version=before, running_version=before)
+        try:
+            selected = self.selection()
+            version, digest = selected
+            result["installed_version"] = version
+            if version_key(version) <= version_key(before):
+                if not check:
+                    self.failed = self.last_error = None
+                return dict(result, status="current" if version == before else "ahead")
+            if check:
+                return dict(result, status="available")
+            if automatic and selected == self.failed:
+                return
+            if self.active > int(not automatic) or any(
+                t.name in ("ida-similarity-index", "ida-type-request") for t in threading.enumerate()
+            ):
+                return dict(result, status="deferred")
+            if not digest:
+                raise ValueError("No published runtime")
+            from .central_runtime import Generation
+
+            staged = Generation(self.folder / digest, version, digest)
+            candidate = staged.prepare(self)
+            if self.selection() != selected:
+                raise ValueError("Installation changed during activation")
+            target = candidate.server.registry.dispatch
+        except (Exception, SystemExit) as exc:
+            if staged:
+                staged.close()
+            error = f"{type(exc).__name__}: {exc}"[:500]
+            if not check:
+                self.failed = selected
+                self.last_error = error
+            return dict(result, status="failed", error=error)
+
+        previous = self.runtime
+        self.owner, self.target, self.runtime = candidate, target, staged
+        self.transport.version = version
+        self.transport.instructions = candidate.server.instructions
+        self.generation += 1
+        self.failed = self.last_error = None
+        if previous:
+            previous.close()
+        return dict(result, status="updated", running_version=version, generation=self.generation)

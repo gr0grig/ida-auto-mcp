@@ -1,6 +1,12 @@
 """Exercise central commands via the same JSON-RPC entry point as stdio."""
 
 import os
+import sys
+import threading
+from pathlib import Path
+
+from ida_auto_mcp import updater
+from ida_auto_mcp.cache import get_cache
 
 import pytest
 
@@ -14,7 +20,9 @@ def central(tmp_path):
     srv.central.folder = tmp_path / "updates"
     srv.central.folder.mkdir()
     srv.prepare()
-    return srv
+    yield srv
+    if srv.central.runtime:
+        srv.central.runtime.close()
 
 
 def rpc(srv, method, params, rid=1):
@@ -49,3 +57,148 @@ def test_status_passive(central, monkeypatch):
     assert s.registry.register(os.getpid(), 32223, "example.i64", plugin_version="1.21") == iid
     assert call(s, "server_status")["workers"][iid]["version"] == "1.21"
     assert "error" in call(s, "server_status", instance_id=4)
+
+
+def stage(srv, version="2.101", patch=None):
+    root = Path(__file__).resolve().parents[1]
+    _, names = updater._project((root / "pyproject.toml").read_bytes())
+    files = {key: (root / "src/ida_auto_mcp" / key).read_bytes() for key in names}
+    files["__init__.py"] = files["__init__.py"].replace(f'"{__version__}"'.encode(), f'"{version}"'.encode())
+    files["recovery-guide.md"] += f"\nLive guide {version}\n".encode()
+    files["server.py"] += b'\nSTATUS = dict(STATUS, description="Live status")\n'
+    if patch:
+        patch(files)
+    info = dict(format=1, version=version, sha256=updater.digest_files(files))
+    path = updater._stage(srv.central.folder, info, files)
+    updater._publish(srv.central.folder, info)
+    return path
+
+
+def test_manual_and_auto(central):
+    s = central
+    manager = s.idalib_manager
+    ref = get_cache().store("still available", tool_name="example", instance_id="id")
+    s._tool_cache["custom_ext"] = {"name": "custom_ext", "inputSchema": {"type": "object"}}
+    s._extension_names.add("custom_ext")
+    stage(s)
+    assert call(s, "server_status")["update_available"]
+    assert call(s, "server_update", action="check")["status"] == "available"
+    assert call(s, "server_update", path="C:/bad").get("error")
+    changed = call(s, "server_update")
+    assert changed["status"] == "updated", changed
+    assert changed["previous_version"] == __version__
+    assert s.central.owner.idalib_manager is manager
+    assert s.central.owner.read_views is s.read_views
+    assert s.central.owner.server.stdio_client is s.server.stdio_client
+    tools = {i["name"]: i for i in rpc(s, "tools/list", {})["tools"]}
+    assert "custom_ext" in tools
+    assert tools["server_status"]["description"] == "Live status"
+    assert call(s, "get_cached_output", cache_id=ref)["chunk"] == "still available"
+    first = s.central.runtime.prefix
+    assert call(s, "server_update")["status"] == "current"
+    stage(s, "2.102")
+    init = rpc(s, "initialize", dict(protocolVersion="2025-03-26", capabilities={}, clientInfo={}))
+    assert init["serverInfo"]["version"] == "2.102"
+    assert "Live guide 2.102" in init["instructions"]
+    assert first not in sys.modules
+    assert call(s, "server_status")["generation"] == 2
+    stage(s, "2.99")
+    assert call(s, "server_update")["status"] == "ahead"
+    assert call(s, "server_status")["running_version"] == "2.102"
+
+
+@pytest.mark.parametrize("reason", ["digest", "import", "abi", "catalogue"])
+def test_failed_update_keeps_host(central, reason):
+    s = central
+
+    def damage(files):
+        if reason == "import":
+            files["server.py"] += b'\nraise RuntimeError("bad candidate")\n'
+        if reason == "abi":
+            files["server.py"] += b"\nCENTRAL_ABI=10\n"
+        if reason == "catalogue":
+            files["ida_tool_schemas.json"] = b"[]"
+
+    path = stage(s, patch=damage)
+    if reason == "digest":
+        (path / "server.py").write_bytes(b"")
+    previous = set(sys.modules)
+    failed = call(s, "server_update")
+    assert failed["status"] == "failed" and failed["error"]
+    assert not [k for k in set(sys.modules) - previous if k.startswith("_ida_auto_live_")]
+    assert call(s, "server_status")["last_error"] == failed["error"]
+    assert s.central.owner is s
+    assert rpc(s, "ping", {}) == {}
+    stage(s, "2.102")
+    assert rpc(s, "ping", {}) == {}
+    status = call(s, "server_status")
+    assert status["running_version"] == "2.102" and status["last_error"] is None, status
+
+
+def test_busy_call_finishes_on_original_generation(central):
+    s = central
+    started, release = threading.Event(), threading.Event()
+
+    def blocked():
+        started.set()
+        assert release.wait(10)
+        return s.server.version
+
+    s.server.registry.methods["blocked"] = blocked
+    results = []
+    t = threading.Thread(target=lambda: results.append(rpc(s, "blocked", {}, 7)))
+    t.start()
+    try:
+        assert started.wait(5)
+        stage(s)
+        assert call(s, "server_update")["status"] == "deferred"
+        assert call(s, "server_status")["active_requests"] == 1
+    finally:
+        release.set()
+        t.join(10)
+    assert results == [__version__]
+    rpc(s, "ping", {})
+    assert call(s, "server_status")["running_version"] == "2.101"
+
+
+def test_invalid_pointer_and_changed_selection(central, monkeypatch):
+    from ida_auto_mcp.central_runtime import Generation
+
+    s = central
+    (s.central.folder / "current.json").write_bytes(b"not json")
+    assert call(s, "server_status")["last_error"]
+    assert call(s, "server_update")["status"] == "failed"
+    assert rpc(s, "ping", {}) == {}
+    stage(s)
+    original = Generation.prepare
+
+    def changed(self, control):
+        candidate = original(self, control)
+        stage(s, "2.103")
+        return candidate
+
+    with monkeypatch.context() as m:
+        m.setattr(Generation, "prepare", changed)
+        assert "changed" in call(s, "server_update")["error"]
+    assert s.central.owner is s
+    assert call(s, "server_update")["running_version"] == "2.103"
+
+
+def test_failed_auto_no_retry_until_manual(central, monkeypatch):
+    from ida_auto_mcp.central_runtime import Generation
+
+    s = central
+    stage(s)
+    tries = []
+
+    def broken(*args):
+        tries.append(1)
+        raise SystemExit(2)
+
+    with monkeypatch.context() as m:
+        m.setattr(Generation, "prepare", broken)
+        for _ in range(3):
+            assert rpc(s, "ping", {}) == {}
+        assert tries == [1]
+        assert "SystemExit" in call(s, "server_status")["last_error"]
+    assert call(s, "server_update")["status"] == "updated"

@@ -6,6 +6,8 @@ Last updated: 2026-12-28
 
 ## Plugin updates
 
+For the [central server](updates.md#central-server), inspect `server_status()`, check the local selection with `server_update(action="check")` or activate it with `server_update()`. Automatic activation runs between calls. A deferred update leaves the active request in progress.
+
 Use [plugin_update](updates.md#from-mcp) to check GitHub, install a published release or reload local worker tools without closing the database. Only the explicit GUI command shows a window. Read `plugin_version` from `server_health` after activation.
 
 ## IDA 9.0 through 9.5

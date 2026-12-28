@@ -236,7 +236,7 @@ def test_ida_identity_resource_never_opens_original_file():
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "idb_identity_resource")
     node.decorator_list = []
     listener = types.SimpleNamespace(operation_identity={"pid": 42, "input_fingerprint": None})
-    rpc = types.SimpleNamespace(MCP_SERVER=types.SimpleNamespace(_http_server=listener))
+    rpc = types.SimpleNamespace(MCP_SERVER=types.SimpleNamespace(_http_server=listener, version="1.42"))
     namespace = {
         "__package__": "_isolated_worker",
         "__name__": "_isolated_worker.api_resources",
@@ -249,7 +249,7 @@ def test_ida_identity_resource_never_opens_original_file():
         patch.dict(sys.modules, {"_isolated_worker.rpc": rpc}),
         patch("builtins.open", side_effect=AssertionError("must not read disk input")),
     ):
-        expected = {"module": "sample.exe", "input_fingerprint": ORIGINAL, "segments": 5}
+        expected = {"module": "sample.exe", "input_fingerprint": ORIGINAL, "segments": 5, "plugin_version": "1.42"}
         assert namespace["idb_identity_resource"]() == expected
         assert listener.operation_identity == {"pid": 42, **expected}
         namespace["read_input_fingerprint"] = lambda: REPLACEMENT

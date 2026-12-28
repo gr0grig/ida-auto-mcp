@@ -23,6 +23,9 @@ from .registry import InstanceRegistry
 from .router import InstanceRouter
 from .health import cleanup_stale_instances, rediscover_instances
 from . import __version__
+from .central import Central, STATUS, UPDATE
+
+CENTRAL_ABI = 1
 from .idalib_manager import IdalibManager
 from .tools import management, idalib as idalib_tools, similarity, database, debug_logs
 from .cache import get_cache, DEFAULT_MAX_OUTPUT_CHARS
@@ -421,6 +424,7 @@ class IdaAutoMcpServer:
         self,
         registry_path: str | None = None,
         idalib_python: str | None = None,
+        *, _central=None,
     ):
         """Initialize the multi-instance MCP server.
 
@@ -428,18 +432,31 @@ class IdaAutoMcpServer:
             registry_path: Path to registry JSON file (default: ~/.ida-mcp/instances.json)
             idalib_python: Python executable with idapro installed (for headless sessions)
         """
-        self.registry = InstanceRegistry(registry_path)
+        old = _central.owner if _central else None
+        self.registry = old.registry if old else InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
         from .read_cache import Views
-        self.read_views = Views()
+        self.read_views = old.read_views if old else Views()
         self.debug_logs = debug_logs.DebugLogs(self.registry)
         self.router.central_logging = True
         self.server = McpServer(
             "ida-auto-mcp", version=__version__, instructions=_SERVER_INSTRUCTIONS
         )
 
-        # idalib lifecycle manager
-        self.idalib_manager = IdalibManager(self.registry, python_executable=idalib_python)
+        self.server.notify_tool_changes = True
+        if old:
+            # One process owns the transport and child processes throughout its lifetime.
+            self.server.stdio_client = old.server.stdio_client
+            self.debug_logs.fallback = old.debug_logs.fallback
+            self.idalib_manager = old.idalib_manager
+            previous = sys.modules[type(old).__module__]
+            similarity._jobs = previous.similarity._jobs
+            similarity._gen_counter = previous.similarity._gen_counter
+            similarity.build_match._plans = previous.similarity.build_match._plans
+            database._pending = previous.database._pending
+            database._opening = previous.database._opening
+        else:
+            self.idalib_manager = IdalibManager(self.registry, python_executable=idalib_python)
 
         # Tool cache. Rebound wholesale by _refresh_tools rather than mutated,
         # so concurrent readers on stdio worker threads always see a complete map.
@@ -458,10 +475,11 @@ class IdaAutoMcpServer:
         similarity.set_registry(self.registry)
         similarity.set_router(self.router)
 
-        from .central import Central
-        self.central = Central(self)
-        # Register handlers
+        self._extension_names = set()
+        self.central = _central or Central(self)
         self._register_handlers()
+        if not old:
+            self.central.attach()
 
     def _register_handlers(self):
         """Register MCP protocol handlers."""
@@ -521,8 +539,9 @@ class IdaAutoMcpServer:
             if arguments is None:
                 arguments = {}
 
-            if name == "server_status":
-                result = self.central.status(arguments)
+            if name in ("server_status", "server_update"):
+                result = (self.central.status(arguments) if name == "server_status"
+                          else self.central.update(arguments))
                 return {"content": [{"type":"text","text":_json_text(result)}],
                         "structuredContent":result,"isError":"error" in result}
 
@@ -1104,8 +1123,8 @@ class IdaAutoMcpServer:
         cache["cache_control"] = copy.deepcopy(read_cache.CONTROL)
         cache["cache_read"] = copy.deepcopy(read_cache.READ)
         cache["debug_logs"] = copy.deepcopy(debug_logs.SCHEMA)
-        from .central import STATUS
         cache["server_status"] = copy.deepcopy(STATUS)
+        cache["server_update"] = copy.deepcopy(UPDATE)
 
         # Add management tools
         cache["list_instances"] = {
@@ -1354,6 +1373,7 @@ class IdaAutoMcpServer:
 
             cache[schema["name"]] = schema
 
+        bundled = set(cache)
         # Discover IDA tools from any available instance (rediscover if needed).
         instances = self.registry.list_instances() if discover else {}
         if discover and not instances:
@@ -1435,6 +1455,7 @@ class IdaAutoMcpServer:
         # Publish in one rebind. Readers (tools/list, _coerce_structured_for_schema)
         # run on stdio worker threads, so they must never observe a partially
         # populated cache: they either see the whole old dict or the whole new one.
+        self._extension_names = set(cache) - bundled
         self._tool_cache = cache
         self._cache_valid = True
         return len(cache)

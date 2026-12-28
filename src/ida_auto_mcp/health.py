@@ -398,6 +398,7 @@ def _rediscover_instances(registry: "InstanceRegistry") -> list[str]:
             binary_name=binary_name,
             binary_path=metadata.get("input_file", ""),
             input_fingerprint=(identity or {}).get("input_fingerprint"),
+            plugin_version=(identity or {}).get("plugin_version"),
             arch=metadata.get("arch", "unknown"),
             host=host,
         )

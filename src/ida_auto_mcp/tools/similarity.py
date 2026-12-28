@@ -473,7 +473,7 @@ def _start_background(iid: str, key: str, fp: dict, binary_name: str,
             with _jobs_lock:
                 _jobs[iid].update(status="error", error=str(exc))
 
-    threading.Thread(target=_run, daemon=True).start()
+    threading.Thread(target=_run, name="ida-similarity-index", daemon=True).start()
     return {"index_id": key,
             "status": "ready" if features_ready else "building",
             "progress": 1.0 if features_ready else 0.0,

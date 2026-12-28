@@ -1,10 +1,18 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.60
+Version: v1.65
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
+
+## Central runtime updates
+
+- [server_status](../../../src/ida_auto_mcp/central.py) and `server_update(action="check")` are passive. Status reads the registry snapshot and process-local observations keyed to the registration. It excludes its own call from `active_requests`.
+- `server_update(action="apply")` and automatic admission before an idle ordinary request use only this installation's published `current.json`. Results include `current`, `ahead`, `available` (check), `deferred`, `updated` and `failed`. Only a newer integer version pair may activate. The same failed selection needs explicit retry or a new selection.
+- The [loader](../../../src/ida_auto_mcp/central_runtime.py) verifies the package digest, syntax, catalogue and central ABI before switching dispatch. A changed pointer during preparation rejects the candidate. A running dispatch, background similarity build or detached type request defers replacement. Queued work executes under the generation selected at dispatch.
+- The [server](../../../src/ida_auto_mcp/server.py) retains its registry, manager, connection identity, cancellation state, read views and cached output handles. Workers keep their own code, open databases and Python contexts. The stable update controller, process manager and [transport](../../../src/ida_auto_mcp/vendor/zeromcp/mcp.py) require a planned reconnect for incompatible changes. Existing initialized clients receive a tool list change notification on their next response.
+- [Offline regressions](../../../tests/test_central_update.py) and [shared-client checks](../../../tests/test_central_live.py) exercise failure isolation, deferred execution, notifications, cancellation and headless continuity.
 
 ## Local reuse
 

@@ -1,12 +1,28 @@
 # Plugin updates and live tool replacement
 
-Last updated: 2026-12-25
+Last updated: 2026-12-28
 
 [Installation](installation.md) · [Tool index](tool-index.md) · [Recovery workflow](recovery-workflows.md#session-checklist)
 
 ## From the IDA GUI
 
 Choose **Edit → Plugins → ida-auto-mcp: Check for updates...** to download the [latest stable ZIP](https://github.com/gr0grig/ida-auto-mcp/releases/latest/download/ida-auto-mcp.zip) and install it if its version is newer. This command is separate from the existing server toggle. The [menu handler](../src/ida_auto_mcp/plugin/update_menu.py) downloads in a background thread. A nonmodal result window reports the active version, an already-current installation or the error. There is no automatic check at startup.
+
+## Central server
+
+Use [server_status](../src/ida_auto_mcp/central.py) to compare the central PID and running version with the local installation. Filter with `instance_id`. Each worker version comes from registration or the last successful full `server_health` or `plugin_update` observed by this process. A null value means unknown. Request full worker health separately when fresh data is needed.
+
+| Call | Effect |
+| --- | --- |
+| `server_status()` | Inspect versions, other active requests, generation and the last activation error without contacting IDA. |
+| `server_update(action="check")` | Compare the local installation pointer with the running version without applying it. |
+| `server_update()` | Apply or retry a compatible local update. The default action is `apply`. |
+
+After installing a release, each central process sharing the same installation checks the local pointer before its next ordinary request when idle. No background download is involved. If a call is running, a manual update reports `deferred`. Let the call finish and retry, or allow the next ordinary request to activate the update. A failed candidate leaves the previous tools active. Inspect `last_error`, repair the installation and retry explicitly or install a newer build.
+
+The [runtime loader](../src/ida_auto_mcp/central_runtime.py) keeps the transport, worker manager, output handles and connections alive. Existing clients receive `notifications/tools/list_changed` with their next response. Refresh the tool list and use `get_instructions` for current guidance. The [contract](.ssot/contracts/tool_contract.md#central-runtime-updates) describes compatibility limits.
+
+Processes started before this feature require one planned reconnect. Finish active calls and save any temporary headless work first. Disconnecting the owner can close nonpersistent headless workers. A different installation path uses its own update directory. Replacing source files or installing a wheel in place requires a restart.
 
 ## From MCP
 
@@ -22,7 +38,7 @@ The [MCP command](../src/ida_auto_mcp/ida_mcp/api_core.py) runs without dialogs.
 
 The [swap](../src/ida_auto_mcp/hot_reload.py) loads candidate tools and resources separately before replacing the running registries. It keeps the database, listener, PID, instance ID and Python contexts. It preserves disabled tools and headless restrictions. Busy workers reject activation. Wait for other requests to finish and retry. A failed import keeps the previous tools active.
 
-Other open instances retain their current code until reloaded or reopened. Restart the central MCP server to load new server code, instructions and schemas. The `restart_server` field compares the worker's startup version with the installed version. A separate server interpreter or checkout may require its own upgrade. Changes to the loader, GUI hooks, transport, synchronization and native callbacks require reopening the affected worker.
+Other open instances retain their current code until reloaded or reopened. Check [central status](#central-server) after installation. The legacy `restart_server` hint compares the worker's startup version with the installed version and cannot observe a separate central process. A separate server interpreter or checkout may require its own upgrade. Changes to the loader, GUI hooks, transport, synchronization and native callbacks require reopening the affected worker.
 
 ## Distribution and recovery
 
@@ -48,6 +64,8 @@ The updater test release was `0.99`. The first stable release is `1.0`. For subs
 4. Verify the fixed URL above. Run [live update tests](../tests/test_plugin_update_live.py) with `IDA_UPDATE_NETWORK=1` on disposable installations. Use an [isolated desktop](recovery-workflows.md#gui-dialog-checks) for GUI tests.
 
 ## Verification on Windows
+
+On 2026-12-28 the 1.65 central update suite and related regressions passed 156 tests each with IDA Professional 9.2 and 9.5 in headless mode. The [live case](../tests/test_central_live.py) used two shared clients and a disposable database. A running Python call deferred activation. Both clients retained the same worker PID, database path, Python context and function results through manual activation, a damaged package and automatic activation. The [local package tests](../tests/test_central_update.py) used staged builds with test versions and changed instructions. No public release was downloaded for these checks.
 
 On 2026-12-25 the [live update suite](../tests/test_plugin_update_live.py) installed [release 0.99](https://github.com/gr0grig/ida-auto-mcp/releases/tag/v0.99) from the public latest ZIP on IDA Professional 9.0, 9.1, 9.2, 9.3, 9.4 and 9.5. Each version passed all three applicable GUI tests and all four applicable headless tests, for 42 successful cases. This targeted run used a disposable copy with a simulated 0.98 version to exercise installation. Each GUI ran on an isolated Windows desktop. A separate clean pip installation from the same public URL exposed 143 MCP tools, including 127 IDA tools. The downloaded ZIP matched the local build byte for byte.
 

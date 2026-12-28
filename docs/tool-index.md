@@ -4,12 +4,13 @@ Last updated: 2026-12-28
 
 [Documentation index](README.md) · [Examples and parameters](tools.md) · [Recovery workflows](recovery-workflows.md)
 
-The [server](../src/ida_auto_mcp/server.py) advertises **165 bundled tools** without IDA Library and **169** when it detects the library. These totals include the same 145 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
+The [server](../src/ida_auto_mcp/server.py) advertises **167 bundled tools** without IDA Library and **171** when it detects the library. These totals include the same 145 [worker tools](../src/ida_auto_mcp/ida_tool_schemas.json). A connected plugin can add extensions. Use MCP `tools/list` for the actual schemas and available options.
 
 ## Central server
 
 | Task | Tools |
 | --- | --- |
+| [Central updates](updates.md#central-server) | `server_status`, `server_update` |
 | Sessions and readiness | `list_instances`, `instance_register`, `gui_open`, `gui_reopen`, `idb_verify`, `analysis_wait` |
 | [Read reuse](imprint.md) | `cache_control`, `cache_read` |
 | [Session logging](tools.md#session-logging) | `debug_logs` |
@@ -44,4 +45,4 @@ The central server handles these requests. Some still require one or more live w
 
 Every worker call takes an explicit `instance_id`. Tools are discoverable before a worker connects. Execution depends on the selected database, available decompiler and worker settings. In particular, `instance_dialogs` and `ida_close` require a GUI, and a managed headless worker disables `py_eval` by default.
 
-See [Tool Federation v1.6](.ssot/contracts/tool_contract.md), [Routing v2.3](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV combines the earlier 126-tool regression with the [separate update tests](updates.md#verification-on-windows) for `plugin_update`. See [the 0.99 incident regressions](recovery-099.md) for recent additions.
+See [Tool Federation v1.65](.ssot/contracts/tool_contract.md), [Routing v2.3](.ssot/contracts/routing_contract.md) and the [worker test cases](tool-test-coverage.csv). The CSV combines the earlier 126-tool regression with the [separate update tests](updates.md#verification-on-windows) for `plugin_update`. See [the 0.99 incident regressions](recovery-099.md) for recent additions.
