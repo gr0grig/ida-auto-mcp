@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.108
+Version: v1.109
+
+## Numeric member addresses
+
+`decomp_scan(kinds="field_type")` reports numeric member addresses such as `&p->0` when an anonymous aggregate is used directly. A named field reached through anonymous parents remains valid. Inspect the reported site with `union_selection`, verify the layout and native access width, and select a named member only if it represents the same bytes. Check fresh pseudocode after the edit. The [live fixture](../../../tests/test_log_scenarios_live.py) covers detection, a named-field control and reinspection after member selection.
 
 ## Grouped review requests
 

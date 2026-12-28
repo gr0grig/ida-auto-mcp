@@ -715,3 +715,33 @@ ida_auto.auto_wait()
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == code
+
+
+def test_numeric_member_address(build, tmp_path):
+    source = tmp_path / "numeric_member.c"
+    source.write_text("""
+__declspec(dllexport) unsigned read_words(unsigned *p, __int64 n) {
+    return p[n-2] + p[n-1];
+}
+__declspec(dllexport) unsigned named(unsigned *p) {
+    return p[1] + p[2];
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.declare("struct Raw12 { unsigned char bytes[12]; };",
+                  "struct Row12 { union { struct { unsigned key, secondary, payload; }; Raw12 raw; }; };")
+        c.types(read_words="unsigned read_words(Row12 *p, __int64 n)", named="unsigned named(Row12 *p)")
+        addr = c.exports["read_words"]
+        code = c.call("decompile", addr=addr)["code"]
+        assert "->0" in code, code
+        findings = c.scan(addrs=addr, kinds="field_type")["findings"]
+        assert len(findings) == 2 and all("Numeric member" in f["evidence"] for f in findings), findings
+        normal = c.exports["named"]
+        assert "secondary" in c.call("decompile", addr=normal)["code"]
+        assert not c.scan(addrs=normal, kinds="field_type")["findings"]
+        for finding in findings:
+            site = finding["ea"]
+            expr, = c.call("union_selection", addr=site)["expressions"]
+            assert c.call("union_selection", addr=site, expression_id=expr["expression_id"], member_index=1)["changed"]
+        assert "->0" not in c.call("decompile", addr=addr)["code"]
+        assert not c.scan(addrs=addr, kinds="field_type")["findings"]
