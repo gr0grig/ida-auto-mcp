@@ -457,6 +457,27 @@ def review_finding(
                               subject=subject, evidence=evidence)], records, use_cache=use_cache)[0]
 
 
+def _review_matches(candidates, item, site, indexes):
+    """Build only the requested lookup within a crowded function site."""
+    subject, evidence = item.get("subject"), item.get("evidence")
+    if not subject and not evidence:
+        return candidates
+    if (site is None or len(candidates) < 8
+            or (subject and not isinstance(subject, str))
+            or (evidence and not isinstance(evidence, str))):
+        return [r for r in candidates if (not subject or r.get("subject") == subject)
+                and (not evidence or r["evidence"] == evidence)]
+    key = site, bool(subject), bool(evidence)
+    if key not in indexes:
+        index = {}
+        for row in candidates:
+            fields = (row.get("subject") if subject else None,
+                      row["evidence"] if evidence else None)
+            index.setdefault(fields, []).append(row)
+        indexes[key] = index
+    return indexes[key].get((subject or None, evidence or None), ())
+
+
 def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
@@ -513,6 +534,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                     pass
 
     result, seen = [], set()
+    indexes = {}
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
         if i in missing:
             rows = []
@@ -531,10 +553,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             rows = _hidden_rows(ea, ea + 1)
         else:
             rows = _data_audit_rows(ea, {rule})
-        candidates = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
-        matches = [r for r in candidates
-                   if (not item.get("subject") or r.get("subject") == item["subject"])
-                   and (not item.get("evidence") or r["evidence"] == item["evidence"])]
+        # Function rows already come from the exact (address, rule) bucket.
+        site = (entry, ea, rule) if entry is not None else None
+        candidates = rows if site else [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
+        matches = _review_matches(candidates, item, site, indexes)
         if not matches and reconfirm_ids:
             matches = [r for r in candidates if _extended(item, r)]
         if len(matches) != 1:

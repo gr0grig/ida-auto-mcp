@@ -80,3 +80,21 @@ def test_catalogue_review_limits(tmp_registry):
     for field in ("items", "reconfirm"):
         prop = schema["inputSchema"]["properties"][field]
         assert prop["minItems"] == 1 and prop["maxItems"] == 100
+
+
+def test_review_batch_same_site_matches_reference():
+    match = _worker_function("api_reviews.py", "_review_matches", {})
+    rows = [dict(subject=f"v{i % 25}", evidence=f"type {i // 25}") for i in range(500)]
+    indexes = {}
+    site = (1, 2, "local_name")
+    for item in rows + [{}, {"subject": "v1"}, {"evidence": "type 3"},
+                        {"subject": "missing"}, {"subject": ["bad"]}]:
+        expected = [r for r in rows if (not item.get("subject") or r["subject"] == item["subject"])
+                    and (not item.get("evidence") or r["evidence"] == item["evidence"])]
+        assert list(match(rows, item, site, indexes)) == expected
+    assert len(indexes) == 3
+    for other in ((2, 2, "local_name"), (1, 3, "local_name"), (1, 2, "argument_name"), None):
+        duplicates = rows + [rows[0]]
+        assert match(duplicates, rows[0], other, indexes) == [rows[0], rows[0]]
+    assert not match(rows[:2], rows[3], site, {})
+    assert not match(rows, dict(subject="stale"), site, indexes)

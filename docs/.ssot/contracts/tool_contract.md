@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.92
+Version: v1.93
+
+## Batch review matching
+
+Within one request, `review_batch` indexes repeated findings by function, address, rule and the supplied subject or evidence. Duplicate matches remain ambiguous. Reconfirmation and stale previews retain the complete original candidate set. No match index survives the request.
 
 ## Windows session lifetime
 
