@@ -5955,7 +5955,7 @@
               "type": "null"
             }
           ],
-          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges."
+          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."
         },
         "caller_limit": {
           "type": "integer",

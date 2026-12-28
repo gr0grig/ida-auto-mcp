@@ -65,6 +65,74 @@ def _mask_guards(func, ins, result, depth):
     return result
 
 
+def _bounded_cmov(func, move, result, depth):
+    """Recognize min_unsigned(length - n, UINT64_MAX) on a guarded x64 edge."""
+    from .recovery_evidence import _line
+
+    def preceding(ins, *, branch=False):
+        if ins.ea == func.start_ea:
+            return None
+        edges = list(idautils.CodeRefsTo(ins.ea, True))
+        prev = ida_ua.insn_t()
+        if (len(edges) != 1 or not ida_funcs.func_contains(func, edges[0])
+                or not ida_ua.decode_insn(prev, edges[0])):
+            return None
+        if branch:
+            if (prev.get_canon_mnem() != "jnb" or prev.ops[0].type != ida_ua.o_near
+                    or prev.ops[0].addr != ins.ea or prev.ea + prev.size == ins.ea):
+                return None
+        elif prev.ea + prev.size != ins.ea:
+            return None
+        return prev
+
+    def reg64(op):
+        return op.type == ida_ua.o_reg and ida_ua.get_dtype_size(op.dtype) == 8
+
+    if not ida_ida.inf_is_64bit() or not all(reg64(move.ops[i]) for i in (0, 1)):
+        return result
+    dst, src = move.ops[0].reg, move.ops[1].reg
+    if dst == src:
+        return result
+    current = move
+    for _ in range(min(9, depth - 4)):
+        current = preceding(current)
+        if current is None:
+            return result
+        if current.get_canon_mnem() == "cmp":
+            break
+        # Only independent GPR moves can intervene without changing flags or operands.
+        out = current.ops[0]
+        if (current.get_canon_mnem() not in ("mov", "lea") or out.type != ida_ua.o_reg
+                or ida_ua.get_dtype_size(out.dtype) not in (4, 8) or out.reg in (dst, src)):
+            return result
+    else:
+        return result
+    if not all(reg64(current.ops[i]) and current.ops[i].reg == r for i, r in enumerate((src, dst))):
+        return result
+    limit = preceding(current)
+    maximum = (1 << 64) - 1
+    if (not limit or limit.get_canon_mnem() != "mov" or not reg64(limit.ops[0])
+            or limit.ops[0].reg != dst or limit.ops[1].type != ida_ua.o_imm
+            or limit.ops[1].value != maximum):
+        return result
+    calc = preceding(limit)
+    if (not calc or calc.get_canon_mnem() != "lea" or not reg64(calc.ops[0])
+            or calc.ops[0].reg != src or calc.ops[1].type != ida_ua.o_displ
+            or calc.ops[1].specflag1 or not 0x48 <= ida_bytes.get_byte(calc.ea) <= 0x4F):
+        return result
+    amount = (-calc.ops[1].addr) & maximum
+    edge = preceding(calc, branch=True)
+    guard = preceding(edge) if edge else None
+    if (not guard or guard.get_canon_mnem() != "cmp" or not reg64(guard.ops[0])
+            or guard.ops[0].reg != calc.ops[1].reg or guard.ops[1].type != ida_ua.o_imm
+            or not 0 < amount <= guard.ops[1].value <= 0x7FFFFFFF):
+        return result
+    result.update(status="bounded_subtraction", test=_line(current.ea),
+                  comparisons=[_line(guard.ea) + " -> " + _line(edge.ea), _line(current.ea)],
+                  writes=[_line(calc.ea), _line(limit.ea)], subtract=amount, condition_true=True)
+    return result
+
+
 def condition(ea, depth=64):
     """Does an identical earlier comparison reach this test without input writes?"""
     from .recovery_evidence import _accesses, _line
@@ -74,6 +142,8 @@ def condition(ea, depth=64):
     result = dict(site=hex(ea), status="unknown", comparisons=[], writes=[], unresolved=[])
     if not func or not ida_ua.decode_insn(ins, ea):
         return result
+    if ins.get_canon_mnem() == "cmovb" and ida_ida.inf_get_procname() == "metapc":
+        return _bounded_cmov(func, ins, result, depth)
     if ins.get_canon_mnem() == "and" and ida_ida.inf_get_procname() == "metapc":
         return _mask_guards(func, ins, result, depth)
     if ins.get_canon_mnem().startswith("j") and ins.get_canon_mnem() != "jmp":

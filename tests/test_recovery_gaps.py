@@ -799,3 +799,45 @@ print([(m.offset//8,m.size//8,m.name,m.is_gap()) for m in t.iter_udt() if m.offs
                                                    expected_type=old["type"])])
         assert not rejected["ok"] and "overlaps the requested gap" in rejected["error"], rejected
         assert frame() == before and binding()["width"] == 288
+
+
+def test_guarded_unsigned_cmov(build, tmp_path):
+    cases = {
+        "guarded": ("8", "lea r8,[rdx+8]\n mov r9d,8"),
+        "weakBound": ("7", "nop"),
+        "clobberFlags": ("8", "inc r8"),
+        "clobberInput": ("8", "mov ecx,8"),
+        "extraEdge": ("8", "mov r9d,8"),
+        "indexed": ("8", "mov r9d,8"),
+    }
+    parts = [".code"]
+    for name, (bound, middle) in cases.items():
+        bypass = f"test edx,edx\n jz short calc_{name}" if name == "extraEdge" else ""
+        base = "rbx+rdx" if name == "indexed" else "rbx"
+        parts.append(f"""
+{name} proc
+  {bypass}
+  cmp rbx,{bound}
+  jnb short calc_{name}
+  ret
+calc_{name}:
+  lea rcx,[{base}-8]
+  mov rdi,-1
+  cmp rcx,rdi
+  {middle}
+  cmovb rdi,rcx
+  mov rax,rdi
+  ret
+{name} endp""")
+    dll = assemble(tmp_path, "\n".join(parts), " ".join(cases))
+    with database(dll, create=True) as (c, _):
+        addresses = exports(c)
+        for name in cases:
+            entry = addresses[name]
+            site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e)=='cmovb')))")
+            row = c.call("register_evidence", addrs=entry, conditions=[site])["rows"][0]["conditions"][0]
+            if name == "guarded":
+                assert row["status"] == "bounded_subtraction" and row["condition_true"]
+                assert row["subtract"] == 8 and len(row["comparisons"]) == len(row["writes"]) == 2
+            else:
+                assert row["status"] == "unknown" and "condition_true" not in row, (name, row)

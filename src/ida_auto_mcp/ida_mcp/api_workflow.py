@@ -2109,7 +2109,7 @@ def register_evidence(
         "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct and read-only static pointer call trees, separately from offsets",
     ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
-    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges."] = None,
+    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."] = None,
     caller_limit: Annotated[
         int, "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
     ] = 64,
