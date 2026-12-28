@@ -380,7 +380,7 @@ class LearningPage:
             return
         stats.update(collection=self.policy[0], review_only=True)
         if "page_digest" not in result or (result["issues"] and not self.rows):
-            stats["skipped_reason"] = "page_not_clean"
+            stats.update(skipped_reason="page_not_clean", skipped=result["checked"], unchanged=0, conflicts=[])
             return
         try:
             if (

@@ -578,6 +578,9 @@ p._inspect=warned
         assert not r["page_clean"] and set(r["issues"]) == {b}, r
         assert r["imprint"]["stored"] == r["imprint"]["skipped"] == 1 and not r["imprint"]["errors"]
         assert c.call("pseudocode_check", addrs=[a,b])["imprint"]["unchanged"] == 1
+        skipped = c.call("pseudocode_check", addrs=[b], timeout_sec=120)["imprint"]
+        assert skipped["skipped_reason"] == "page_not_clean" and skipped["skipped"] == 1
+        assert skipped["stored"] == skipped["unchanged"] == 0 and skipped["conflicts"] == []
         db = c.python("print(idc.get_idb_path())")
         assert c.call("idb_save")["ok"]
     from pathlib import Path

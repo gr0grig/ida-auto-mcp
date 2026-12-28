@@ -167,6 +167,7 @@ class ScanPage(TypedDict):
     primed_functions: NotRequired[int]
     priming_restarted: NotRequired[bool]
     functions_skipped: NotRequired[int]
+    library_local_names: NotRequired[dict[str, int]]
     cache_mode: NotRequired[str]
     reviewed_omitted: NotRequired[int]
     legacy_reopened: NotRequired[int]
@@ -2929,7 +2930,7 @@ def _prime_selection(items, deadline, excluded):
         if time.monotonic() >= deadline:
             return pos, False
         ea = scope[pos]
-        operation_progress(hex(ea), offset=pos, total=len(scope))
+        operation_progress(hex(ea), offset=pos, total=len(scope), phase="prime_selection")
         try:
             cf = hx.decompile(ea, None, hx.DECOMP_NO_WAIT | hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD)
             if cf:
@@ -3043,7 +3044,7 @@ def _prime_analysis(total, deadline, excluded):
         func = ida_funcs.getn_func(i)
         if func and func.start_ea not in excluded and func.start_ea not in state["done"]:
             ea = func.start_ea
-            operation_progress(hex(ea), offset=i, total=total)
+            operation_progress(hex(ea), offset=i, total=total, phase="prime_database")
             state["active"] = ea
             try:
                 cf = hx.decompile(ea, None, hx.DECOMP_NO_WAIT | hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD)
@@ -3094,7 +3095,8 @@ def decomp_scan(
     expected_page_digest: Annotated[str, "Pass page_digest with finding_offset to read the same inspected page. Unchanged continuations return page_reused=true. Offset zero for findings always inspects anew. Restart at finding_offset=0 on digest mismatch."] = "",
     compact: Annotated[bool, "Prefer for bulk reads. If finding_columns is present, zip it with each findings row, resolve zero-based indexes via finding_values[column] where listed, then merge any trailing object. Otherwise ordinary objects."] = False,
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. Check partial, errors and both cursors. For 'function frame is wrong', preview repair_frame at the entry. On truncated responses use cache_id from offset 0 for all metadata or retry with max_output_chars=0. Fresh function scans compare hashes with prior runs on this database path and input, including prior sessions. history_compared counts persistent matches. Check history_warning if unavailable. changed_ctrees and changed_findings include edits. A changed entry is checked twice. unstable_functions indicates disagreement within the call. Use verify_stability to double-check every entry. Function pages report legacy_reopened and unreviewed_by_rule for rules expanded in 0.99. Verified switch bounds and unrolled 128-byte cursor advances are remnants. Check incoming values before dismissing a possible stale argument register. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument honors __unused parameters and follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. A byte store from AL after a TEST AL, AL / JNZ loop exit is a remnant when a single fallthrough path preserves zero through the length and bounds checks. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit function and function-pointer operand types at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Pointer equality and inequality casts, including comparison-only comma temporaries, do not imply an indirect call. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The standalone globals pass includes generated string names with code references. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. raw_fields also reports a possible prefix when code compares a value at a fixed negative byte offset from a generic pointer with a literal and passes that same address to a call. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions.
+    library_local_names counts local_name findings per FUNC_LIB address across this page, including later slices. Verify external provenance before exempting local names. All findings remain in counts and findings. Check partial, errors and both cursors. For 'function frame is wrong', preview repair_frame at the entry. On truncated responses use cache_id from offset 0 for all metadata or retry with max_output_chars=0. Fresh function scans compare hashes with prior runs on this database path and input, including prior sessions. history_compared counts persistent matches. Check history_warning if unavailable. changed_ctrees and changed_findings include edits. A changed entry is checked twice. unstable_functions indicates disagreement within the call. Use verify_stability to double-check every entry. Function pages report legacy_reopened and unreviewed_by_rule for rules expanded in 0.99. Verified switch bounds and unrolled 128-byte cursor advances are remnants. Check incoming values before dismissing a possible stale argument register. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument honors __unused parameters and follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. A byte store from AL after a TEST AL, AL / JNZ loop exit is a remnant when a single fallthrough path preserves zero through the length and bounds checks. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit function and function-pointer operand types at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Pointer equality and inequality casts, including comparison-only comma temporaries, do not imply an indirect call. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The standalone globals pass includes generated string names with code references. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. raw_fields also reports a possible prefix when code compares a value at a fixed negative byte offset from a generic pointer with a literal and passes that same address to a call. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     def present(page):
         if not compact:
             return page
@@ -3170,6 +3172,7 @@ def decomp_scan(
     bucket = "all_rows" if selectors == {"all"} and not include_remnants else "custom_rows"
     counts = Counter()
     seen = 0
+    library_locals = Counter()
     deadline = time.monotonic() + timeout_sec * .90
     timed_out = False
     skipped = 0
@@ -3243,7 +3246,7 @@ def decomp_scan(
                 skipped += 1
                 errors.append({"addr": addr, "error": exclusions[func.start_ea]})
                 continue
-            operation_progress(addr, offset=i, total=total)
+            operation_progress(addr, offset=i, total=total, phase="inspect", pass_number=1)
             scan = Inspection(func, selected, visible_remnants)
             failure = scan.inspect(use_cache=use_cache)
             digest = None
@@ -3266,6 +3269,7 @@ def decomp_scan(
                 if time.monotonic() >= deadline:
                     timed_out, end = True, i
                     break
+                operation_progress(addr, phase="inspect", pass_number=2)
                 repeat = Inspection(func, selected, visible_remnants)
                 repeated_failure = repeat.inspect(use_cache=False)
                 second = _ctree_digest(repeat.cf) if getattr(repeat, "cf", None) else None
@@ -3320,6 +3324,8 @@ def decomp_scan(
             if not use_cache and addr not in rejected:
                 updates[addr] = (selection, raw)
             for row in pending:
+                if row["rule"] == "local_name" and getattr(func, "flags", 0) & ida_funcs.FUNC_LIB:
+                    library_locals[addr] += 1
                 counts[row["rule"]] += 1
                 findings.append(row)
                 seen += 1
@@ -3332,7 +3338,7 @@ def decomp_scan(
             break
         except Exception as exc:
             errors.append({"addr": addr, "error": str(exc)})
-    page_digest = fingerprint([selection, offset, end, total, page_keys, errors, unstable])
+    page_digest = fingerprint([selection, offset, end, total, page_keys, errors, unstable, library_locals])
     if expected_page_digest and page_digest != expected_page_digest:
         raise IDAError("Function page changed. Restart this page at finding_offset=0.")
     if not (errors or unstable or timed_out):
@@ -3369,6 +3375,7 @@ def decomp_scan(
         "functions_total": total,
         "functions_scanned": max(0, end - offset - skipped),
         "functions_skipped": skipped,
+        **({"library_local_names": dict(library_locals)} if library_locals else {}),
         "errors": errors,
         "counts": dict(counts),
         "findings": findings[finding_offset:finding_offset + limit],

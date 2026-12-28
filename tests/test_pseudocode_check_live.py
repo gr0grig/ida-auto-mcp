@@ -274,3 +274,43 @@ del m._original
 """)
         assert not c.call("operation_status")["operations"]
         assert c.call("pseudocode_check", addrs=addr)["checked"] == 1
+
+
+def test_scan_progress_and_library_locals(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["repeat"]
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as p, api_decomp_scan as s
+p.phases=[]
+p.report=p.operation_progress
+def record(*args, **kw):
+    p.report(*args, **kw)
+    if 'pass_number' in kw:
+        p.phases.append([kw['phase'],kw['pass_number']])
+p.operation_progress=s.operation_progress=record
+""")
+        try:
+            assert c.call("pseudocode_check", addrs=addr, timeout_sec=120)["checked"] == 1
+            kwargs = dict(addrs=addr, kinds="local_name", timeout_sec=120, verify_stability=True)
+            plain = c.call("decomp_scan", **kwargs)
+            assert plain["counts"]["local_name"] and not plain.get("library_local_names"), plain
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as p
+assert p.phases[:2] == [['decompile',1],['decompile',2]],p.phases
+assert p.phases[-2:] == [['inspect',1],['inspect',2]],p.phases
+""")
+            c.python(f"assert idc.set_func_flags({addr}, idc.get_func_flags({addr}) | ida_funcs.FUNC_LIB)")
+            library = c.call("decomp_scan", **kwargs, limit=1, compact=True)
+            assert library["counts"] == plain["counts"]
+            assert library["library_local_names"] == {addr: plain["counts"]["local_name"]}
+            assert library["page_digest"] != plain["page_digest"]
+            if library["next_finding_offset"]:
+                more = c.call("decomp_scan", **kwargs, finding_offset=library["next_finding_offset"],
+                              expected_page_digest=library["page_digest"])
+                assert more["library_local_names"] == library["library_local_names"]
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as p, api_decomp_scan as s
+p.operation_progress=s.operation_progress=p.report
+del p.report, p.phases
+""")

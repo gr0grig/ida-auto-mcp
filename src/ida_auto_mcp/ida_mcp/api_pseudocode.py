@@ -60,6 +60,7 @@ def _inspect(check, ea, project=None):
     cf = decompile_checked(ea, fresh=True)
     if cf.entry_ea != ea:
         raise IDAError("Decompiler returned a different entry")
+    operation_progress(ea, phase="render")
     lines = cf.get_pseudocode()  # Materialize late warnings and final local names.
     colors = {ida_lines.SCOLOR_VOIDOP: "voidop", ida_lines.SCOLOR_ERROR: "error"}
     markers = tuple(ida_lines.SCOLOR_ON + tag for tag in colors)
@@ -87,6 +88,7 @@ def _inspect(check, ea, project=None):
                                ("local_ids", names), ("overlaps", overlap)) if v}
     if project is not None:
         issues["projection"] = project(check, cf, plain)
+    operation_progress(ea, phase="digest")
     return dict(text=hashlib.sha256("\n".join(plain).encode("utf-8")).hexdigest(),
                 tree=ctree_digest(cf, hx, checkpoint=check), **issues)
 
@@ -170,11 +172,12 @@ def pseudocode_check(
             if ea in seen:
                 raise IDAError("Duplicate function entry on this page")
             seen.add(ea)
-            operation_progress(addr, offset=i, total=total)
+            operation_progress(addr, offset=i, total=total, pass_number=1, phase="decompile")
             first = _read(ea)
             if time.monotonic() >= deadline:
                 timed_out, end = True, i
                 break
+            operation_progress(addr, pass_number=2, phase="decompile")
             if learning.policy and "error" not in first:
                 # The projection is a temporary reference only. Keep both diagnostics
                 # and the page digest identical to the non-learning path.
@@ -204,6 +207,7 @@ def pseudocode_check(
         if evidence:
             issues[addr] = evidence
         elif observed is not None:
+            operation_progress(addr, phase="imprint")
             learning.collect(ea, observed)
         observed = None
         digests.append([addr, second["text"], second["tree"]])
@@ -224,5 +228,6 @@ def pseudocode_check(
         result["page_digest"] = digest.hexdigest()
     if include_digests:
         result["digests"] = digests
+    operation_progress(phase="publish", pass_number=None)
     learning.finish(result)
     return result

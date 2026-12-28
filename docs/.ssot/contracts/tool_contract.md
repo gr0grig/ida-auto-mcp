@@ -1,10 +1,16 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.78
+Version: v1.80
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
+
+## Scan progress and coverage
+
+- [Paired diagnostics](../../../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) report the current pass and phase in `operation_status`. A single native decompilation may take longer than a minute. Check the phase and responsiveness before treating a long operation as a hang.
+- [Strict scans](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) distinguish priming from inspection and identify both passes. Optional `library_local_names` maps each flagged library function address to the number of visible local naming findings on the entire page. Count the map once across finding slices. The map is part of the page digest. It does not filter findings or establish provenance.
+- When [IMPRINT](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) rejects a diagnostic page, `skipped` counts all checked entries withheld from publication. Read `errors`, `unstable_functions` and continuation separately.
 
 ## Discovery and request compatibility
 
