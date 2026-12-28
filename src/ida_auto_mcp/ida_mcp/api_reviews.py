@@ -651,8 +651,11 @@ def _expand_groups(groups):
         raise IDAError("Expected 1..100 review groups")
     items = []
     for index, group in enumerate(groups):
-        if not isinstance(group, dict) or set(group) != {"function", "rule", "rows"}:
-            raise IDAError(f"Group {index} requires exactly function, rule and rows")
+        if not isinstance(group, dict) or set(group) - {"note_prefix"} != {"function", "rule", "rows"}:
+            raise IDAError(f"Group {index} requires function, rule, rows and optionally note_prefix")
+        prefix = group.get("note_prefix", "")
+        if not isinstance(prefix, str) or len(prefix) > 1024 or (prefix and not prefix.strip()):
+            raise IDAError(f"Group {index} note_prefix must be text of at most 1024 characters")
         rows = group["rows"]
         if not isinstance(rows, list) or not rows or len(items) + len(rows) > 500:
             raise IDAError("Expected nonempty groups with at most 500 total rows")
@@ -663,8 +666,10 @@ def _expand_groups(groups):
                     or not isinstance(row[1], str) or not isinstance(row[2], str)
                     or not row[2].strip() or (len(row) == 5 and not isinstance(row[4], list))):
                 raise IDAError(f"Item {len(items)} requires [ea, subject, evidence, note, optional related_addrs]")
+            if not isinstance(row[3], str) or not row[3].strip():
+                raise IDAError(f"Item {len(items)} requires a nonempty individual note")
             items.append(dict(function=group["function"], rule=group["rule"], ea=row[0],
-                              subject=row[1], evidence=row[2], note=row[3],
+                              subject=row[1], evidence=row[2], note=prefix + row[3],
                               related_addrs=row[4] if len(row) == 5 else []))
     return items
 
@@ -680,7 +685,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None,
                  failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False,
                  forget: Annotated[list[str] | None, {"minItems": 1, "maxItems": 500}, "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."] = None,
-                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups {function, rule, rows}. Exact function entry. Each row is [ea, subject, evidence, note] with optional fifth related_addrs list. Use empty subject if absent. Up to 500 rows total. Flat indexes in input order."] = None) -> dict:
+                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups {function, rule, rows}. Optional note_prefix (up to 1024 characters) prepended literally to each required individual note. Include any separator. Exact function entry. Each row is [ea, subject, evidence, note] with optional fifth related_addrs list. Use empty subject if absent. Up to 500 rows total. Flat indexes in input order."] = None) -> dict:
     """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
     if groups is not None and any(x is not None for x in (items, function_items, reconfirm, forget)):
         raise IDAError("Provide groups alone")

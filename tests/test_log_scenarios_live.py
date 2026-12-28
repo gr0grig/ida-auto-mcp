@@ -219,6 +219,12 @@ for i in range(170):
                 for x in part]) for part in (source[:100], source[100:])]
 
         packed = groups(items)
+        for prefix in (None, False, [], "  ", "x" * 1025):
+            reject(groups=[packed[0], dict(packed[1], note_prefix=prefix)], partial=True)
+        for suffix in (None, False, "", "  "):
+            reject(groups=[packed[0], dict(packed[1], note_prefix="Checked ",
+                                          rows=[[*packed[1]["rows"][0][:3], suffix]])], partial=True)
+        reject(groups=[dict(packed[0], prefix="typo")])
         for option in (dict(items=items[:1]), dict(function_items=items), dict(reconfirm=["invalid"]),
                        dict(forget=["invalid"])):
             reject(groups=packed, **option)
@@ -248,6 +254,14 @@ for i in range(170):
         cached = c.call("review_batch", function_items=items, use_cache=True, max_output_chars=0)
         assert cached == result
         assert c.call("review_batch", groups=packed, max_output_chars=0) == result
+        compressed = groups(items)
+        for i, group in enumerate(compressed):
+            group["note_prefix"] = f"Проверка {i} — "
+            for row in group["rows"]:
+                row[3] = row[0]
+        assert c.call("review_batch", groups=compressed, failures_only=True) == ok
+        expected = {r[0]: g["note_prefix"] + r[0] for g in compressed for r in g["rows"]}
+        assert {x["ea"]: x["review_note"] for x in scan() if x.get("review_state") == "reviewed"} == expected
         ids = [row["review_id"] for row in cached["reviews"]]
         for invalid in ([], ids + ["missing"], ids + ids[:1], ids[:1] + [None], ids * 3):
             reject(forget=invalid)

@@ -6513,7 +6513,7 @@
           ],
           "minItems": 1,
           "maxItems": 100,
-          "description": "Use alone for 1..100 groups {function, rule, rows}. Exact function entry. Each row is [ea, subject, evidence, note] with optional fifth related_addrs list. Use empty subject if absent. Up to 500 rows total. Flat indexes in input order."
+          "description": "Use alone for 1..100 groups {function, rule, rows}. Optional note_prefix (up to 1024 characters) prepended literally to each required individual note. Include any separator. Exact function entry. Each row is [ea, subject, evidence, note] with optional fifth related_addrs list. Use empty subject if absent. Up to 500 rows total. Flat indexes in input order."
         }
       },
       "required": []

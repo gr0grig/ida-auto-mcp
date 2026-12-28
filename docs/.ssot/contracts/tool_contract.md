@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.110
+Version: v1.111
 
 ## Store width and byte lifetimes
 
@@ -13,7 +13,7 @@ The [store repair](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) supports t
 
 ## Grouped review requests
 
-`review_batch(groups=...)` accepts 1–100 groups and at most 500 rows in total. Every group specifies an exact function entry, one rule and ordered rows. Each row keeps the site, subject, evidence, individual note and optional related addresses. Indexes are zero-based across the request. The same fresh matching, fingerprinting and atomic save apply as for items. See [live tests](../../../tests/test_log_scenarios_live.py).
+`review_batch(groups=...)` accepts 1–100 groups and at most 500 rows in total. Every group specifies an exact function entry, one rule and ordered rows. An optional `note_prefix` of up to 1024 characters supplies shared context. Include the separator in the prefix. Each row still requires a nonblank individual note. The full concatenated text is stored per finding. Each row keeps the site, subject, evidence, individual note and optional related addresses. Indexes are zero-based across the request. The same fresh matching, fingerprinting and atomic save apply as for items. See [live tests](../../../tests/test_log_scenarios_live.py).
 
 ## Removing superseded reviews
 
