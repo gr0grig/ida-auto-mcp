@@ -27,6 +27,7 @@ def rejected(c, tool, message, **kwargs):
 def test_discovery_and_worker(build):
     required = {
         "repair_status": {"addrs"},
+        "separate_stores": {"addr", "sites", "preview"},
         "resolve_virtual_call": {"site", "table", "preview"},
         "reconstruct_stack_store": {"addr", "sites", "preview", "insert"},
         "cpp_metadata": {"items", "materialize", "preview"},

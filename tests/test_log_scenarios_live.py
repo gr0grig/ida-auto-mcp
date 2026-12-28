@@ -624,3 +624,65 @@ __declspec(dllexport) unsigned assign(Pair *dst, const Pair *src) {
                 assert folded[0]["status"] == "review" and "16-byte" in folded[0]["evidence"]
             else:
                 assert not folded, (code, rows)
+
+
+def test_separate_native_stores(build, tmp_path):
+    source = tmp_path / "parallel_lanes.c"
+    source.write_text("""
+typedef unsigned __int64 Word;
+__declspec(dllexport) void scatter(Word *keys, Word *values, const Word *pair) {
+    *keys = pair[0];
+    *values = pair[1];
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.declare("struct Key { unsigned value, mask; };",
+                  "struct Value { unsigned index, rank; };",
+                  "struct Pair { Key key; Value value; };")
+        c.types(scatter="void scatter(Key *keys, Value *values, const Pair *pair)")
+        addr = c.exports["scatter"]
+        code = c.call("decompile", addr=addr)["code"]
+        findings = c.scan(addrs=addr, kinds="type_conflict")["findings"]
+        assert not findings and "*values = pair->value" in code
+        assert c.call("separate_stores", addr=addr, sites=[hex(int(addr, 0) + 3)])["unchanged"]
+        c.declare("struct Iterator { Key *keys; Value *values; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_lanes", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Save r14/r15, fetch two independent destination pointers, copy the two lanes.
+code=bytes.fromhex("41 56 41 57 4c 8b 31 4c 8b 79 08 48 8b 02 49 89 06 48 8b 42 08 49 89 07 49 83 c6 08 49 83 c7 08 48 83 c2 10 41 ff c8 75 e2 41 5f 41 5e c3")
+ida_bytes.put_bytes(start,code)
+pos=start
+while pos<start+len(code):
+    size=ida_ua.create_insn(pos)
+    assert size>0
+    pos+=size
+assert ida_funcs.add_func(start,pos)
+assert idc.SetType(start, "void __fastcall copy_lanes(Iterator *it, const Pair *p, unsigned count);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        code = c.call("decompile", addr=addr)["code"]
+        assert "*keys = *p;" in code and "*values =" not in code, code
+        opts = dict(addr=addr, sites=["0x3000000e"])
+        for invalid in (["0x3000000e"] * 2, ["0x3000000e", "0x30000011"]):
+            result = c.server.router.route_request("tools/call", {"name": "separate_stores",
+                "arguments": dict(instance_id=c.instance, addr=addr, sites=invalid, preview=False)})
+            assert result["isError"] and "Internal Error" not in str(result)
+            assert c.call("repair_status", addrs=addr)["rows"][0]["records"] == 0
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and len(preview["rows"][0]["assignments"]) == 2
+        assert c.call("decompile", addr=addr)["code"] == code
+        saved = c.call("separate_stores", preview=False, **opts)
+        assert saved["applied"] and saved["rows"] == preview["rows"]
+        assert c.call("separate_stores", preview=False, **opts)["unchanged"]
+        after = c.call("decompile", addr=addr)["code"]
+        assert "*values =" in after and "*keys = *p;" not in after, after
+        assert not c.scan(addrs=addr, kinds="type_conflict")["findings"]
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == code

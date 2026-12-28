@@ -2476,3 +2476,89 @@ def reconstruct_stack_store(
                 raise IDAError("Store note failed readback")
 
     return _undoable(result, install)
+
+
+def _store_pair(func, site):
+    if ida_ida.inf_get_procname() != "metapc":
+        raise IDAError("Expected x86 or x64 instructions")
+    insns = []
+    pos = site
+    for _ in range(3):
+        ins = ida_ua.insn_t()
+        if (not ida_bytes.is_code(ida_bytes.get_flags(pos))
+                or not ida_funcs.func_contains(func, pos) or not ida_ua.decode_insn(ins, pos)
+                or ins.get_canon_mnem() != "mov"
+                or (insns and (not ida_bytes.is_flow(ida_bytes.get_flags(pos))
+                               or any(True for _ in idautils.CodeRefsTo(pos, False))))):
+            raise IDAError(f"Expected contiguous MOV store/load/store at {site:#x}")
+        insns.append(ins)
+        pos += ins.size
+    first, load, second = insns
+    memory = (ida_ua.o_phrase, ida_ua.o_displ)
+    if (first.ops[0].type not in memory or first.ops[1].type != ida_ua.o_reg
+            or load.ops[0].type != ida_ua.o_reg or load.ops[1].type not in memory
+            or second.ops[0].type not in memory or second.ops[1].type != ida_ua.o_reg
+            or load.ops[0].reg != second.ops[1].reg):
+        raise IDAError("Expected two indirect MOV stores with an intervening load into the second source register")
+    widths = {ida_ua.get_dtype_size(ins.ops[i].dtype) for ins in insns for i in (0, 1)}
+    if len(widths) != 1 or next(iter(widths)) not in (1, 2, 4, 8):
+        raise IDAError("Expected equal scalar store and load widths")
+    return dict(site=hex(site), load=hex(load.ea), second=hex(second.ea), width=widths.pop())
+
+
+@tool
+@idasync
+def separate_stores(
+    addr: str, sites: list[str], preview: bool = True,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+) -> dict:
+    """Preview or persist separate Hex-Rays assignments for incorrectly folded x86/x64 copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
+    from . import ctree_repairs as repairs
+    from .api_formats import _undoable
+
+    if type(preview) is not bool or not isinstance(sites, list) or not 1 <= len(sites) <= 100:
+        raise IDAError("Expected 1..100 exact store sites and a boolean preview")
+    func = api_recovery._entry(parse_address(addr))
+    ea = func.start_ea
+    if any(not isinstance(s, str) or not s.strip() for s in sites):
+        raise IDAError("Expected instruction addresses")
+    records = [_store_pair(func, parse_address(s)) for s in sites]
+    if len({r["site"] for r in records}) != len(records):
+        raise IDAError("Duplicate store site")
+    before = _tree(ea)
+    pending = []
+    for row in records:
+        if repairs.separated(before, row):
+            continue
+        stores = [x.cexpr for x in before.treeitems
+                  if x.op == hx.cot_asg and x.ea == int(row["site"], 0)]
+        if len(stores) != 1 or stores[0].x.type.get_size() != 2 * row["width"]:
+            raise IDAError(f"No double-width assignment at {row['site']}")
+        pending.append(row)
+    result = dict(preview=preview, applied=False, rows=[])
+    if not pending:
+        return dict(result, unchanged=True)
+
+    def verify():
+        fresh = _tree(ea)
+        for row in records:
+            lines = repairs.separated(fresh, row)
+            if not lines:
+                raise IDAError(f"Could not verify both assignments at {row['site']}")
+            result["rows"].append(dict(row, assignments=lines))
+
+    if preview:
+        repairs.install()
+        repairs._store_preview[ea] = pending
+        try:
+            verify()
+        finally:
+            repairs._store_preview.pop(ea, None)
+            hx.mark_cfunc_dirty(ea)
+        return result
+
+    def apply():
+        repairs.save(ea, "separate", pending)
+        verify()
+
+    return _undoable(result, apply)

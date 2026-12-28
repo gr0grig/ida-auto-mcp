@@ -6762,6 +6762,38 @@
     }
   },
   {
+    "name": "separate_stores",
+    "description": "Preview or persist separate Hex-Rays assignments for incorrectly folded x86/x64 copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
+        }
+      },
+      "required": [
+        "addr",
+        "sites"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "server_health",
     "description": "Health/ready probe for MCP server and current IDB state. Returns\n    plugin version, IDA version, SDK adapter, uptime, IDB path, analysis status, Hex-Rays availability and\n    strings cache state.",
     "inputSchema": {

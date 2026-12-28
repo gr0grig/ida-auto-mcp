@@ -1,7 +1,13 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.105
+Version: v1.106
+
+## Separate folded stores
+
+Preview `separate_stores(addr="function", sites=["first_store"])` for x86/x64 copies that Hex-Rays folded into one double-width assignment. Check the original MOV store, load and second store against both returned assignments. Use `preview=false` to persist the change and retain the undo token. The plugin prevents propagation of the second load during decompilation. `repair_status` checks both assignments on reopen. A change to function bytes or chunk boundaries disables the repair.
+
+[Implementation](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) and [live regression](../../../tests/test_log_scenarios_live.py).
 
 ## Folded record stores
 

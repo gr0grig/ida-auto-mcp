@@ -103,6 +103,7 @@ py_context,success,success,tests/test_dialog_regressions.py::test_python_aliases
 py_eval,success,success,tests/test_arm_unwind_gui.py::test_arm_cpp_unwind[atfe-False],tests/test_arm_unwind_gui.py::test_arm_cpp_unwind[atfe-False]
 read_struct,success,success,tests/test_cpp_artifacts_gui.py::test_cpp_artifacts[android-arm64-elf-stripped],tests/test_cpp_artifacts_gui.py::test_cpp_artifacts[android-arm64-elf-stripped]
 read_table,success,success,tests/test_recovery_tools_gui.py::test_layout_tools,tests/test_recovery_tools_gui.py::test_layout_tools
+separate_stores,success,success,tests/test_log_scenarios_live.py::test_separate_native_stores,tests/test_log_scenarios_live.py::test_separate_native_stores
 reconstruct_stack_store,success,success,tests/test_new_tools_headless.py::test_stack_store_batch_is_atomic,tests/test_new_tools_headless.py::test_stack_store_batch_is_atomic
 recovery_stats,success,success,tests/test_recovery_gaps.py::test_16_cumulative_summary,tests/test_recovery_gaps.py::test_16_cumulative_summary
 refresh_caches,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries

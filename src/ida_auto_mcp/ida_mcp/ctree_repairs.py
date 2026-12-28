@@ -38,6 +38,7 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "separate": {"load": str, "second": str, "width": int},
     "virtual": {"table": str},
     "registers": {"name": str, "local": str, "type": str},
     "calls": {"type": str},
@@ -64,6 +65,11 @@ def _checked_records(info):
                 or any(type(record.get(field)) is not typ for field, typ in fields.items())
             ):
                 raise ValueError(f"Invalid {kind} record")
+            if kind == "separate" and not (
+                int(key, 0) < int(record["load"], 0) < int(record["second"], 0) < ida_idaapi.BADADDR
+                and record["width"] in (1, 2, 4, 8)
+            ):
+                raise ValueError("Invalid separated store range")
             if kind == "stores" and (
                 not 0 <= int(record["anchor"], 0) < ida_idaapi.BADADDR or record["width"] not in (1, 2, 4, 8)
             ):
@@ -292,12 +298,52 @@ def _repair(cf, edits):
                 observed.add((kind, key))
 
 
+_store_preview = {}
+
+
+def _separate_loads(mba):
+    entry = mba.entry_ea
+    edits = _read(entry)
+    records = edits.get("separate", {})
+    if records and edits["digest"] != _digest(entry):
+        records = {}
+    preview = _store_preview.get(entry)
+    if not records and not preview:
+        return
+    loads = {int(r["load"], 0): r for r in records.values()}
+    if preview:
+        loads.update({int(r["load"], 0): r for r in preview})
+    for i in range(mba.qty):
+        ins = mba.get_mblock(i).head
+        while ins:
+            if ins.ea in loads and ins.opcode == h.m_ldx and ins.d.size == loads[ins.ea]["width"]:
+                ins.iprops |= h.IPROP_DONT_PROP
+            ins = ins.next
+
+
+def separated(cf, record):
+    """Check store addresses and widths, not the names chosen for temporaries."""
+    sites = {int(record[k], 0) for k in ("site", "second")}
+    found = {}
+    for item in cf.treeitems:
+        if item.ea not in sites or item.op != h.cot_asg:
+            continue
+        lhs = item.cexpr.x
+        if lhs.op not in (h.cot_ptr, h.cot_idx, h.cot_memptr, h.cot_memref):
+            continue
+        if lhs.type.get_size() != record["width"] or item.ea in found:
+            return None
+        found[item.ea] = item.cexpr.dstr()
+    if found.keys() == sites and len(sites) == 2:
+        return [found[site] for site in sorted(sites)]
+
+
 def status(ea):
     from .api_workflow import _tree
 
     edits = _read(ea, strict=True)
     records = [
-        (kind, key) for kind in ("calls", "registers", "stores", "virtual") for key in edits.get(kind, {})
+        (kind, key) for kind in _RECORD_FIELDS for key in edits.get(kind, {})
     ]
     result = dict(
         addr=hex(ea),
@@ -318,7 +364,10 @@ def status(ea):
         _observed[ea] = seen
         try:
             h.mark_cfunc_dirty(ea)
-            _tree(ea)
+            cf = _tree(ea)
+            for key, record in edits.get("separate", {}).items():
+                if separated(cf, record):
+                    seen.add(("separate", key))
         except (IDAError, RuntimeError, ValueError) as exc:
             seen.clear()
             reason = str(exc)
@@ -337,6 +386,10 @@ def install():
         return
 
     class Hooks(h.Hexrays_Hooks):
+        def microcode(self, mba):
+            _separate_loads(mba)
+            return 0
+
         def build_callinfo(self, block, output):
             # Supply the reviewed ABI before argument recovery consumes outgoing stores.
             import ida_nalt
