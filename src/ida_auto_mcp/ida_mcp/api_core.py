@@ -61,6 +61,9 @@ def _observe_cache_changes():
         return
 
     def dirty(*args):
+        publisher = getattr(MCP_SERVER,"_read_generation",None)
+        if publisher is not None:
+            publisher.invalidate()
         MCP_SERVER._scan_epoch = getattr(MCP_SERVER, "_scan_epoch", 0) + 1
         reset_caches()
         return 0

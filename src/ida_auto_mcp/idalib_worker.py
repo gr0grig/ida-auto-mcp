@@ -188,6 +188,8 @@ def main() -> None:
     # --- Import tool package (triggers @tool registration) -------------------
     from ida_auto_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE  # noqa: E402
     from ida_auto_mcp.ida_mcp import ctree_repairs
+    from . import read_generation
+    read_generation.start(MCP_SERVER, args.port, opened_identity[1])
     ctree_repairs.restore()
     from ida_auto_mcp import masked_xor
     if masked_xor.enabled():
@@ -213,6 +215,9 @@ def main() -> None:
         if _closed:
             return
         _closed = True
+        publisher = getattr(MCP_SERVER,"_read_generation",None)
+        if publisher:
+            publisher.close()
         try:
             if _close_verified(idapro, opened_identity):
                 return

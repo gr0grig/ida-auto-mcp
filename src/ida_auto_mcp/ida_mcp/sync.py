@@ -392,6 +392,9 @@ def sync_wrapper(ff, timeout_override: float | None = None):
 
         old_profile = sys.getprofile()
         marker = None
+        publisher = getattr(MCP_SERVER,"_read_generation",None)
+        if publisher is not None:
+            publisher.begin(ff.__name__)
         try:
             if os.name == "nt" and ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
                 from ..identity import publish_operation
@@ -501,6 +504,8 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 with _operations_lock:
                     done.set()
                     _active_operation = None
+                if publisher is not None:
+                    publisher.finish(MCP_SERVER)
                 if marker is not None:
                     marker.close()
                 ida_kernwin.clr_cancelled()
