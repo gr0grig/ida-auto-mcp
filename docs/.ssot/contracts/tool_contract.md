@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.109
+Version: v1.110
+
+## Store width and byte lifetimes
+
+The [store repair](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) supports two additional x64 modes. For a `type_conflict` at a 64-bit MOVNTI instruction rendered as `_mm_stream_si32`, pass `mode="stream64"` and the exact instruction sites. For a byte MOV store fed by overlapping register lifetimes, use `mode="low_byte"` and one site in a leaf function. This mode mirrors the low byte on entry and after definitions. Preview first. Verify both branches, then persist with `preview=false`. Repairs use the IDB and require the plugin on reopen. Check `repair_status` and rerun the scan. [Regression tests](../../../tests/test_log_scenarios_live.py) include a genuine 32-bit store, an overlap with unequal branch values and undo.
 
 ## Numeric member addresses
 

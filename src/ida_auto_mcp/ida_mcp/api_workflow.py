@@ -2511,8 +2511,9 @@ def _store_pair(func, site):
 def separate_stores(
     addr: str, sites: list[str], preview: bool = True,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+    mode: Annotated[str, "pairs, stream64 or low_byte"] = "pairs",
 ) -> dict:
-    """Preview or persist separate Hex-Rays assignments for incorrectly folded x86/x64 copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
+    """Preview or persist x86/x64 store corrections. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
     from . import ctree_repairs as repairs
     from .api_formats import _undoable
 
@@ -2522,13 +2523,45 @@ def separate_stores(
     ea = func.start_ea
     if any(not isinstance(s, str) or not s.strip() for s in sites):
         raise IDAError("Expected instruction addresses")
-    records = [_store_pair(func, parse_address(s)) for s in sites]
+    if mode == "pairs":
+        records = [_store_pair(func, parse_address(s)) for s in sites]
+        check = repairs.separated
+    elif mode == "stream64":
+        records = []
+        for s in sites:
+            site = parse_address(s)
+            if not ida_funcs.func_contains(func, site) or not repairs.is_stream64(site):
+                raise IDAError(f"Expected a 64-bit MOVNTI in this function at {s}")
+            records.append(dict(site=hex(site)))
+        check = repairs.stream_assignment
+    elif mode == "low_byte":
+        site = parse_address(sites[0])
+        if len(sites) != 1 or not ida_funcs.func_contains(func, site) or repairs.byte_source(site) is None:
+            raise IDAError("Expected one x64 MOV store from a byte register")
+        existing = repairs._read(ea, strict=True).get("low_byte", {})
+        if existing and hex(site) not in existing:
+            raise IDAError("A different byte store is already selected")
+        records = [dict(site=hex(site), low_byte=True)]
+        check = repairs.byte_assignment
+    else:
+        raise IDAError("Expected pairs, stream64 or low_byte")
     if len({r["site"] for r in records}) != len(records):
         raise IDAError("Duplicate store site")
     before = _tree(ea)
     pending = []
     for row in records:
-        if repairs.separated(before, row):
+        if check(before, row):
+            continue
+        if mode == "low_byte":
+            if not any("variables would overlap" in (w.text or "") for w in before.get_warnings()):
+                raise IDAError("No overlapping register warning")
+            pending.append(row)
+            continue
+        if mode == "stream64":
+            calls = [x.cexpr for x in before.treeitems if x.op == hx.cot_call and x.ea == int(row["site"], 0)]
+            if len(calls) != 1 or calls[0].x.op != hx.cot_helper or calls[0].x.helper != "_mm_stream_si32":
+                raise IDAError(f"No mismatched MOVNTI helper at {row['site']}")
+            pending.append(row)
             continue
         stores = [x.cexpr for x in before.treeitems
                   if x.op == hx.cot_asg and x.ea == int(row["site"], 0)]
@@ -2542,9 +2575,9 @@ def separate_stores(
     def verify():
         fresh = _tree(ea)
         for row in records:
-            lines = repairs.separated(fresh, row)
+            lines = check(fresh, row)
             if not lines:
-                raise IDAError(f"Could not verify both assignments at {row['site']}")
+                raise IDAError(f"Could not verify corrected stores at {row['site']}")
             result["rows"].append(dict(row, assignments=lines))
 
     if preview:
@@ -2558,7 +2591,7 @@ def separate_stores(
         return result
 
     def apply():
-        repairs.save(ea, "separate", pending)
+        repairs.save(ea, "separate" if mode == "pairs" else mode, pending)
         verify()
 
     return _undoable(result, apply)

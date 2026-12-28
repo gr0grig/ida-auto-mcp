@@ -38,6 +38,8 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "stream64": {},
+    "low_byte": {},
     "separate": {"load": str, "second": str, "width": int},
     "virtual": {"table": str},
     "registers": {"name": str, "local": str, "type": str},
@@ -301,21 +303,143 @@ def _repair(cf, edits):
 _store_preview = {}
 
 
+def is_stream64(site):
+    import ida_ida
+
+    ins = ida_ua.insn_t()
+    return (ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_is_64bit()
+            and ida_bytes.is_code(ida_bytes.get_flags(site))
+            and ida_ua.decode_insn(ins, site) and ins.get_canon_mnem() == "movnti"
+            and ins.ops[0].type in (ida_ua.o_mem, ida_ua.o_phrase, ida_ua.o_displ)
+            and ins.ops[1].type == ida_ua.o_reg
+            and all(ida_ua.get_dtype_size(ins.ops[i].dtype) == 8 for i in (0, 1)))
+
+
+def _stream64(ins):
+    import ida_typeinf as ti
+
+    if (ins.opcode != h.m_call or ins.l.t != h.mop_h or ins.l.helper != "_mm_stream_si32"
+            or ins.d.t != h.mop_f or not is_stream64(ins.ea)):
+        return
+    args = ins.d.f.args
+    if (len(args) != 2 or args[0].size != 8 or not args[0].type.is_ptr()
+            or args[0].type.get_pointed_object().get_size() != 4
+            or args[1].t != h.mop_r or args[1].size != 4):
+        return
+    insn = ida_ua.insn_t()
+    if not ida_ua.decode_insn(insn, ins.ea) or h.reg2mreg(insn.ops[1].reg) != args[1].r:
+        return
+    word = ti.tinfo_t(ti.BTF_INT64)
+    pointer = ti.tinfo_t()
+    if not pointer.create_ptr(word):
+        return
+    args[0].type = pointer
+    args[1].size = 8
+    args[1].type = word
+    ins.l.make_helper("_mm_stream_si64")
+
+
+def stream_assignment(cf, record):
+    ea = int(record["site"], 0)
+    calls = [x.cexpr for x in cf.treeitems if x.ea == ea and x.op == h.cot_call]
+    if len(calls) != 1 or not is_stream64(ea):
+        return
+    call = calls[0]
+    if (call.x.op == h.cot_helper and call.x.helper == "_mm_stream_si64" and len(call.a) == 2
+            and call.a[0].type.is_ptr() and call.a[0].type.get_pointed_object().get_size() == 8
+            and call.a[1].type.get_size() == 8):
+        return [call.dstr()]
+
+
+def byte_source(site):
+    import ida_ida
+
+    ins = ida_ua.insn_t()
+    if (ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_is_64bit()
+            and ida_bytes.is_code(ida_bytes.get_flags(site))
+            and ida_ua.decode_insn(ins, site) and ins.get_canon_mnem() == "mov"
+            and ins.ops[0].type in (ida_ua.o_displ, ida_ua.o_phrase, ida_ua.o_mem)
+            and ins.ops[1].type == ida_ua.o_reg
+            and all(ida_ua.get_dtype_size(ins.ops[i].dtype) == 1 for i in (0, 1))):
+        return h.reg2mreg(ins.ops[1].reg)
+
+
+def _track_byte(mba, site):
+    """Mirror the register at entry and after every definition, including loop edges."""
+    reg = byte_source(site)
+    if reg is None or reg < 0:
+        return
+    writes, reads = [], []
+    head = None
+    for i in range(mba.qty):
+        block = mba.get_mblock(i)
+        ins = block.head
+        while ins:
+            if head is None and ins.ea == mba.entry_ea:
+                head = block, ins
+            if ins.opcode == h.m_ijmp:
+                end = ida_ua.insn_t()
+                if not ida_ua.decode_insn(end, ins.ea) or end.get_canon_mnem() not in ("ret", "retn"):
+                    return
+            if (ins.opcode in (h.m_icall, h.m_ext)
+                    or (ins.opcode == h.m_call and (ins.l.t != h.mop_h or ins.l.helper not in
+                        ("_mm_stream_si32", "_mm_stream_si64", "__faststorefence")))):
+                return
+            if ins.d.t == h.mop_r and ins.d.r <= reg < ins.d.r + ins.d.size:
+                writes.append((block, ins))
+            if (ins.ea == site and ins.opcode == h.m_mov and ins.l.t == h.mop_r
+                    and ins.l.r == reg and ins.l.size == 1):
+                reads.append(ins)
+            ins = ins.next
+    if not head or len(reads) != 1 or not any(ins.d.size == 8 for _, ins in writes):
+        return
+    temp = mba.alloc_kreg(1)
+    if temp < 0:
+        return
+    for block, after in [(head[0], head[1].prev), *writes]:
+        copy = h.minsn_t(after.ea if after else mba.entry_ea)
+        copy.opcode = h.m_mov
+        copy.l.make_reg(reg, 1)
+        copy.d.make_reg(temp, 1)
+        block.insert_into_block(copy, after)
+    reads[0].l.make_reg(temp, 1)
+
+
+def byte_assignment(cf, record):
+    ea = int(record["site"], 0)
+    if byte_source(ea) is None or any("variables would overlap" in (w.text or "") for w in cf.get_warnings()):
+        return
+    stores = [x.cexpr for x in cf.treeitems if x.ea == ea and x.op == h.cot_asg]
+    if (len(stores) == 1 and stores[0].x.op in (h.cot_ptr, h.cot_idx, h.cot_memptr)
+            and stores[0].x.type.get_size() == 1 and stores[0].y.op == h.cot_var
+            and stores[0].y.type.get_size() == 1):
+        return [stores[0].dstr()]
+
+
 def _separate_loads(mba):
     entry = mba.entry_ea
     edits = _read(entry)
     records = edits.get("separate", {})
-    if records and edits["digest"] != _digest(entry):
-        records = {}
+    streams = edits.get("stream64", {})
+    tails = set(edits.get("low_byte", {}))
+    if (records or streams or tails) and edits["digest"] != _digest(entry):
+        records, streams, tails = {}, {}, set()
     preview = _store_preview.get(entry)
-    if not records and not preview:
+    if not records and not streams and not tails and not preview:
         return
     loads = {int(r["load"], 0): r for r in records.values()}
+    stream_sites = {int(key, 0) for key in streams}
     if preview:
-        loads.update({int(r["load"], 0): r for r in preview})
+        loads.update({int(r["load"], 0): r for r in preview if "load" in r})
+        stream_sites.update(int(r["site"], 0) for r in preview if "load" not in r and not r.get("low_byte"))
+        tails.update(r["site"] for r in preview if r.get("low_byte"))
+    if len(tails) == 1:
+        _track_byte(mba, int(next(iter(tails)), 0))
     for i in range(mba.qty):
         ins = mba.get_mblock(i).head
         while ins:
+            if ins.ea in stream_sites:
+                _stream64(ins)
             if ins.ea in loads and ins.opcode == h.m_ldx and ins.d.size == loads[ins.ea]["width"]:
                 ins.iprops |= h.IPROP_DONT_PROP
             ins = ins.next
@@ -365,6 +489,12 @@ def status(ea):
         try:
             h.mark_cfunc_dirty(ea)
             cf = _tree(ea)
+            for key, record in edits.get("low_byte", {}).items():
+                if byte_assignment(cf, record):
+                    seen.add(("low_byte", key))
+            for key, record in edits.get("stream64", {}).items():
+                if stream_assignment(cf, record):
+                    seen.add(("stream64", key))
             for key, record in edits.get("separate", {}).items():
                 if separated(cf, record):
                     seen.add(("separate", key))

@@ -745,3 +745,99 @@ __declspec(dllexport) unsigned named(unsigned *p) {
             assert c.call("union_selection", addr=site, expression_id=expr["expression_id"], member_index=1)["changed"]
         assert "->0" not in c.call("decompile", addr=addr)["code"]
         assert not c.scan(addrs=addr, kinds="field_type")["findings"]
+
+
+def test_movnti_width(build, tmp_path):
+    source = tmp_path / "stream_words.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+assert ida_segment.add_segm(0, 0x30000000, 0x30001000, "stream", "CODE")
+seg = ida_segment.getseg(0x30000000)
+seg.bitness = 2
+seg.update()
+for start, raw, decl in [
+    (0x30000000, "48 0f c3 11 48 0f c3 51 08 c3", "void wide(__int64 *p, __int64 value);"),
+    (0x30000020, "0f c3 11 c3", "void narrow(int *p, int value);"),
+]:
+    code = bytes.fromhex(raw)
+    ida_bytes.put_bytes(start, code)
+    pos = start
+    while pos < start + len(code):
+        size = ida_ua.create_insn(pos)
+        assert size > 0
+        pos += size
+    assert ida_funcs.add_func(start, pos) and idc.SetType(start, decl)
+ida_auto.auto_wait()
+""")
+        wide, narrow = "0x30000000", "0x30000020"
+        def scan(addr):
+            return c.scan(addrs=addr, kinds="type_conflict")["findings"]
+        original = c.call("decompile", addr=wide)["code"]
+        assert not scan(narrow)
+        assert "_mm_stream_si32" in c.call("decompile", addr=narrow)["code"]
+        hits = [x["ea"] for x in scan(wide) if "MOVNTI" in x["evidence"]]
+        assert len(hits) == 2, original
+        opts = dict(addr=wide, sites=hits, mode="stream64")
+        for bad in (dict(addr=narrow, sites=[narrow]), dict(sites=[hits[0], narrow]),
+                    dict(sites=hits[:1]*2), dict(mode="bad")):
+            result = c.server.router.route_request("tools/call", {"name": "separate_stores",
+                "arguments": dict(opts, instance_id=c.instance, preview=False, **bad)})
+            assert result["isError"] and "Internal Error" not in str(result)
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and len(preview["rows"]) == 2
+        assert c.call("decompile", addr=wide)["code"] == original
+        saved = c.call("separate_stores", **opts, preview=False)
+        assert saved["applied"] and saved["rows"] == preview["rows"]
+        assert c.call("separate_stores", **opts)["unchanged"]
+        assert c.call("decompile", addr=wide)["code"].count("_mm_stream_si64") == 2
+        assert not scan(wide)
+        assert c.call("repair_status", addrs=wide)["rows"][0]["active"] == 2
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=wide)["code"] == original
+
+
+def test_store_byte_lifetime(build, tmp_path):
+    source = tmp_path / "tail.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "tail", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Initial DL on short path. On the other path use a new RDX with a different low byte.
+code = bytes.fromhex("4d 85 c0 74 0e 48 0f b6 d2 48 69 d2 02 01 00 00 48 89 11 88 51 08 c3")
+ida_bytes.put_bytes(start, code)
+pos = start
+while pos < start + len(code):
+    size = ida_ua.create_insn(pos)
+    assert size > 0
+    pos += size
+assert ida_funcs.add_func(start, pos) and idc.SetType(start, "void tail(char *p, int fill, __int64 count);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, sites=["0x30000013"], mode="low_byte")
+        before = c.call("decompile", addr=addr)["code"]
+        def warnings():
+            return [x for x in c.scan(addrs=addr, kinds="warning")["findings"] if "would overlap" in x["evidence"]]
+        assert warnings(), before
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and c.call("decompile", addr=addr)["code"] == before
+        result = c.call("separate_stores", **opts, preview=False)
+        after = c.call("decompile", addr=addr)["code"]
+        assert result["applied"] and not warnings(), after
+        import re
+        # The wide path changes the low byte. Both definitions must reach the final store.
+        byte = re.search(r"\b(\w+) = fill;", after)
+        assert byte, after
+        sources = re.findall(r"\b" + byte.group(1) + r" = (\w+);", after)
+        assert len(sources) == 2 and sources[1] != "fill", after
+        assert after.count("= " + byte.group(1) + ";") == 1, after
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == before
