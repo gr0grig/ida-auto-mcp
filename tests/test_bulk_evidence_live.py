@@ -492,3 +492,42 @@ def test_evidence_protected_placeholders(build):
         result = observe(include_placeholders=True)
         assert {r[1] for r in result["rows"] if r[0] in result["protected_ids"]} == {"a1", "a77"}
         assert "count" not in [r[1] for r in result["rows"]]
+
+
+def test_compact_local_evidence_compares_hidden_fields(build):
+    with live_session(build("decomp_scan")) as c:
+        addr = c.exports["raw_record"]
+        opts = dict(addrs=addr, all_locals=True, include_placeholders=True, max_output_chars=0)
+        full = c.call("local_evidence", **opts)
+        assert not full["partial"] and full["functions"][addr]["rows"]
+        for detail, size in (("assignments", 4), ("bindings", 3)):
+            page = c.call("local_evidence", detail=detail, **opts)
+            reference = full["functions"][addr]
+            reduced = dict(reference, rows=[row[:size] for row in reference["rows"]])
+            del reduced["lines"]
+            assert page["columns"] == full["columns"][:size]
+            assert page["functions"][addr] == reduced
+        reject(c, "local_evidence", addrs=addr, detail="invalid")
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_bulk as m
+m._original_rows = m._local_rows
+m._reads = 0
+def drift(*args):
+    fields = m._original_rows(*args)
+    m._reads += 1
+    if m._reads == 2:
+        fields["rows"][0][5].append([42, "changed field"])
+    return fields
+m._local_rows = drift
+""")
+        try:
+            page = c.call("local_evidence", detail="bindings", **opts)
+            assert page["partial"] and not page["functions"] and page["checked"] == 0
+            second = page["unstable_functions"][addr][1]
+            assert second["projection"]["rows"][0][5][-1] == [42, "changed field"]
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_bulk as m
+m._local_rows = m._original_rows
+del m._original_rows, m._reads
+""")

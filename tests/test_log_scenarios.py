@@ -76,6 +76,9 @@ def test_catalogue_review_limits(tmp_registry):
     from ida_auto_mcp.server import IdaAutoMcpServer
     srv = IdaAutoMcpServer(tmp_registry.registry_path)
     tools = srv.server.registry.methods["tools/list"]()["tools"]
+    local = next(t for t in tools if t["name"] == "local_evidence")
+    detail = local["inputSchema"]["properties"]["detail"]
+    assert detail["type"] == "string" and detail["enum"] == ["full", "assignments", "bindings"]
     schema = next(t for t in tools if t["name"] == "review_batch")
     for field in ("items", "reconfirm"):
         prop = schema["inputSchema"]["properties"][field]

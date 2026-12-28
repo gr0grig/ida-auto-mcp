@@ -866,7 +866,7 @@ class McpServer:
             schema = self._type_to_json_schema(args[0])
             for hint in args[1:-1]:
                 if isinstance(hint, dict):
-                    for key in ("minItems", "maxItems"):
+                    for key in ("minItems", "maxItems", "enum"):
                         if key in hint:
                             schema[key] = hint[key]
             return {**schema, "description": str(args[-1])}
