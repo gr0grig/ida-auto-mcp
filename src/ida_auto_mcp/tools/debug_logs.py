@@ -167,7 +167,10 @@ def _failed(reply, tool=None):
         elif isinstance(item, dict):
             if (item.get("ok") is False or item.get("error") or item.get("errors")
                     or item.get("timed_out") or item.get("stderr") or item.get("failed")
-                    or item.get("isError") or (item is body and item.get("unstable_functions"))):
+                    or item.get("isError") or (item is body and item.get("unstable_functions"))
+                    or (item is body and item.get("truncated") and
+                        (item.get("errors_total") or item.get("unstable_functions_total")
+                         or item.get("imprint_errors_total")))):
                 return True
             recovered = (item is verified and item.get("ok") is True
                          and type(item.get("attempts")) is int and item["attempts"] > 1)

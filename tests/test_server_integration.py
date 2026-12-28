@@ -379,3 +379,34 @@ def test_catalogue_ignores_malformed_extension(server):
         assert server._discover_ida_tools({"port": 1234}) == [{"name": "valid"}]
         connect.assert_called_once_with("127.0.0.1", 1234, timeout=2.0)
         conn.close.assert_called_once()
+
+
+@pytest.mark.parametrize("existing,limit,expected", [(True, 0, 0), (False, 0, 1), (False, 5000, 1)])
+def test_serialize_response_only_once(server, existing, limit, expected):
+    from ida_auto_mcp import server as module
+    iid = server.registry.register(pid=1, port=9999, idb_path="/serialize.i64")
+    value = {"data": "Привет 🌎" * 50}
+    reply = {"structuredContent": value}
+    if existing:
+        reply["content"] = [{"type": "text", "text": json.dumps(value)}]
+    with patch.object(server.router, "route_request", return_value=reply), \
+         patch.object(module, "_json_text", wraps=module._json_text) as serialize:
+        result = _call(server, "tools/call", {"name": "some_ida_tool", "arguments": {
+            "instance_id": iid, "max_output_chars": limit}})["result"]
+        assert result["structuredContent"] == json.loads(result["content"][0]["text"]) == value
+        assert sum(c.args[0] == value for c in serialize.call_args_list) == expected
+
+
+def test_truncated_diagnostic_keeps_failure_counts(server):
+    from ida_auto_mcp.tools.debug_logs import _failed
+    iid = server.registry.register(pid=1, port=9999, idb_path="/unstable.i64")
+    body = dict(checked=3, errors=["x" * 5000], unstable_functions={"a": [], "b": []},
+                imprint={"errors": [{"addr": "a"}]}, timed_out=True)
+    with patch.object(server.router, "route_request", return_value={"structuredContent": body}):
+        result = _call(server, "tools/call", {"name": "pseudocode_check", "arguments": {
+            "instance_id": iid, "max_output_chars": 600}})["result"]
+    brief = result["structuredContent"]
+    assert brief["truncated"] and brief["timed_out"] and brief["errors_total"] == 1
+    assert brief["unstable_functions_total"] == 2 and brief["imprint_errors_total"] == 1
+    for field in ("errors_total", "unstable_functions_total", "imprint_errors_total"):
+        assert _failed({"result": {"structuredContent": {"truncated": True, field: 1}}})

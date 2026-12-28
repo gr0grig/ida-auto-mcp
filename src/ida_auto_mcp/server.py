@@ -777,9 +777,12 @@ class IdaAutoMcpServer:
                     self.central.observe(owner_id, owners.get(owner_id), structured)
                 structured = _coerce_structured_for_schema(name, structured)
 
-                # If IDA didn't provide content, generate a readable one.
+                # Serialize at most once. Unlimited replies with existing text
+                # already carry both wire representations.
+                structured_text = None
                 if not content:
-                    content = [{"type": "text", "text": _json_text(structured)}]
+                    structured_text = _json_text(structured)
+                    content = [{"type": "text", "text": structured_text}]
 
                 # Results from a still-analysing IDB are silently partial. A
                 # description telling the caller to gate on analysis_wait() only
@@ -813,12 +816,10 @@ class IdaAutoMcpServer:
                         "isError": True,
                     }
 
-                # Serialize structured for size checks
-                structured_text = _json_text(structured)
-                total_chars = len(structured_text)
-
-                # Check if truncation needed (max_output=0 means unlimited)
-                if max_output > 0 and total_chars > max_output:
+                if max_output > 0 and structured_text is None:
+                    structured_text = _json_text(structured)
+                if max_output > 0 and len(structured_text) > max_output:
+                    total_chars = len(structured_text)
                     # Cache full response text for humans (get_cached_output)
                     cache = get_cache()
                     cache_id = cache.store(structured_text, tool_name=name, instance_id=owner_id,
@@ -853,6 +854,17 @@ class IdaAutoMcpServer:
                     else:
                         summary = _write_summary(name, structured, max_output, cache_id)
                     if summary is not None:
+                        if (isinstance(summary, dict) and isinstance(structured, dict)
+                                and name in {"pseudocode_check", "decomp_scan", "local_evidence", "metadata_snapshot",
+                                             "function_scope", "global_audit", "stack_field_audit", "type_catalog"}):
+                            # Do not let truncation hide a failed or unstable observation.
+                            for key in ("errors", "unstable_functions"):
+                                if structured.get(key):
+                                    summary[key + "_total"] = len(structured[key])
+                            if structured.get("timed_out"):
+                                summary["timed_out"] = True
+                            if isinstance(structured.get("imprint"), dict) and structured["imprint"].get("errors"):
+                                summary["imprint_errors_total"] = len(structured["imprint"]["errors"])
                         return {"content": [{"type": "text", "text": _json_text(summary)}] + analysis_note,
                                 "structuredContent": summary, "isError": False}
                     preview_structured = _schema_preserving_preview(structured, max_output)

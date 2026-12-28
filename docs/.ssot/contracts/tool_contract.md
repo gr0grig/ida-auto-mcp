@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.85
+Version: v1.86
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -232,3 +232,7 @@ The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source prof
 ### Related declaration blocks
 
 [declare_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `atomic=true` to validate all final layouts in one undo transaction. A failure marks every block unsuccessful. Check `rolled_back` before retrying. Class preservation that requires a separate undo point remains per-block. [Tests](../../../tests/test_log_scenarios_live.py) verify layout failures, parser errors and dependent types.
+
+### Truncated diagnostic replies
+
+[The router](../../../src/ida_auto_mcp/server.py) preserves nonempty error and instability counts in compact diagnostic summaries. Check `errors_total`, `unstable_functions_total`, `imprint_errors_total` and `timed_out` before reading the complete response at offset zero. Unlimited output avoids a redundant size calculation. See [integration tests](../../../tests/test_server_integration.py).
