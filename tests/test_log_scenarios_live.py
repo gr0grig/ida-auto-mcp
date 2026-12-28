@@ -960,6 +960,9 @@ records = json.loads(nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, 
 assert "name_signature" not in records[{keys[0]!r}]
 assert records[{keys[1]!r}]["name_signature"]
 """)
+        findings = c.scan(addrs=[caller, related], kinds=["placeholder_name", "argument_name"],
+                          include_reviewed=True)["findings"]
+        assert {x.get("review_id") for x in findings if x.get("review_state") == "reviewed"} == set(keys)
         assert c.call("review_batch", reconfirm=keys)["saved"] == 2
         c.edit("set_type", edits={"kind": "function", "addr": related,
                                   "signature": "int __cdecl sample(int first, int second, int third)"})

@@ -54,8 +54,11 @@ def _records():
 
 def _save(records):
     node = ida_netnode.netnode(_NODE, 0, True)
-    if not node.setblob(json.dumps(records, ensure_ascii=False).encode("utf-8"), 0, "R"):
+    payload = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if not node.setblob(payload, 0, "R"):
         raise IDAError("Could not save finding reviews in this database")
+    if node.getblob(0, "R") != payload:
+        raise IDAError("Finding review readback failed. Verify saved reviews before retrying.")
     if not node.altval(0):
         node.altset(0, 1)
         if not node.altval(0):
@@ -322,7 +325,10 @@ class ReviewFilter:
     def __init__(self, include_reviewed):
         self.records = _records()
         self.include_reviewed = include_reviewed
-        self.cache = {}
+        # A related function can be fingerprinted before its own finding.
+        # Index every saved name signature before visiting any ctree.
+        name_entries = set()
+        self.cache = {"name_entries": name_entries}
         self.omitted = 0
         self.legacy_reopened = 0
         self.legacy_unverified = 0
@@ -331,6 +337,8 @@ class ReviewFilter:
         self._by_scope = None
         for record in self.records.values():
             old = record["finding"]
+            if record.get("name_signature") and old.get("function"):
+                name_entries.add(int(old["function"], 16))
             if (old.get("rule") in {"local_name", "argument_name"} and old.get("function")
                     and record.get("components") and not record.get("name_signature")):
                 self.cache.setdefault(("prior_arrays", int(old["function"], 16)), []).append(record)

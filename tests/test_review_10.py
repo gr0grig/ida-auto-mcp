@@ -1105,3 +1105,38 @@ def test_review_snapshot_compares_exact_bytes_and_respects_migration():
     assert decode.cache_info().currsize == 1 and decode.cache_info().misses == 4
     data["current"] = None
     assert read() == {"b": 3}
+
+
+def test_review_filter_indexes_only_persisted_name_signatures():
+    records = {
+        "caller": dict(finding=dict(function="0x1", rule="warning"), related=[2]),
+        "callee": dict(finding=dict(function="0x2", rule="argument_name"), name_signature="abc"),
+        "legacy": dict(finding=dict(function="0x3", rule="local_name"), components={"x": "y"}),
+    }
+    make = _worker_function("api_reviews.py", "ReviewFilter", {"_records": lambda: records})
+    first = make(False)
+    assert first.cache["name_entries"] == {2}
+    assert first.cache["prior_arrays", 3] == [records["legacy"]]
+    records.pop("callee")
+    assert make(True).cache["name_entries"] == set()
+
+
+def test_review_save_checks_exact_utf8_bytes_before_migration():
+    import json
+    from unittest.mock import Mock
+    node = Mock()
+    node.altval.side_effect = [0, 1]
+    module = Mock()
+    module.netnode.return_value = node
+    save = _worker_function("api_reviews.py", "_save", dict(
+        ida_netnode=module, _NODE="fixture", json=json, IDAError=ValueError))
+    records = {"1": {"note": "Пример 🔎"}}
+    payload = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode()
+    node.getblob.return_value = payload[:-1]
+    with pytest.raises(ValueError, match="readback"):
+        save(records)
+    node.altset.assert_not_called()
+    node.getblob.return_value = payload
+    save(records)
+    node.setblob.assert_called_with(payload, 0, "R")
+    node.altset.assert_called_once_with(0, 1)
