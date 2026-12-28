@@ -709,3 +709,56 @@ del m._original_digest
         page = scan()
         assert not page["errors"] and not page["unstable_functions"]
         assert list(page["ctree_digests"]) == [addr]
+
+
+def test_local_fallback_verified_tree(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        addresses = [c.exports["sample0"], c.exports["sample1"]]
+        groups = [edits_for(c, ea)[:3] for ea in addresses]
+        edits = [dict(e, preview=True) for group in groups for e in group]
+
+        def state():
+            return [c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+                    for ea in addresses]
+
+        before = state()
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_types as types
+types._original_decompile = types.decompile_checked
+types._calls = []
+def counted(ea, **kwargs):
+    types._calls.append((ea, kwargs.get('fresh')))
+    return types._original_decompile(ea, **kwargs)
+types.decompile_checked = counted
+""")
+        try:
+            result = c.call("set_type", edits=edits, max_output_chars=0)
+            rows = result["result"] if isinstance(result, dict) else result
+            assert len(rows) == 6 and all(x["ok"] and x["rolled_back"] for x in rows), rows
+            assert [x["local_id"] for x in rows] == [e["local_id"] for e in edits]
+            read_calls = """from ida_auto_mcp.ida_mcp import api_types as types
+import json
+print(json.dumps(types._calls))
+types._calls.clear()
+"""
+            calls = json.loads(c.python(read_calls))
+            # One binding, first read and three fresh post-write checks per function.
+            assert len(calls) == 10 and all(fresh for _, fresh in calls), calls
+            assert sorted(sum(a == ea for a, _ in calls) for ea in {a for a, _ in calls}) == [5, 5]
+            failed = c.call("set_type", edits=[edits[0], dict(edits[1], expected_type="wrong"),
+                                               edits[2]], max_output_chars=0)
+            rows = failed["result"] if isinstance(failed, dict) else failed
+            assert len(rows) == 3 and all(not row["ok"] and row["rolled_back"] for row in rows)
+            assert "expected_type" in rows[1]["error"]
+            # The failed selector must break reuse between the two valid edits.
+            calls = json.loads(c.python(read_calls))
+            # Single-function preflight tries the fast plan first, then binds
+            # again for fallback. Each valid edit needs a read and a check.
+            assert len(calls) == 2 + 2 * 2 and all(fresh for _, fresh in calls), calls
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_types as types
+types.decompile_checked = types._original_decompile
+del types._calls, types._original_decompile
+""")
+        assert state() == before

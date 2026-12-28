@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.103
+Version: v1.104
+
+## Sequential local type edits
+
+[set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) verifies each sequential write against a fresh decompilation. In a local-only request with baseline checks, the next edit to the same function can use this verified tree for selector resolution. A failed edit, function change, argument synchronization or separate stack transaction breaks reuse. The tree never crosses requests. [Regression tests](../../../tests/test_recovery_performance.py) count fresh decompilations and check rollback on stale input.
 
 ## Repeated review writes
 

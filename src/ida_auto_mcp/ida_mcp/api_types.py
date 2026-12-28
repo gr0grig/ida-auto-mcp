@@ -973,9 +973,15 @@ def _requested_local_type(edit, var):
     return tif
 
 
-def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=None):
-    cf = decompile_checked(ea, fresh=True)
-    cf.get_pseudocode()
+def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=None, verified=None):
+    # Only the immediately preceding successful edit in this call can supply
+    # its fresh post-write tree. Consume it before resolving any selectors.
+    cf = verified.pop(ea, None) if verified is not None else None
+    if verified is not None:
+        verified.clear()
+    if cf is None:
+        cf = decompile_checked(ea, fresh=True)
+        cf.get_pseudocode()
     if baseline is None:
         var = _resolve_local(ea, cf, edit)
         tif = _requested_local_type(edit, var)
@@ -1002,10 +1008,10 @@ def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=No
         if not state["applied"]:
             return dict(edit=edit, ok=False, error=state["reason"], rolled_back=state["rolled_back"])
         return dict(result, undo_token=state["undo_token"])
-    return _apply_local_type(ea, edit, cf, var, tif, resize_allowed=protected)
+    return _apply_local_type(ea, edit, cf, var, tif, resize_allowed=protected, verified=verified)
 
 
-def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
+def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
     name_before = var.name
     saved = ida_hexrays.lvar_saved_info_t()
     saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
@@ -1111,7 +1117,10 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed):
                 raise ValueError(f"Frame gap at {start:#x} was lost")
         key, name, actual_type = local_id(ea, current[0]), current[0].name, str(current[0].type())
         observed = {}
+        reusable = verified is not None and not current[0].is_arg_var
         sync = _sync_arguments(fresh, current, observed=observed)
+        if reusable and not sync:
+            verified[ea] = fresh
         return {"edit": edit, **({"frame_gap": padding} if padding else {}), "ok": True, "error": None, "type": actual_type,
                 "local_id": key, "name_before": name_before,
                 "name_after": observed.get(key, name), **sync}
@@ -2188,7 +2197,10 @@ def _edit_types(edits, *, in_transaction=False, results=None):
     bound = _bind_local_edits(edits, baselines)
     local_only = bool(baselines) and all(map(_is_local_edit, edits))
     updated_functions = set()
+    verified = {} if local_only else None
     for i, edit in enumerate(edits):
+        if verified is not None and (i == 0 or not results[-1].get("ok")):
+            verified.clear()
         if in_transaction:
             check_type_budget()
             operation_progress(edit.get("addr"), phase="edit", edit_index=i, edits_total=len(edits),
@@ -2416,7 +2428,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 ea = func.start_ea
                 baseline = baselines.get(i) if local_only and ea in updated_functions else None
                 result = _set_local_type(ea, resolved, guard_frame=not in_transaction,
-                                         protected=in_transaction, baseline=baseline)
+                                         protected=in_transaction, baseline=baseline, verified=verified)
                 if result.get("ok"):
                     updated_functions.add(ea)
                 results.append(dict(result, edit=edit))
