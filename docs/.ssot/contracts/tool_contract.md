@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.83
+Version: v1.84
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -228,3 +228,7 @@ The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source prof
 ### Single-function review batches
 
 [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) accepts one of `items`, `reconfirm` or `function_items`. The latter accepts 1–500 findings with a single explicit function entry. Mixed entries are rejected even in partial mode. The same matching and persistence checks apply to all sizes. Reference hashes are shared only within the current inspection. See [headless regression](../../../tests/test_log_scenarios_live.py).
+
+### Related declaration blocks
+
+[declare_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `atomic=true` to validate all final layouts in one undo transaction. A failure marks every block unsuccessful. Check `rolled_back` before retrying. Class preservation that requires a separate undo point remains per-block. [Tests](../../../tests/test_log_scenarios_live.py) verify layout failures, parser errors and dependent types.

@@ -159,6 +159,7 @@ def declare_type(
     replace_cppobj: Annotated[bool, "Allow redeclaring an existing __cppobj with a named vtable. May reset its slots."] = False,
     preserve_vtables: Annotated[bool,"Guard a __cppobj redeclaration by saving, restoring and verifying associated named tables under an undo point"] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
+    atomic: Annotated[bool, "One undo point for the batch. Verify final layouts together and roll back all blocks on any failure. Incompatible with preserve_vtables for __cppobj."] = False,
 ) -> list[dict]:
     """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
@@ -180,6 +181,32 @@ def declare_type(
     if checks is not None and len(checks) != len(decls):
         raise IDAError("Provide one layout check per input block")
     results = []
+    if atomic and decls:
+        if preserve_vtables and any("__cppobj" in decl for decl in decls):
+            raise IDAError("Atomic batches cannot nest preserve_vtables transactions")
+
+        def apply_all():
+            results.extend(_parse_declarations(decls, language, checks, replace_cppobj, preserve_vtables))
+            if len(results) != len(decls):
+                raise IDAError("Unexpected number of declaration results")
+            for i, row in enumerate(results):
+                row["block"] = i
+                if not row.get("ok"):
+                    raise IDAError(f"Declaration block {i} failed")
+
+        state = _undoable({}, apply_all)
+        if state["applied"]:
+            return results
+        failed = []
+        for i, decl in enumerate(decls):
+            row = results[i] if i < len(results) else {}
+            error = row.get("error") or state["reason"]
+            if state["rolled_back"]:
+                error = error.replace(" Earlier declarations may have been installed.", "")
+            failed.append(dict(row, decl=decl, block=i, ok=False, error=error,
+                               rolled_back=state["rolled_back"]))
+        return failed
+
     for i, decl in enumerate(decls):
         check = checks[i] if checks else None
         row = dict(decl=decl, block=i)

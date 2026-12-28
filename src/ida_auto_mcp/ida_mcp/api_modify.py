@@ -566,12 +566,14 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
     cf.get_pseudocode()
     variables = {}
     names = {}
-    visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == h.cot_var}
-    hidden = set()
+    # Only unnamed non-arguments require a visibility proof. Traversing the
+    # whole ctree for ordinary named targets dominates large batches.
+    visible = None
+    unnamed = {}
     for pos, var in enumerate(cf.get_lvars()):
-        if not var.is_arg_var and not var.name and pos not in visible:
-            hidden.add(local_id(ea, var))
         key = local_id(ea, var)
+        if not var.is_arg_var and not var.name:
+            unnamed[key] = pos
         variables[key] = var if key not in variables else None
         if var.name:
             names[var.name] = key if var.name not in names else None
@@ -597,9 +599,12 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
         except ValueError as exc:
             row.update(error=str(exc), candidates=[])
             continue
-        if key in hidden and new:
-            row.update(error="Unnamed local is not visible in pseudocode. Use saved_local_names for storage only.")
-            continue
+        if key in unnamed and new:
+            if visible is None:
+                visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == h.cot_var}
+            if unnamed[key] not in visible:
+                row.update(error="Unnamed local is not visible in pseudocode. Use saved_local_names for storage only.")
+                continue
         if not isinstance(new, str) or has_subscript_in_name(new):
             row.update(error="A local name cannot contain square brackets. Use set_type for an array.")
             continue

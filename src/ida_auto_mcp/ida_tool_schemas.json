@@ -1573,6 +1573,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900). Set explicitly for large jobs."
+        },
+        "atomic": {
+          "type": "boolean",
+          "description": "One undo point for the batch. Verify final layouts together and roll back all blocks on any failure. Incompatible with preserve_vtables for __cppobj."
         }
       },
       "required": [

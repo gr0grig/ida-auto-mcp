@@ -160,3 +160,27 @@ for i in range(170):
         result = c.call("review_batch", function_items=items, max_output_chars=0)
         assert result["saved"] == len({r["review_id"] for r in result["reviews"]}) == 170
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
+
+
+def test_atomic_declaration_checks_and_rollback(build):
+    with live_session(build("decomp_callsite")) as c:
+        decls = ["struct BatchPoint { int x, y; };", "struct BatchLine { BatchPoint a, b; };"]
+        layouts = [dict(name="BatchPoint", size=8), dict(name="BatchLine", size=16, offsets={"b": 8})]
+        def present(name):
+            return c.python(f"import ida_typeinf as ti\nprint(int(ti.tinfo_t().get_named_type(None, '{name}')))").strip()
+
+        assert present("BatchPoint") == "0"
+        for blocks, checks in [(decls, [layouts[0], dict(layouts[1], size=20)]),
+                               ([decls[0], "struct Bad { int ; ; ??? };"], [layouts[0], {}])]:
+            result = c.call("declare_type", decls=blocks, expected_layouts=checks, atomic=True)
+            assert len(result) == 2 and all(not row["ok"] and row["rolled_back"] for row in result), result
+            assert present("BatchPoint") == present("BatchLine") == "0"
+
+        good = c.call("declare_type", decls=decls, expected_layouts=layouts, atomic=True)
+        assert [row["block"] for row in good] == [0, 1]
+        assert all(row["ok"] and not row["layout"]["mismatches"] for row in good)
+        assert present("BatchPoint") == present("BatchLine") == "1"
+        reverted = c.call("declare_type", decls=["struct BatchPoint { int x; };", decls[1]],
+                          expected_layouts=layouts, atomic=True)
+        assert all(not row["ok"] and row["rolled_back"] for row in reverted)
+        assert c.python("import ida_typeinf as ti\nt=ti.tinfo_t()\nassert t.get_named_type(None,'BatchPoint')\nprint(t.get_size())").strip() == "8"
