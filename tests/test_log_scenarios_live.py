@@ -922,3 +922,27 @@ ida_auto.auto_wait()
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == original
+
+
+def test_mixed_review_batch_keeps_related_name_signatures(build):
+    with live_session(build("decomp_callsite")) as c:
+        caller, related = c.exports["one_value"], c.exports["three_values"]
+        c.python(f"assert ida_name.set_name({caller}, 'unknown_libname_17')")
+        marker, = c.scan(addrs=caller, kinds="placeholder_name")["findings"]
+        names = c.scan(addrs=related, kinds="argument_name")["findings"]
+        assert names
+        items = [dict(marker, note="Reviewed caller", related_addrs=[related]),
+                 dict(names[0], note="Reviewed argument")]
+        keys = [r["review_id"] for r in c.call("review_batch", items=items)["reviews"]]
+        assert len(keys) == 2
+        c.python(f"""
+import ida_netnode as nn, json
+records = json.loads(nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R"))
+assert "name_signature" not in records[{keys[0]!r}]
+assert records[{keys[1]!r}]["name_signature"]
+""")
+        assert c.call("review_batch", reconfirm=keys)["saved"] == 2
+        c.edit("set_type", edits={"kind": "function", "addr": related,
+                                  "signature": "int __cdecl sample(int first, int second, int third)"})
+        row, = c.scan(addrs=caller, kinds="placeholder_name")["findings"]
+        assert row["review_state"] == "reopened"

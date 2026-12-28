@@ -269,7 +269,8 @@ def _entity(ea, detailed, cache, legacy=False):
             state.append({k: hashlib.sha256(v).hexdigest() for k, v in sections.items()
                           if legacy or k != "pseudocode"})
             if not legacy:
-                cache["bindings", start] = _name_bindings(cf, state)
+                if "name_entries" not in cache or start in cache["name_entries"]:
+                    cache["bindings", start] = _name_bindings(cf, state)
             prior = cache.get(("prior_arrays", start))
             if prior and not legacy:
                 variant = _previous_array_view(cf, sections["locals"], state, prior)
@@ -556,6 +557,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 mapped.add(a)
         prepared.append((entry, ea, rule, item, note.strip(), related))
 
+    # Compute this across the entire batch before processing related functions.
+    # Only name signatures consume the second pass over ctree object bindings.
+    cache["name_entries"] = {entry for entry, rules in grouped.items()
+                             if rules & {"local_name", "argument_name"}}
     scanned = {}
     for entry, rules in grouped.items():
         scan = Inspection(ida_funcs.get_func(entry), rules, rules)

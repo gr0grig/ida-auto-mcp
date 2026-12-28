@@ -724,7 +724,10 @@ def test_null_layout_only_ignored_for_pointer_literal_in_review(monkeypatch):
         if access:
             items.append(Obj(is_expr=lambda: True, cexpr=Obj(op=access, x=item.cexpr, type=None)))
         cf = Obj(type="void ()", entry_ea=8, treeitems=items, get_lvars=lambda: [var] if local else [])
-        return snapshot(cf, {}, explicit_callees=review)["layouts"]
+        sections = snapshot(cf, {}, explicit_callees=review)
+        assert ("pseudocode" in sections) == (not review)
+        assert {"prototype", "calls", "locals", "layouts", "warnings"} <= sections.keys()
+        return sections["layouts"]
     assert capture() == {}
     assert capture(review=False) == capture(op=hx.cot_cast) == capture(value=1) == {"T": [4]}
     assert capture(local=True) == {"T": [4]}

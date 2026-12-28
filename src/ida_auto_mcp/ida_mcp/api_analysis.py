@@ -1727,7 +1727,11 @@ def _snapshot_function(cf, layout_cache, *, explicit_callees=False):
                 declared = None
             calls.setdefault(hex(expr.ea), []).append([str(target.type), declared])
     sections = {"prototype": str(cf.type), "locals": locals_, "layouts": layouts,
-                "calls": calls, "warnings": _function_warnings(cf), "pseudocode": str(cf)}
+                "calls": calls, "warnings": _function_warnings(cf)}
+    # Current review fingerprints explicitly exclude rendered text. Preserve
+    # it for legacy fingerprints and analysis_snapshot comparisons.
+    if not explicit_callees:
+        sections["pseudocode"] = str(cf)
     return {name: _pack_snapshot(value) for name, value in sections.items()}
 
 
