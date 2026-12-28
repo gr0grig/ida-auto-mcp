@@ -6458,6 +6458,10 @@
           "minItems": 1,
           "maxItems": 500,
           "description": "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."
+        },
+        "failures_only": {
+          "type": "boolean",
+          "description": "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."
         }
       },
       "required": []

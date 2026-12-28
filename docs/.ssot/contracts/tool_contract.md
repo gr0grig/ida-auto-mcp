@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.98
+Version: v1.99
 
 ## Union expressions at indirect calls
 
@@ -21,7 +21,7 @@ On x86-64, `decomp_scan` recognizes the zero-extended RAX, RBX, RCX and RDX resu
 
 ## Batch review matching
 
-Within one request, `review_batch` indexes repeated findings by function, address, rule and the supplied subject or evidence. Duplicate matches remain ambiguous. Reconfirmation and stale previews retain the complete original candidate set. No match index survives the request.
+Within one request, `review_batch` indexes repeated findings by function, address, rule and the supplied subject or evidence. Duplicate matches remain ambiguous. Reconfirmation and stale previews retain the complete original candidate set. No match index survives the request. The [review handler](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) resolves each distinct function address and checks each related mapping once per batch. If both `ea` and `addr` appear they must agree. Non-null `subject` and `evidence` must be strings and non-null `related_addrs` must be an array of addresses. Malformed fields abort the entire batch even with `partial=true`. Set `failures_only=true` to receive `saved`, `skipped`, `total` and a `reviews` array containing only skipped rows with their original indexes. Leave it off when you need review IDs. It cannot be combined with `verbose=true`.
 
 ## Windows session lifetime
 

@@ -156,12 +156,28 @@ for i in range(170):
         reject(function_items=items, reconfirm=["invalid"])
         reject(function_items=items * 3)
         reject(function_items=[dict(items[0], function="0x30000001")])
+        for changes in (dict(evidence=False), dict(subject=[]), dict(related_addrs=""),
+                        dict(related_addrs=[True]), dict(rule=[]), dict(function=False),
+                        dict(ea=False), dict(addr="0x30000001")):
+            invalid = [items[1], dict(items[0], **changes)]
+            reject(items=invalid, partial=True)
+            reject(function_items=invalid, partial=True)
+        assert not any(row.get("review_state") == "reviewed" for row in scan())
+        items[0].update(addr=int(addr, 16), related_addrs=[addr, int(addr, 16)])
         stale = items[:-1] + [dict(items[-1], evidence="stale")]
         reject(function_items=stale)
+        reject(function_items=items, verbose=True, failures_only=True)
+        reject(function_items=stale, failures_only=True)
         reject(function_items=items + items[:1])
         assert not any(row.get("review_state") == "reviewed" for row in scan())
         partial = c.call("review_batch", function_items=stale, partial=True, max_output_chars=0)
         assert partial["saved"] == 169 and partial["skipped"] == 1
+        compact = c.call("review_batch", function_items=stale, partial=True, failures_only=True, max_output_chars=0)
+        assert compact == dict(saved=169, skipped=1, total=170, reviews=[partial["reviews"][-1]])
+        assert compact["reviews"][0]["index"] == 169
+        ok = c.call("review_batch", function_items=items, failures_only=True)
+        assert ok == dict(saved=170, skipped=0, total=170, reviews=[])
+        assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
         result = c.call("review_batch", function_items=items, max_output_chars=0)
         assert result["saved"] == len({r["review_id"] for r in result["reviews"]}) == 170
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170

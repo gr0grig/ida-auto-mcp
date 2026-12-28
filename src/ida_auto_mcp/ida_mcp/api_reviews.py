@@ -478,34 +478,69 @@ def _review_matches(candidates, item, site, indexes):
     return indexes[key].get((subject or None, evidence or None), ())
 
 
-def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None):
+def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
     grouped, prepared, cache = {}, [], {}
     missing = set()
+    functions, mapped = {}, set()
+    required_entry = None
+
+    def address(value, index, field):
+        if type(value) not in (str, int) or (isinstance(value, str) and not value.strip()):
+            raise IDAError(f"Item {index} requires a valid {field} address")
+        return parse_address(value)
+
     for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise IDAError(f"Item {i} must be an object")
         rule = item.get("rule")
         note = item.get("note")
-        if not isinstance(note, str) or not note.strip() or not (item.get("ea") or item.get("addr")):
-            raise IDAError(f"Item {i} requires an evidence address and review note")
-        ea = parse_address(item.get("ea") or item["addr"])
+        if not isinstance(rule, str) or not rule:
+            raise IDAError(f"Item {i} requires a rule name")
+        if not isinstance(note, str) or not note.strip():
+            raise IDAError(f"Item {i} requires a review note")
+        for field in ("subject", "evidence"):
+            if item.get(field) is not None and not isinstance(item[field], str):
+                raise IDAError(f"Item {i} requires text for {field}")
+        ea = address(item.get("ea", item.get("addr")), i, "evidence")
+        if "ea" in item and "addr" in item and address(item["addr"], i, "addr") != ea:
+            raise IDAError(f"Item {i} has conflicting ea and addr")
         function = item.get("function")
+        explicit = function is not None and function != ""
+        if single_function and not explicit:
+            raise IDAError("Each function_items row requires a function entry")
         entry = None
-        if rule in RULES and (function or rule != "global_name"):
-            func = ida_funcs.get_func(parse_address(function) if function else ea)
-            if not func:
+        if rule in RULES and (explicit or rule != "global_name"):
+            target = address(function, i, "function") if explicit else ea
+            if target not in functions:
+                func = ida_funcs.get_func(target)
+                functions[target] = func.start_ea if func else None
+            entry = functions[target]
+            if single_function:
+                if entry != target:
+                    raise IDAError("Expected an existing function entry")
+                if required_entry is not None and entry != required_entry:
+                    raise IDAError("function_items requires the same function entry throughout")
+                required_entry = entry
+            if entry is None:
                 if not partial:
                     raise IDAError(f"No containing function for item {i} at {ea:#x}. Nothing saved.")
                 missing.add(i)
             else:
-                entry = func.start_ea
                 grouped.setdefault(entry, set()).add(rule)
-        elif function or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code", "raw_code_pointer"}:
+        elif explicit or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code", "raw_code_pointer"}:
             raise IDAError(f"Unknown or incompatible rule for item {i}")
-        related = sorted({parse_address(a) for a in item.get("related_addrs") or ()})
-        if any(not ida_bytes.is_mapped(a) for a in related):
-            raise IDAError(f"A related address in item {i} is outside the database")
+        links = item.get("related_addrs")
+        if links is not None and not isinstance(links, list):
+            raise IDAError(f"Item {i} requires a list for related_addrs")
+        related = sorted({address(a, i, "related") for a in links or ()})
+        for a in related:
+            if a not in mapped:
+                if not ida_bytes.is_mapped(a):
+                    raise IDAError(f"A related address in item {i} is outside the database")
+                mapped.add(a)
         prepared.append((entry, ea, rule, item, note.strip(), related))
 
     scanned = {}
@@ -613,25 +648,16 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  verbose: Annotated[bool, "Include full findings and notes instead of compact per-item outcomes"] = False,
                  timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
                  use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False,
-                 function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None) -> dict:
+                 function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None,
+                 failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False) -> dict:
     """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
+    if failures_only and verbose:
+        raise IDAError("Choose either verbose or failures_only")
     options = dict(partial=partial, use_cache=use_cache)
     if function_items is not None:
         if items is not None or reconfirm is not None or not 1 <= len(function_items) <= 500:
             raise IDAError("Provide 1..500 function_items alone")
-        entry = None
-        for item in function_items:
-            if not isinstance(item, dict) or not item.get("function"):
-                raise IDAError("Each function_items row requires a function entry")
-            addr = parse_address(item["function"])
-            if entry is None:
-                func = ida_funcs.get_func(addr)
-                if not func or func.start_ea != addr:
-                    raise IDAError("Expected an existing function entry")
-                entry = addr
-            elif addr != entry:
-                raise IDAError("function_items requires the same function entry throughout")
-        rows = _record_many(function_items, _records(), **options)
+        rows = _record_many(function_items, _records(), single_function=True, **options)
     elif reconfirm is not None:
         if items is not None or not 1 <= len(reconfirm) <= 100:
             raise IDAError(f"Provide 1..100 explicit IDs instead of items (got {len(reconfirm)}). Split larger lists into separate requests.")
@@ -640,6 +666,9 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
         if not items or not 1 <= len(items) <= 100:
             raise IDAError("Expected 1..100 reviews")
         rows = _record_many(items, _records(), **options)
+    if failures_only:
+        skipped = [row for row in rows if "review_id" not in row]
+        return dict(saved=len(rows)-len(skipped), skipped=len(skipped), total=len(rows), reviews=skipped)
     saved = 0
     for i, row in enumerate(rows):
         if "review_id" not in row:
