@@ -331,8 +331,28 @@ def test_metadata_closure_and_strict_reopen(build, tmp_path, monkeypatch):
             )["stored"]
             == 1
         )
+        c.call("knowledge_control", action="learn", collection="learned", include_material=True)
+        warned = c.call("pseudocode_check", addrs=addr)
+        assert not warned["page_clean"] and warned["issues"][addr]["warnings"]
+        assert warned["imprint"]["skipped_reason"] == "page_not_clean"
+        assert not c.call("knowledge_stats", collection="learned")["records"]
+        c.types(observe="void __cdecl observe(volatile unsigned int *ptr);")
+        c.call("analysis_wait")
+        status = c.call("pseudocode_check", addrs=addr)
+        assert status["page_clean"] and status["imprint"]["stored"] == 1, status
+        assert c.call("knowledge_stats", collection="learned")["retained"] == 1
     saved = tmp_path / "checked.i64"
     with live_session(other) as c:
+        assert not c.call("knowledge_control", action="learning")["enabled"]
+        automatic = c.call(
+            "knowledge_lookup", collection="learned", addrs=addr, hints=True, max_output_chars=0
+        )["rows"][addr]
+        assert automatic["status"] == "review" and "token" not in automatic
+        auto_hint = automatic["hints"][automatic["evidence"]]
+        assert auto_hint["types"]["Choice"]["kind"] == "enum"
+        assert any(r.get("name", {}).get("source") == "savedCount" for r in auto_hint["locals"])
+        assert any(r.get("name", {}).get("source") == "globalChoice" for r in auto_hint["globals"])
+        reject(c, "knowledge_apply", collection="learned", addrs=addr, fields=["locals"])
         lookup = dict(collection="saved", addrs=addr, max_output_chars=0)
 
         def hints():
@@ -439,3 +459,78 @@ def test_large(build, tmp_path, monkeypatch):
         other = c.call("knowledge_restore", collection="large", summary=True)
         print("held out", other)
         assert not other["totals"].get("exact") and not other["totals"].get("normalized")
+
+
+def test_learning_page(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    binary = source(build, tmp_path, "Auto", 3)
+    with live_session(binary) as c:
+        addr = c.exports["record0"]
+
+        def check():
+            return c.call("pseudocode_check", addrs=addr, include_digests=True)
+
+        assert not c.call("knowledge_control", action="learning")["enabled"]
+        site = c.python(
+            f"print(hex(next(i for i in idautils.FuncItems({addr}) if idc.print_insn_mnem(i)=='imul')))"
+        )
+        result = c.call("set_comments", items=dict(addr=site, comment="Work note"))[0]
+        assert result["ok"] and result["decompiler"], result
+        c.types(record0="unsigned int __cdecl record0(unsigned int arg);")
+        c.call("analysis_wait")
+        control = check()
+        assert control["page_clean"] and "imprint" not in control, control
+        assert c.call("knowledge_control", action="learn", collection="observed")["enabled"]
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_pseudocode as p
+p.orig = p.hx.decompile
+p.n = 0
+def count(ea,hf,flags):
+    p.n+=1
+    assert flags & p.hx.DECOMP_NO_CACHE
+    return p.orig(ea,hf,flags)
+p.hx.decompile=count
+""")
+        try:
+            current = check()
+            stats = current.pop("imprint")
+            assert current == control and stats["stored"] == 1 and not stats["errors"], (current, stats)
+            assert c.python("from ida_auto_mcp.ida_mcp import api_pseudocode as p;print(p.n)") == "2"
+        finally:
+            c.python("from ida_auto_mcp.ida_mcp import api_pseudocode as p;p.hx.decompile=p.orig")
+        assert check()["imprint"]["unchanged"] == 1
+        args = dict(collection="observed", addrs=addr)
+
+        def lookup():
+            return c.call("knowledge_lookup", **args, hints=True, max_output_chars=0)["rows"][addr]
+
+        item = lookup()
+        assert item["status"] == "review" and item["reason"] == "automatic observation"
+        suggested = item["hints"][item["evidence"]]
+        assert "Work note" in suggested["source_notes"][f"0+{int(site, 16) - int(addr, 16):#x}"]
+        assert any(
+            k.startswith("tree:") and "Work note" in str(val) for k, val in suggested["source_notes"].items()
+        )
+        assert suggested["automatic"] and suggested["prototype"]["state"] == "same"
+        reject(c, "knowledge_apply", **args, fields=["name"])
+        c.python(f"assert idc.set_func_cmt({addr},'Additional fact',1)")
+        assert check()["imprint"]["stored"] == 1
+        assert c.call("knowledge_stats", collection="observed")["records"] == 1
+        c.python(f"assert idc.set_func_cmt({addr},'',1)")
+        assert check()["imprint"]["unchanged"] == 1
+        assert lookup()["hints"][lookup()["evidence"]]["repeatable_comment"]["source"] == "Additional fact"
+        c.python(f"assert idc.set_func_cmt({addr},'Different fact',1)")
+        assert check()["imprint"]["conflicts"] == [addr]
+        assert lookup()["status"] == "conflict"
+        c.python(f"assert idc.set_func_cmt({addr},'Must not be published',1)")
+        broken = c.call("pseudocode_check", addrs=[addr, addr])
+        assert not broken["page_clean"] and broken["imprint"]["skipped_reason"] == "page_not_clean"
+        assert c.call("knowledge_stats", collection="observed")["automatic"] == 2
+        path = c.python("print(idc.get_idb_path())")
+        assert c.call("idb_save")["ok"]
+    from pathlib import Path
+
+    with live_session(Path(path)) as c:
+        assert c.call("knowledge_control", action="learning")["collection"] == "observed"
+        assert not c.call("knowledge_control", action="pause")["enabled"]
+        assert "imprint" not in c.call("pseudocode_check", addrs=addr)

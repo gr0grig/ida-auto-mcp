@@ -69,3 +69,49 @@ def test_legacy_read_only(tmp_path):
     db.close()
     assert k.legacy("earlier", "x86", "digest") == ["Example"]
     assert not k.legacy("earlier", "arm", "digest")
+
+
+def test_learning_versions_and_fences():
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert k.learning("a") is None
+    policy = k.learning("a", "learn", "notes", True)
+    assert k.learning("b") is None
+    row = dict(record(), automatic=True, unsafe=True, comments=["", ""], notes={})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: k.learn_records("a", policy, [row]), range(2)))
+    assert sum(r["stored"] for r in results) == 1
+    assert k.load("notes")[0] == 1
+    richer = dict(row, notes={"0+0x0": ["a note", ""]})
+    assert k.learn_records("a", policy, [richer])["stored"] == 1
+    assert k.learn_records("a", policy, [row])["unchanged"] == 1
+    assert list(k.load("notes")[1].values()) == [richer]
+    changed = dict(richer, name="Another")
+    assert k.learn_records("a", policy, [changed])["conflicts"] == [row["entry"]]
+    assert len(k.load("notes")[1]) == 2
+    assert k.learning("a", "pause") is None
+    assert k.learning("a", "learn", "notes", True) != policy
+    with pytest.raises(ValueError, match="settings changed"):
+        k.learn_records("a", policy, [row])
+    k.control("disable", "notes")
+    assert k.learning("a") is None
+    with pytest.raises(ValueError):
+        k.learning("b", "learn", "notes")
+    k.control("enable", "notes")
+    assert k.learning("a") is None
+
+
+def test_learning_material_and_unnamed():
+    row = dict(record(), automatic=True, unsafe=True, unnamed=True, name="<unnamed>")
+    policy = k.learning("a", "learn", "observations")
+    with pytest.raises(ValueError, match="observational"):
+        k.learn_records("a", policy, [row])
+    for fp in row["prints"].values():
+        del fp["material"]
+    assert k.learn_records("a", policy, [row])["skipped"] == 1
+    row["metadata"] = dict(globals=[dict(id="0x1", values=dict(name="index"))])
+    assert k.learn_records("a", policy, [row])["stored"] == 1
+    k.control("revoke", "observations")
+    assert k.learning("a") is None
+    with pytest.raises(ValueError):
+        k.learn_records("a", policy, [row])

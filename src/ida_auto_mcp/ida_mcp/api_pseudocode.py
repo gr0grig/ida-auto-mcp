@@ -118,7 +118,8 @@ def pseudocode_check(
     issues by entry include warnings [id,ea,text], red [1-based line,voidop/error,token], exact-name
     local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,
     partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.
-    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0."""
+    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.
+    With IMPRINT learning enabled for this database, clean pages collect review-only hints. Check imprint.errors."""
     items = ([addrs] if addrs else None) if isinstance(addrs, str) else addrs
     by_index = items is None
     if count is None:
@@ -141,6 +142,8 @@ def pseudocode_check(
 
     analysis_started = not ida_auto.auto_is_ok()
     deadline = time.monotonic() + timeout_sec * .9
+    from .api_knowledge import LearningPage
+    learning = LearningPage()
     end = min(offset + count, total)
     entries, errors, digests = [], [], []
     issues, unstable = {}, {}
@@ -172,7 +175,14 @@ def pseudocode_check(
             if time.monotonic() >= deadline:
                 timed_out, end = True, i
                 break
-            second = _read(ea)
+            if learning.policy and "error" not in first:
+                # The projection is a temporary reference only. Keep both diagnostics
+                # and the page digest identical to the non-learning path.
+                second = _read(ea, lambda check, cf, plain: cf)
+                observed = second.pop("projection", None)
+            else:
+                second = _read(ea)
+                observed = None
         except CancelledError:
             raise
         except IDASyncError:
@@ -193,6 +203,9 @@ def pseudocode_check(
         evidence = {k: v for k, v in second.items() if k not in ("text", "tree")}
         if evidence:
             issues[addr] = evidence
+        elif observed is not None:
+            learning.collect(ea, observed)
+        observed = None
         digests.append([addr, second["text"], second["tree"]])
         digest.update(json.dumps([addr, second], sort_keys=True, separators=(",", ":")).encode())
 
@@ -211,4 +224,5 @@ def pseudocode_check(
         result["page_digest"] = digest.hexdigest()
     if include_digests:
         result["digests"] = digests
+    learning.finish(result)
     return result

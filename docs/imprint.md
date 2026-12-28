@@ -48,6 +48,20 @@ Use `knowledge_lookup` with `hints=true` to compare reviewed code against the op
 * Type summaries include byte size and alignment, field offsets and widths in bits, nested types, arrays, unions and enum members. A private type library checks the source layouts without installing them in the target. Look for local_error and type_error. Use `details=true` for the underlying declarations. No token or change is made by lookup.
 * Existing packs work without recapture. Metadata cannot be reconstructed from fingerprints alone. [Live checks](../tests/test_knowledge_live.py) cover closed sources, conflicting comments, changed builds and subsequent strict save and reopen.
 
+## Automatic collection in 1.63
+
+Use an isolated collection per project. Enable learning once in a chosen IDB with `knowledge_control`. The [worker](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) ties the setting to the absolute IDB path and the SHA-256 of its input. A second copy stays independent. The setting survives reopening. Use `action="learning"` to check it and `action="pause"` to stop without deleting evidence. Disabling, revoking or deleting a pack disconnects its collectors.
+
+~~~json
+{"instance_id":"source","action":"learn","collection":"project_a_observations","include_material":false}
+~~~
+
+Run [pseudocode_check](../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) for the functions just edited. Each clean page automatically contributes observations. Omit additional full scans. Check `imprint.stored`, `unchanged`, `skipped`, `conflicts` and `errors`. A failed, interrupted, unstable or diagnostic-bearing page publishes nothing. Collection uses the existing pair of fresh reads. A clean page confirms stable diagnostics only. It cannot certify the recovered meaning of code. The optional work shares the caller's timeout. Use smaller pages for complex functions.
+
+The [store](../src/ida_auto_mcp/knowledge.py) records explicit metadata even on unnamed routines and omits empty observations. It preserves function, instruction, Hex-Rays and available local comments. `source_notes` keys identify a source chunk and offset, a decompiler address and placement, or a local ID. These hints never write target comments. Referenced type declarations include dependencies. Use manual capture with `types` for additional definitions. Raw bytes require explicit `include_material=true` when enabling learning. Export is a separate choice.
+
+Only an automatic snapshot fully covered by a richer observation of the same code can be retired automatically. Incomplete and identical repeats preserve richer data. Contradictions keep both versions and identify the conflicting entry. The collector does not combine unrelated snapshots. Inspect alternatives using `knowledge_lookup(hints=true)`. Automatic observations are review-only even with retained bytes. Publish independently confirmed functions with `knowledge_store` in a separate reviewed collection. Automatic capture does not run on saves or arbitrary edits. See [policy and concurrency tests](../tests/test_knowledge.py) and [live checks](../tests/test_knowledge_live.py).
+
 ## What persists
 
 `knowledge_index` keeps an inventory revision digest per collection, source SHA-256 and function address. It cannot restore annotations. `knowledge_store` keeps reviewed names, function comments, origin, platform, external references, masks, length, instruction count and fingerprint keys. Each key combines encoded length, BLAKE3 and SHA-256. With the default metadata setting, the record also contains explicit declarations, local and global identifiers, binding keys and type definitions with dependencies. Local default names and guessed types are filtered.
@@ -128,3 +142,5 @@ The [benchmark](../tests/test_list_funcs_transport.py) uses the same Windows hos
 The original connection setup cost varied sharply even on 1.52. In these runs, opening 160 loopback connections consumed 1.19 to 1.57 seconds per series. The [router](../src/ida_auto_mcp/router.py) and [worker](../src/ida_auto_mcp/ida_mcp/zeromcp/mcp.py) now negotiate one reusable connection for list_funcs. The result cache remained off. All 160 requests reached the worker over that connection, without another connect. After four idle seconds, a new connection is required. Initial 1.61 calls still took 6.73 to 46.33 ms. The improvement applies to repeated calls.
 
 With IDA_LIST_EXPLICIT=1 the test writes an explicit disabled policy. The 1.61 medians were 1.60 and 1.53 ms on 9.2, 1.45 and 1.54 ms on 9.5 in ascending fixture size. Neither mode skips checking for a policy change. The live test also checks a rename, a changed filter and a closed socket.
+
+A 1.63 rerun after adding code hints and automatic collection used the same disabled-cache protocol. For 49 and 513 functions, median / p95 times were 1.52 / 1.80 and 1.53 / 1.74 ms on 9.2, and 1.65 / 2.02 and 1.56 / 1.87 ms on 9.5. All four series reproduced the 1.52 response hashes with zero reconnections after the initial call. The first calls took 31.35 and 11.36 ms on 9.2 and 7.99 and 11.17 ms on 9.5.

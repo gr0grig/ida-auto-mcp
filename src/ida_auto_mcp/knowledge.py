@@ -86,6 +86,133 @@ def validate(row):
             raise ValueError("Signature material mismatch")
 
 
+def _insert(db, pack, key, row):
+    db.execute(
+        "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,0)",
+        (pack, key, row["source"], row["entry"], encode(row)),
+    )
+    for level, fp in row["prints"].items():
+        n, anchor, sha = fp["key"]
+        db.execute("INSERT OR IGNORE INTO keys VALUES(?,?,?,?,?,?)", (pack, level, n, anchor, sha, key))
+
+
+def _has_learning(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning'").fetchone())
+
+
+def learning(scope, action="learning", pack="", material=False):
+    """Bind opt-in observation to one path and input, never to the most recent worker."""
+    if action == "learning" and not (root(create=False) / "knowledge.sqlite3").is_file():
+        return None
+    with store(write=action != "learning") as db:
+        if action == "learn":
+            identifier(pack)
+            if not available():
+                raise ValueError("Install the reuse extra (blake3) first")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS learning(scope TEXT PRIMARY KEY, pack TEXT, retain INTEGER, epoch TEXT)"
+            )
+            db.execute("INSERT OR IGNORE INTO packs VALUES(?, 'enabled', 0)", (pack,))
+            if db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone() != ("enabled",):
+                raise ValueError("Select an enabled local collection")
+            db.execute(
+                "INSERT OR REPLACE INTO learning VALUES(?,?,?,?)",
+                (scope, pack, int(material), os.urandom(16).hex()),
+            )
+        if not _has_learning(db):
+            return None
+        if action == "pause":
+            db.execute("DELETE FROM learning WHERE scope=?", (scope,))
+            return None
+        return db.execute("SELECT pack,retain,epoch FROM learning WHERE scope=?", (scope,)).fetchone()
+
+
+def _facts(row):
+    """Compare explicit facts only. Never combine unrelated snapshots into a fabricated record."""
+    values = {}
+    if not row.get("unnamed"):
+        values["name"] = row["name"]
+    for index, text in enumerate(row.get("comments", [])):
+        if text:
+            values["comment", index] = text
+    for addr, comments in row.get("notes", {}).items():
+        for i, text in enumerate(comments):
+            if text:
+                values["note", addr, i] = text
+    packet = row.get("metadata") or {}
+    if packet.get("prototype"):
+        values["prototype"] = packet["prototype"]
+    for name, shape in packet.get("types", {}).get("shapes", {}).items():
+        values["type", name] = shape
+    for group in ("globals", "locals"):
+        for var in packet.get(group, []):
+            for field, value in var["values"].items():
+                values[group, var["id"], field] = value
+    for chunk, offset, kind, internal, name, *_ in row.get("refs", []):
+        if internal is None and name and not name.startswith("literal:"):
+            values["ref", chunk, offset, kind] = name
+    return values
+
+
+def learn_records(scope, policy, records):
+    pack, retain, _ = policy
+    result = dict(collection=pack, stored=0, unchanged=0, conflicts=[], skipped=0)
+    with store(write=True) as db:
+        if db.execute(
+            "SELECT pack,retain,epoch FROM learning WHERE scope=?", (scope,)
+        ).fetchone() != policy or db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone() != (
+            "enabled",
+        ):
+            raise ValueError("Learning settings changed during inspection")
+        for row in records:
+            validate(row)
+            if (
+                not row.get("automatic")
+                or not row["unsafe"]
+                or any(("material" in fp) != bool(retain) for fp in row["prints"].values())
+            ):
+                raise ValueError("Invalid observational record")
+            facts = _facts(row)
+            if not facts:
+                result["skipped"] += 1
+                continue
+            origin = pack, row["source"], row["entry"]
+            retire = []
+            conflict = False
+            redundant = False
+            for key, body in db.execute(
+                "SELECT id,body FROM records WHERE pack=? AND src=? AND entry=? AND retired=0", origin
+            ):
+                if hashlib.sha256(body).hexdigest() != key:
+                    raise ValueError("Knowledge record checksum mismatch")
+                old = json.loads(body)
+                if old["prints"]["exact"]["key"] != row["prints"]["exact"]["key"]:
+                    continue
+                previous = _facts(old)
+                old_material = "material" in old["prints"]["exact"]
+                if any(facts[k] != previous[k] for k in facts.keys() & previous.keys()):
+                    conflict = True
+                if facts.items() <= previous.items() and (old_material or not retain):
+                    redundant = True
+                elif (
+                    old.get("automatic")
+                    and previous.items() <= facts.items()
+                    and (retain or not old_material)
+                ):
+                    retire.append((pack, key))
+            if conflict:
+                result["conflicts"].append(row["entry"])
+            if redundant:
+                result["unchanged"] += 1
+                continue
+            db.executemany("UPDATE records SET retired=1 WHERE pack=? AND id=?", retire)
+            _insert(db, pack, digest(row), row)
+            result["stored"] += 1
+        if result["stored"]:
+            db.execute("UPDATE packs SET revision=revision+1 WHERE name=?", (pack,))
+    return result
+
+
 def save(pack, records, *, supersede=False, imported=False):
     identifier(pack)
     rows = {}
@@ -108,14 +235,7 @@ def save(pack, records, *, supersede=False, imported=False):
             origin = pack, row["source"], row["entry"]
             if supersede:
                 db.execute("UPDATE records SET retired=1 WHERE pack=? AND src=? AND entry=?", origin)
-            db.execute(
-                "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,0)", (pack, key, *origin[1:], encode(row))
-            )
-            for level, fp in row["prints"].items():
-                n, anchor, sha = fp["key"]
-                db.execute(
-                    "INSERT OR IGNORE INTO keys VALUES(?,?,?,?,?,?)", (pack, level, n, anchor, sha, key)
-                )
+            _insert(db, pack, key, row)
         db.execute("UPDATE packs SET revision=revision+1 WHERE name=?", (pack,))
     return len(rows)
 
@@ -249,6 +369,8 @@ def control(action, pack="", filename="", include_material=False, confirm=""):
         old = db.execute("SELECT state,revision FROM packs WHERE name=?", (pack,)).fetchone()
         if not old or old[0] == "revoked" and action != "delete":
             raise ValueError("Unknown or revoked collection")
+        if action in ("delete", "disable", "revoke") and _has_learning(db):
+            db.execute("DELETE FROM learning WHERE pack=?", (pack,))
         if action == "delete":
             if confirm != pack:
                 raise ValueError("Confirm deletion with the exact collection name")

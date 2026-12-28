@@ -256,6 +256,117 @@ def _page(addrs, offset, count):
     return entries, following
 
 
+def _learning_scope():
+    import ida_loader
+    import os
+
+    path = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
+    source = read_input_digest("sha256")
+    if not path or not source:
+        raise IDAError("Learning requires a database path and input SHA-256")
+    return digest([os.path.normcase(os.path.abspath(path)), source])
+
+
+def _notes(ea, cf):
+    notes = {}
+    for index, (start, end) in enumerate(sorted(idautils.Chunks(ea))):
+        for head in idautils.Heads(start, end):
+            if ida_bytes.has_cmt(ida_bytes.get_flags(head)):
+                comments = [ida_bytes.get_cmt(head, repeat) or "" for repeat in (False, True)]
+                if any(comments):
+                    notes[f"{index}+{head - start:#x}"] = comments
+    if cf.user_cmts:
+        for loc, comment in cf.user_cmts.items():
+            text = comment.c_str()
+            if text:
+                notes[f"tree:{loc.ea:#x}:{loc.itp}"] = [text]
+    from .utils import local_id
+
+    for v in cf.get_lvars():
+        if getattr(v, "cmt", None):
+            notes[f"local:{local_id(ea, v)}"] = [v.cmt]
+    return notes
+
+
+class LearningPage:
+    """Collect annotations from the already inspected second pass. Never authorize a write."""
+
+    def __init__(self):
+        self.policy = None
+        self.errors = []
+        self.rows = []
+        self.size = 0
+        try:
+            if not (kb.root(create=False) / "knowledge.sqlite3").is_file():
+                return
+            self.scope = _learning_scope()
+            policy = kb.learning(self.scope)
+            if policy:
+                self.source, self.platform = _identity()
+                self.generation = ida_ida.inf_get_database_change_count()
+                self.policy = policy
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            self.errors.append(dict(error=str(exc)))
+
+    def collect(self, ea, cf):
+        try:
+            if self.size >= kb.LIMIT:
+                raise ValueError("Observation budget reached. Use a smaller page.")
+            name = _name(ea)
+            fn = api_recovery._entry(ea)
+            comments = [ida_funcs.get_func_cmt(fn, r) or "" for r in (False, True)]
+            packet = transfer_metadata(ea, OPTIONS, None, False, cf=cf)["metadata"]
+            row = _evidence(lambda: None, ea, self.platform, bool(self.policy[1]))
+            row.update(
+                entry=hex(ea),
+                name=name or "<unnamed>",
+                unnamed=not name,
+                comments=comments,
+                notes=_notes(ea, cf),
+                metadata=packet,
+                source=self.source,
+                platform=self.platform,
+                reviewer="automatic",
+                automatic=True,
+                unsafe=True,
+                library="",
+                ida=compat.SDK.kernel,
+            )
+            self.size += len(kb.encode(row))
+            if self.size > kb.LIMIT:
+                raise ValueError("Observation budget reached. Use a smaller page.")
+            self.rows.append(row)
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            self.errors.append(dict(addr=hex(ea), error=str(exc)))
+
+    def finish(self, result):
+        if not self.policy and not self.errors:
+            return
+        stats = result["imprint"] = dict(stored=0, errors=self.errors)
+        if not self.policy:
+            return
+        stats.update(collection=self.policy[0], review_only=True)
+        if not result["page_clean"]:
+            stats["skipped_reason"] = "page_not_clean"
+            return
+        try:
+            if (
+                not ida_auto.auto_is_ok()
+                or self.scope != _learning_scope()
+                or self.generation != ida_ida.inf_get_database_change_count()
+            ):
+                raise IDAError("Database changed during inspection")
+            stats.update(kb.learn_records(self.scope, self.policy, self.rows))
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            self.errors.append(dict(error=str(exc)))
+
+
 @tool
 @idasync
 def knowledge_control(
@@ -268,7 +379,16 @@ def knowledge_control(
 ) -> dict:
     """Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.
     Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file
-    before confirming trust with the displayed collection checksum. Delete requires confirm=collection."""
+    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.
+    learn enables persistent review-only collection from clean pseudocode_check pages for this IDB and input.
+    Choose a collection. include_material opts into storing canonical bytes. learning reports status, pause stops capture."""
+    if action in ("learn", "learning", "pause"):
+        config = kb.learning(_learning_scope(), action, collection, include_material)
+        return dict(
+            enabled=bool(config),
+            collection=config[0] if config else None,
+            include_material=bool(config and config[1]),
+        )
     return kb.control(action, collection, filename, include_material, confirm)
 
 
@@ -321,11 +441,14 @@ def knowledge_store(
             continue
         fn = api_recovery._entry(ea)
         comments = [ida_funcs.get_func_cmt(fn, r) or "" for r in (False, True)]
-        packet = (
-            transfer_metadata(ea, dict(OPTIONS, types=types or []), None, False)["metadata"]
-            if metadata
-            else None
-        )
+        packet, notes = None, {}
+        if metadata:
+            from .utils import decompile_checked
+
+            cf = decompile_checked(ea, fresh=True)
+            packet = transfer_metadata(ea, dict(OPTIONS, types=types or []), None, False, cf=cf)["metadata"]
+            notes = _notes(ea, cf)
+            del cf
         if ranking:
             extra, row["grams"] = scan_loop(_rank_features, ea, platform, ranking, retain_material)
             row["prints"].update(extra)
@@ -348,6 +471,7 @@ def knowledge_store(
                 metadata=packet,
                 ida=compat.SDK.kernel,
                 comments=comments,
+                notes=notes,
             )
         )
     if (source, platform) != _identity():
@@ -383,6 +507,7 @@ def knowledge_stats(collection: str) -> dict:
             n > 1 for n in Counter(tuple(r["prints"]["exact"]["key"]) for r in rows.values()).values()
         ),
         derived=sum(bool(r.get("parents")) for r in rows.values()),
+        automatic=sum(bool(r.get("automatic")) for r in rows.values()),
         indexed=indexed,
         applications=history,
         retained=sum("material" in r["prints"]["exact"] for r in rows.values()),
@@ -487,7 +612,11 @@ def _recognize(rows, records):
         record = records[key]
         level, status = found[key]
         out = dict(status=level, evidence=key, name=record["name"])
-        if status != "verified" or target["unsafe"] or record["unsafe"]:
+        if record.get("automatic"):
+            if record.get("unnamed"):
+                out.pop("name", None)
+            out.update(status="review", reason="automatic observation")
+        elif status != "verified" or target["unsafe"] or record["unsafe"]:
             out.update(status="review", reason="missing material, short, shared or uncertain function")
         return out
 
@@ -673,9 +802,13 @@ def _code_hints(ea, keys, records):
             source_entry=source["entry"],
             reviewer=source["reviewer"],
             source_sha256=source["source"],
-            name=_hint_value(source["name"], _name(ea)),
+            automatic=bool(source.get("automatic")),
             metadata=bool(packet),
         )
+        if not source.get("unnamed"):
+            hint["name"] = _hint_value(source["name"], _name(ea))
+        if source.get("notes"):
+            hint["source_notes"] = source["notes"]
         hints[key] = hint
         for field in ("library", "version", "compiler"):
             if source.get(field):

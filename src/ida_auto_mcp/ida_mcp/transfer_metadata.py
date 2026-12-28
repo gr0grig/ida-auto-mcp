@@ -181,8 +181,9 @@ def _globals(sites, selection, side, *, use_sites=None):
     return rows
 
 
-def _locals(ea, sites, side, *, use_sites=None):
-    cf = decompile_checked(ea, fresh=True)
+def _locals(ea, sites, side, *, use_sites=None, cf=None):
+    if cf is None:
+        cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     indices = {addr: index for index, addr in enumerate(sites)}
     sequence = hashlib.sha256("".join(sites.values()).encode()).hexdigest()
@@ -239,7 +240,7 @@ def _locals(ea, sites, side, *, use_sites=None):
     return rows
 
 
-def _inventory(ea, opts, side):
+def _inventory(ea, opts, side, *, cf=None):
     out = {}
     if opts.get("prototype"):
         typ = _type_at(ea)
@@ -248,7 +249,7 @@ def _inventory(ea, opts, side):
     if opts.get("globals"):
         out["globals"] = _globals(sites, opts["globals"], side)
     if opts.get("locals"):
-        rows = _locals(ea, sites, side)
+        rows = _locals(ea, sites, side, cf=cf)
         if isinstance(opts["locals"], list):
             wanted = {p[side] for p in opts["locals"]}
             rows = [r for r in rows if r["id"] in wanted]
@@ -379,14 +380,14 @@ def _apply_local_batch(ea, edits):
     return True
 
 
-def transfer_metadata(ea, opts, source, apply):
+def transfer_metadata(ea, opts, source, apply, *, cf=None):
     with ExitStack() as stack:
-        return _transfer_metadata(ea, opts, source, apply, stack)
+        return _transfer_metadata(ea, opts, source, apply, stack, cf)
 
 
-def _transfer_metadata(ea, opts, source, apply, stack):
+def _transfer_metadata(ea, opts, source, apply, stack, cf=None):
     if source is None:
-        data = _inventory(ea, opts, "source")
+        data = _inventory(ea, opts, "source", cf=cf)
         declarations = [data["prototype"]] if data.get("prototype") else []
         for category in ("globals", "locals"):
             declarations.extend(r["values"]["type"] for r in data.get(category, []) if "type" in r["values"])

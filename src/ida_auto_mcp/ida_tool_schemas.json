@@ -4111,7 +4111,7 @@
   },
   {
     "name": "knowledge_control",
-    "description": "Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.",
+    "description": "Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.\n    learn enables persistent review-only collection from clean pseudocode_check pages for this IDB and input.\n    Choose a collection. include_material opts into storing canonical bytes. learning reports status, pause stops capture.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5319,7 +5319,7 @@
   },
   {
     "name": "pseudocode_check",
-    "description": "Check pseudocode twice per function without cache. Prefer to Python loops for Hex-Rays diagnostics.\n    issues by entry include warnings [id,ea,text], red [1-based line,voidop/error,token], exact-name\n    local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,\n    partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.\n    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.",
+    "description": "Check pseudocode twice per function without cache. Prefer to Python loops for Hex-Rays diagnostics.\n    issues by entry include warnings [id,ea,text], red [1-based line,voidop/error,token], exact-name\n    local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,\n    partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.\n    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.\n    With IMPRINT learning enabled for this database, clean pages collect review-only hints. Check imprint.errors.",
     "inputSchema": {
       "type": "object",
       "properties": {
