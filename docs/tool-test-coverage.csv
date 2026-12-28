@@ -120,6 +120,7 @@ set_switch,success,success,tests/test_workflow_gui.py::test_switch_metadata,test
 set_type,success,success,tests/test_coverage_gui.py::test_branches_and_arguments,tests/test_coverage_gui.py::test_branches_and_arguments
 split_register_local,success,success,tests/test_original_cases.py::test_merged_rdx[Buffer-Encoder],tests/test_original_cases.py::test_merged_rdx[Buffer-Encoder]
 split_stack_local,success,success,tests/test_decomp_scan_gui.py::test_split_stack_local_preview_rollback_retry_and_reopen,tests/test_decomp_scan_gui.py::test_split_stack_local_preview_rollback_retry_and_reopen
+stack_field_audit,9.2 and 9.5 only,not run,tests/test_bulk_evidence_live.py::test_stack_field_audit,
 stack_frame,success,success,tests/test_decomp_scan_gui.py::test_declare_stack_overlap_preserves_members[x64],tests/test_decomp_scan_gui.py::test_declare_stack_overlap_preserves_members[x64]
 survey_binary,success,success,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations
 table_convention,success,success,tests/test_new_tools_headless.py::test_selective_conventions_and_type_search,tests/test_new_tools_headless.py::test_selective_conventions_and_type_search

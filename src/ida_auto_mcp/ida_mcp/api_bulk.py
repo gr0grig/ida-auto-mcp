@@ -8,7 +8,9 @@ from typing import Annotated
 
 import ida_auto
 import ida_bytes
+import ida_frame
 import ida_funcs
+import ida_ua
 import ida_ida
 import ida_nalt
 import ida_segment
@@ -360,3 +362,129 @@ def global_audit(
         indices, following = _page(len(rows), offset, count, 500)
         result.update(rows=[[hex(rows[i][0]), rows[i][1]] for i in indices], next_offset=following)
     return result
+
+
+def _numbered(check, names):
+    pending = set(names)
+    for ordinal in range(1, compat.get_ordinal_limit()):
+        check()
+        name = ti.get_numbered_type_name(None, ordinal) or ""
+        if names and name not in pending:
+            continue
+        t = ti.tinfo_t()
+        if t.get_numbered_type(None, ordinal):
+            pending.discard(name)
+            yield ordinal, name, t
+        elif name:
+            raise IDAError(f"Cannot load type {ordinal} ({name})")
+    if pending:
+        raise IDAError(f"Missing numbered types: {sorted(pending)}")
+
+
+def _members(t):
+    members = ti.udt_type_data_t()
+    if not t.get_udt_details(members):
+        raise IDAError(f"Cannot read members of {t}")
+    return members
+
+
+def _covering(check, t, bit, path, found, depth=0):
+    # Operand addresses identify bytes. Keep every overlapping bitfield and union arm.
+    check()
+    if depth > 64:
+        raise IDAError("Excessive nesting in stack frame")
+    if t.is_array():
+        elem = t.get_array_element()
+        size = elem.get_size()
+        if size in (0, ida_idaapi.BADADDR, ti.BADSIZE):
+            raise IDAError(f"Unknown element size for {t}")
+        index, relative = divmod(bit, size * 8)
+        _covering(check, elem, relative, f"{path}[{index}]", found, depth + 1)
+    elif t.is_udt():
+        for i, member in enumerate(_members(t)):
+            check()
+            if member.offset < bit + 8 and member.offset + member.size > bit:
+                field = f"{path}.{member.name}" if path else member.name
+                found[t.get_udm_tid(i)] = field
+                _covering(check, member.type, bit - member.offset, field, found, depth + 1)
+
+
+def _stack_refs(check, names, matches):
+    frames, sites, layouts = {}, {}, {}
+    seen, rows, errors = set(), [], []
+    checked = mismatches = 0
+    for _, name, t in _numbered(check, names):
+        if not t.is_udt():
+            if names:
+                raise IDAError(f"Expected a structure or union: {name}")
+            continue
+        for index, m in enumerate(_members(t)):
+            check()
+            tid = t.get_udm_tid(index)
+            if tid == ida_idaapi.BADADDR:
+                raise IDAError(f"Missing member id: {name}.{m.name}")
+            for ref in idautils.XrefsTo(tid):
+                check()
+                site = ref.frm
+                if (site, tid) in seen:
+                    continue
+                seen.add((site, tid))
+                flags = ida_bytes.get_flags(site)
+                if not ida_bytes.is_code(flags):
+                    continue
+                if site not in sites:
+                    insn = ida_ua.insn_t()
+                    if not ida_ua.decode_insn(insn, site):
+                        raise IDAError(f"Cannot decode {hex(site)}")
+                    operands = [op.n for op in insn.ops if op.type != ida_ua.o_void
+                                and ida_bytes.is_stkvar(flags, op.n)]
+                    sites[site] = insn, operands
+                insn, operands = sites[site]
+                if not operands:
+                    continue
+                entries = list(iter_function_entries(site))
+                if not entries or len(operands) != 1:
+                    errors.append([hex(site), name, m.name, "No unique stack operand or no owner"])
+                    continue
+                for entry in entries:
+                    check()
+                    op = operands[0]
+                    fn = ida_funcs.get_func(entry)
+                    offset = ida_frame.calc_stkvar_struc_offset(fn, insn, op)
+                    if entry not in frames:
+                        frame = ti.tinfo_t()
+                        frames[entry] = frame if ida_frame.get_func_frame(frame, fn) else None
+                    frame = frames[entry]
+                    if frame is None or offset is None or not 0 <= offset < frame.get_size():
+                        errors.append([hex(site), name, m.name, hex(entry), "Unresolved stack location"])
+                        continue
+                    key = entry, offset
+                    if key not in layouts:
+                        layouts[key] = {}
+                        _covering(check, frame, offset * 8, "", layouts[key])
+                    fields = layouts[key]
+                    ok = tid in fields
+                    checked += 1
+                    mismatches += int(not ok)
+                    if matches or not ok:
+                        rows.append([hex(site), hex(entry), op, offset, name, m.name, ok, list(fields.values())])
+    return checked, mismatches, errors, rows
+
+
+@tool
+@idasync
+def stack_field_audit(
+    types: Annotated[list[str] | str, "Numbered record names. Omit for all."] = "",
+    include_matches: Annotated[bool, "Also show consistent references"] = False,
+    offset: int = 0, count: int = 50, timeout_sec: int = 120,
+) -> dict:
+    """Compare member xrefs from stack instructions with actual frame bytes. Follow nested records,
+    arrays and all overlapping union/bitfield alternatives. Excludes non-stack references.
+    Check errors for ambiguous or unresolved sites. Rows default to mismatches."""
+    names = ([types] if types else []) if isinstance(types, str) else types
+    checked, mismatches, errors, rows = _stable_walk(_stack_refs, names, include_matches)
+    indices, following = _page(len(rows), offset, count, 500)
+    return dict(checked=checked, mismatches=mismatches, errors=errors,
+                partial=bool(errors or following is not None), next_offset=following,
+                columns=["site", "entry", "operand", "frame_byte", "record", "member", "match", "paths"],
+                rows=[rows[i] for i in indices])

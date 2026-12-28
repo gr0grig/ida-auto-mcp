@@ -219,3 +219,105 @@ assert ida_bytes.patch_byte({c.exports['storage']}, 0x42)
         assert ea not in [r[0] for r in after["rows"]]
         forced = c.call("global_audit", fresh=True, count=500)
         assert forced == after
+
+
+def stack_file(build, tmp_path):
+    src = tmp_path / "stackcheck.c"
+    src.write_text("""
+__declspec(dllexport) int access(int n) {
+    volatile unsigned char buf[32];
+    buf[0]=1; buf[4]=n; buf[9]=n+1; buf[12]=n; buf[20]=3; buf[31]=7;
+    return buf[0]+buf[9]+buf[12]+buf[20]+buf[31];
+}
+""", encoding="ascii")
+    return build(str(src), optimization="/O1")
+
+
+def stack_data(c):
+    ea = c.exports["access"]
+    c.declare("struct BulkInner { int first; int second; };",
+              "union BulkUnion { BulkInner nested; int alias[2]; };",
+              "struct BulkBits { unsigned low:3; unsigned high:5; unsigned rest:24; };",
+              "struct BulkOuter { int head; BulkUnion items[2]; BulkBits bits; int tail[2]; };")
+    return c.call("py_eval", code=f"""
+import ida_funcs as f, ida_frame as fr, ida_ua as ua, ida_bytes as b, ida_typeinf as ti, ida_xref as xr, idautils as u
+fn=f.get_func({ea})
+def accesses():
+ out=[]
+ for ea in u.FuncItems(fn.start_ea):
+  i=ua.insn_t()
+  if not ua.decode_insn(i,ea):continue
+  for op in i.ops:
+   if op.type==ua.o_displ and b.is_stkvar(b.get_flags(ea),op.n):
+    out.append([ea,fr.calc_stkvar_struc_offset(fn,i,op.n)])
+ return out
+def ty(n):
+ t=ti.tinfo_t()
+ assert t.get_named_type(None,n),n
+ return t
+base=min(o for _,o in accesses())
+assert fr.delete_frame_members(fn,base,base+32)
+assert fr.add_frame_member(fn,'record',base,ty("BulkOuter"))
+def link(offset,record,index):
+ a=next(ea for ea,off in accesses() if off==base+offset)
+ tid=ty(record).get_udm_tid(index)
+ assert xr.add_dref(a,tid,xr.dr_R|xr.XREF_USER)
+link(9,"BulkInner",1)
+link(12,"BulkInner",0)
+link(20,"BulkBits",1)
+link(4,"BulkInner",1)
+link(9,"BulkUnion",1)
+""")
+
+
+STACK_QUERY = """import ida_funcs as f, ida_frame as fr, ida_ua as ua, ida_bytes as b, ida_typeinf as ti, idautils, json
+def fields(t,bit):
+ if t.is_array():
+  el=t.get_array_element()
+  yield from fields(el,bit%(8*el.get_size()))
+ if t.is_udt():
+  u=ti.udt_type_data_t()
+  assert t.get_udt_details(u)
+  for i,m in enumerate(u):
+   if m.offset<=bit+7 and bit<m.offset+m.size:
+    yield t.get_udm_tid(i)
+    yield from fields(m.type,bit-m.offset)
+out=[]
+for name in mcp_data:
+ t=ti.tinfo_t()
+ assert t.get_named_type(None,name)
+ u=ti.udt_type_data_t()
+ assert t.get_udt_details(u)
+ for i,m in enumerate(u):
+  tid=t.get_udm_tid(i)
+  for r in idautils.XrefsTo(tid):
+   fn=f.get_func(r.frm)
+   ins=ua.insn_t()
+   assert ua.decode_insn(ins,r.frm)
+   for op in ins.ops:
+    if op.type==ua.o_displ and b.is_stkvar(b.get_flags(r.frm),op.n):
+     off=fr.calc_stkvar_struc_offset(fn,ins,op.n)
+     frame=ti.tinfo_t()
+     assert fr.get_func_frame(frame,fn)
+     if tid not in fields(frame,off*8):out.append([off,name,m.name])
+print(json.dumps(out))
+"""
+
+
+def test_stack_field_audit(build, tmp_path):
+    with live_session(stack_file(build, tmp_path)) as c:
+        setup = stack_data(c)
+        assert not setup["stderr"], setup
+        c.call("analysis_wait")
+        names = ["BulkInner", "BulkUnion", "BulkBits"]
+        old, page = compare(c, STACK_QUERY, "stack_field_audit", dict(types=names), names)
+        assert page["checked"] == 5 and not page["partial"] and page["mismatches"] == 1, page
+        assert old == [r[3:6] for r in page["rows"]] == [[4,"BulkInner","second"]]
+        assert "record.items[0].nested.first" in page["rows"][0][-1]
+        full = c.call("stack_field_audit", include_matches=True)
+        assert not full["partial"] and full["checked"] >= 5
+        assert any("record.items[1].nested.first" in r[-1] and r[6] for r in full["rows"])
+        assert any(r[5] == "high" and r[6] and "record.bits.low" in r[-1] for r in full["rows"])
+        assert any(r[5] == "alias" and r[6] and "record.items[0].nested.second" in r[-1] for r in full["rows"])
+        assert c.call("stack_field_audit", types="BulkInner", count=1, include_matches=True)["next_offset"] == 1
+        reject(c, "stack_field_audit", types="MissingBulkType")

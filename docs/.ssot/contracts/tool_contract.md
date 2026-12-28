@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.49
+Version: v1.50
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -70,6 +70,10 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Function ownership and referenced globals
 
 [Function scope and global audit](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) read the live SDK chunk index and distinct data-reference targets respectively. Function scope reports unowned addresses and half-open chunk bounds. Global audit includes the patched byte count. Only the detached global index may be reused while a monitored IDB generation, path and worker epoch still match. Arbitrary Python calls invalidate it. Missing monitoring forces fresh enumeration.
+
+## Stack member consistency
+
+[stack_field_audit](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) rereads stack member references. Resolve each owner separately. An unresolved frame or ambiguous stack operand is an error. Arrays use element-relative offsets and nested records include overlapping intervals. Only mismatches are listed by default.
 
 ## Paired pseudocode diagnostics
 

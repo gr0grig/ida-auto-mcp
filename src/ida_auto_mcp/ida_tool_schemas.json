@@ -6902,6 +6902,46 @@
     }
   },
   {
+    "name": "stack_field_audit",
+    "description": "Compare member xrefs from stack instructions with actual frame bytes. Follow nested records,\n    arrays and all overlapping union/bitfield alternatives. Excludes non-stack references.\n    Check errors for ambiguous or unresolved sites. Rows default to mismatches.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "types": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Numbered record names. Omit for all."
+        },
+        "include_matches": {
+          "type": "boolean",
+          "description": "Also show consistent references"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "stack_frame",
     "description": "List the stack frame variables of one or more functions.\n\n    Returns each local's name, offset, size and type — the frame layout behind\n    the var_NN names in decompiler output.",
     "inputSchema": {
