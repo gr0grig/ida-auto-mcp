@@ -172,3 +172,83 @@ def test_union_requires_current_expression_id_before_mutating():
     assert "error" in select("16", "stale", 0)
     assert "error" in select("16", "current", 2)
     assert select("16", "current", 0) == {"changed": False, "line": "a.x"}
+
+
+@pytest.mark.parametrize("failure", ["neighbor", "missing", "decompile"])
+def test_union_batch_restores_explicit_and_implicit_choices(failure):
+    class Vector(list):
+        push_back = list.append
+
+    saved = []
+    state = {100: [2, 0]}
+    def read(site, dest):
+        dest.extend(state.get(site, []))
+        return site in state
+
+    cf = SimpleNamespace(entry_ea=90, user_unions=state, get_user_union_selection=read,
+        set_user_union_selection=lambda site, val: state.update({site: list(val)}),
+        save_user_unions=lambda: saved.append(dict(state)))
+    hx = SimpleNamespace(mark_cfunc_dirty=lambda ea: None,
+        user_unions_find=lambda table, site: site if site in table else None,
+        user_unions_end=lambda table: None, user_unions_erase=lambda table, site: table.pop(site))
+
+    def groups(tree, sites, hints):
+        changed = bool(saved)
+        if changed and failure == "decompile":
+            raise ValueError("decompiler failed")
+        result = {}
+        for site in sites:
+            info = dict(expression_id=str(site), selected=int(changed), members=[{}, {}])
+            result[site] = [(info, "field", [2, 0], [1])]
+        if changed and failure == "neighbor":
+            result[101].append((dict(selected=1), "neighbor", [1], [3]))
+        if changed and failure == "missing":
+            result[101] = []
+        return result
+
+    apply = load_operation("api_types.py", "_apply_union_batch", parse_address=int,
+        ida_funcs=SimpleNamespace(get_func=lambda ea: SimpleNamespace(start_ea=90)),
+        ida_pro=SimpleNamespace(intvec_t=Vector), ida_hexrays=hx, IDAError=ValueError,
+        _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
+    with pytest.raises(ValueError, match="isolated|disappeared|decompiler failed"):
+        apply(cf, [dict(addr=str(i), expression_id=str(i), member_index=1) for i in [100, 101]])
+    assert saved == [{100: [2, 1], 101: [2, 1]}, {100: [2, 0]}]
+    assert state == {100: [2, 0]}
+
+
+@pytest.mark.parametrize("failure", ["partial", "wrong_key", "lost", "success"])
+def test_union_batch_repeated_accesses(failure):
+    class Vector(list):
+        push_back = list.append
+
+    state = {}
+    cf = SimpleNamespace(entry_ea=90, user_unions=state, get_user_union_selection=lambda *a: False,
+        set_user_union_selection=lambda site, val: state.update({site: list(val)}),
+        save_user_unions=lambda: None)
+    hx = SimpleNamespace(mark_cfunc_dirty=lambda ea: None,
+        user_unions_find=lambda table, site: site, user_unions_end=lambda table: None,
+        user_unions_erase=lambda table, site: table.pop(site))
+
+    def groups(tree, sites, hints):
+        rows = []
+        for i in range(3):
+            info = dict(expression_id=str(i), selected=int(bool(state)), members=[{}, {}])
+            key = "other" if failure == "wrong_key" and i == 2 else "field"
+            rows.append((info, key, [0], [i]))
+        if state and failure == "lost":
+            rows.pop()
+        return {100: rows}
+
+    apply = load_operation("api_types.py", "_apply_union_batch", parse_address=int,
+        ida_funcs=SimpleNamespace(get_func=lambda ea: SimpleNamespace(start_ea=90)),
+        ida_pro=SimpleNamespace(intvec_t=Vector), ida_hexrays=hx, IDAError=ValueError,
+        _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
+    ids = ["0", "1"] if failure == "partial" else ["0", "1", "2"]
+    edits = [dict(addr="100", expression_ids=ids, member_index=1)]
+    if failure == "success":
+        assert apply(cf, edits) == {"changed": 1, "verified": 1}
+        assert state == {100: [1]}
+    else:
+        with pytest.raises(ValueError, match="every occurrence|did not verify"):
+            apply(cf, edits)
+        assert not state

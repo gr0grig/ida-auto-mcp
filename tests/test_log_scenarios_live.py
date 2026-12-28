@@ -640,6 +640,25 @@ ida_auto.auto_wait()
         with pytest.raises(AssertionError, match="same function"):
             c.call("union_selection", addr=sites[0], inspect_addrs=["0x30000020"])
         assert c.call("union_selection", **params)["sites"] == singles
+        edits = []
+        for i in [1, 3]:
+            expr, = singles[i]["expressions"]
+            edits.append(dict(addr=sites[i], expression_id=expr["expression_id"],
+                              member_index=1 - expr["selected"]))
+        for bad, msg in [(dict(edits[1], expression_id="old"), "expression_id"),
+                         (dict(edits[1], member_index=99), "member_index"),
+                         (edits[0], "distinct")]:
+            with pytest.raises(AssertionError, match=msg):
+                c.call("union_selection", addr=sites[0], edits=[edits[0], bad])
+            assert c.call("union_selection", **params)["sites"] == singles
+        applied = c.call("union_selection", addr=sites[0], edits=edits)
+        assert applied == {"changed": 2, "verified": 2}
+        current = c.call("union_selection", **params)["sites"]
+        for i, edit in zip([1, 3], edits):
+            expr, = current[i]["expressions"]
+            assert expr["selected"] == edit["member_index"]
+            edit["expression_id"] = expr["expression_id"]
+        assert c.call("union_selection", addr=sites[0], edits=edits) == {"changed": 0, "verified": 2}
 
 
 def test_store_through_narrow_record_member(build, tmp_path):

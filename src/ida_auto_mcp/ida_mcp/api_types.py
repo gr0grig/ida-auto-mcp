@@ -1492,6 +1492,97 @@ def _union_groups(cf, addresses, hints):
     return groups
 
 
+def _apply_union_batch(cf, edits):
+    """Validate all tokens on one snapshot and verify all choices after a single save."""
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 100:
+        raise IDAError("Expected 1..100 union edits")
+    entry = cf.entry_ea
+    requested = {}
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) not in (
+            {"addr", "expression_id", "member_index"}, {"addr", "expression_ids", "member_index"}
+        ):
+            raise IDAError("Each union edit requires addr, expression_id or expression_ids, and member_index")
+        site = parse_address(edit["addr"])
+        func = ida_funcs.get_func(site)
+        if not func or func.start_ea != entry or site in requested:
+            raise IDAError("Use distinct instruction addresses in the same function")
+        if type(edit["member_index"]) is not int:
+            raise IDAError("Expected an integer member_index")
+        requested[site] = edit
+    groups = _union_groups(cf, requested, None)
+    changes, checks, previous = {}, {}, {}
+    for site, edit in requested.items():
+        group = groups[site]
+        ids = edit.get("expression_ids", [edit.get("expression_id")])
+        if (not isinstance(ids, list) or not ids or not all(isinstance(s, str) for s in ids)
+                or len(set(ids)) != len(ids)):
+            raise IDAError("Expected a nonempty list of distinct expression_ids")
+        selected = [a for a in group if a[0]["expression_id"] in ids]
+        if len(selected) != len(ids):
+            raise IDAError(f"Stale or unknown expression_id at {site:#x}")
+        info, key, path, ancestors = selected[0]
+        index = edit["member_index"]
+        if not 0 <= index < len(info["members"]):
+            raise IDAError(f"Invalid member_index at {site:#x}")
+        same = [a for a in group if a[1] == key]
+        if len(ids) > 1:
+            if len(same) != len(ids) or any(a[1] != key for a in selected):
+                raise IDAError("Multiple IDs must cover every occurrence of the same union expression")
+            occurrence = None
+        else:
+            occurrence = [a[0]["expression_id"] for a in same].index(ids[0])
+        neighbors = [(k, row["selected"]) for row, k, _, chain in group
+                     if (k != key if occurrence is None else ancestors[0] not in chain and chain[0] not in ancestors)]
+        checks[site] = key, occurrence, neighbors, index, len(ids)
+        if any(a[0]["selected"] != index for a in selected):
+            choice = ida_pro.intvec_t()
+            for step in path[:-1] + [index]:
+                choice.push_back(step)
+            changes[site] = choice
+            prior = ida_pro.intvec_t()
+            previous[site] = prior if cf.get_user_union_selection(site, prior) else None
+    if not changes:
+        return {"changed": 0, "verified": len(checks)}
+    verified = False
+    try:
+        for site, choice in changes.items():
+            cf.set_user_union_selection(site, choice)
+        cf.save_user_unions()
+        ida_hexrays.mark_cfunc_dirty(entry)
+        fresh = decompile_checked(entry, fresh=True)
+        after = _union_groups(fresh, requested, None)
+        for site, (key, occurrence, neighbors, index, count) in checks.items():
+            matches = [a for a in after[site] if a[1] == key]
+            if occurrence is None:
+                remaining = [(k, row["selected"]) for row, k, _, _ in after[site] if k != key]
+                if (len(matches) != count or remaining != neighbors
+                        or any(a[0]["selected"] != index for a in matches)):
+                    raise IDAError(f"Repeated union accesses did not verify at {site:#x}")
+                continue
+            if occurrence >= len(matches):
+                raise IDAError(f"Union expression disappeared at {site:#x}")
+            actual, _, _, chain = matches[occurrence]
+            remaining = [(k, row["selected"]) for row, k, _, other in after[site]
+                         if chain[0] not in other and other[0] not in chain]
+            if actual["selected"] != index or remaining != neighbors:
+                raise IDAError(f"Union selection could not be isolated at {site:#x}")
+        verified = True
+        return {"changed": len(changes), "verified": len(checks)}
+    finally:
+        if not verified:
+            for site, prior in previous.items():
+                if prior is not None:
+                    cf.set_user_union_selection(site, prior)
+                else:
+                    unions = cf.user_unions
+                    it = ida_hexrays.user_unions_find(unions, site)
+                    if it != ida_hexrays.user_unions_end(unions):
+                        ida_hexrays.user_unions_erase(unions, it)
+            cf.save_user_unions()
+            ida_hexrays.mark_cfunc_dirty(entry)
+
+
 @tool
 @idasync
 def union_selection(
@@ -1500,8 +1591,9 @@ def union_selection(
     member_index: Annotated[int, "Member index from inspection; omit to list expressions"] = -1,
     inspect_addrs: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Inspect 1..100 additional addresses in this function. Returns sites including addr in input order. Read only."] = None,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+    edits: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Atomic batch of {addr, expression_id, member_index} at distinct sites in this function. Use expression_ids instead for all occurrences of the same expression at a site. Use current inspection IDs. Returns changed and verified counts."] = None,
 ) -> dict:
-    """Inspect union accesses at an instruction or select a member for one expression.
+    """Inspect union accesses or select members at distinct instructions in one function.
     For a member without its own address, use its nearest addressed ancestor.
     Inspection and verification use fresh pseudocode so recent field type changes are visible.
     At a call or pseudocode line address, related_addrs lists other instructions owning union expressions.
@@ -1509,6 +1601,10 @@ def union_selection(
     ea = parse_address(addr)
     cf = decompile_checked(ea, fresh=True)
     entry = cf.entry_ea
+    if edits is not None:
+        if inspect_addrs is not None or expression_id or member_index != -1:
+            raise IDAError("Use edits alone with addr identifying the containing function")
+        return _apply_union_batch(cf, edits)
     if inspect_addrs is not None:
         if expression_id or member_index != -1 or not 1 <= len(inspect_addrs) <= 100:
             raise IDAError("inspect_addrs requires 1..100 addresses and cannot edit")
