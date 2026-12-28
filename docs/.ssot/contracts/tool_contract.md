@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.80
+Version: v1.81
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -98,7 +98,7 @@ The [coverage tools](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) and [wor
 
 ## Local naming evidence
 
-[local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. Generated locals are selected by default. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
+[local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. Generated locals are selected by default. `include_placeholders=true` adds numbered placeholders, including arguments and saved names. `protected_ids` identifies saved names in this mode. Prefer body references over declaration lines. `decomp_scan` can attach `instruction_context` to findings for scalar comparisons and x87 leaves without changing their status. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
 
 ## Database metadata differences
 

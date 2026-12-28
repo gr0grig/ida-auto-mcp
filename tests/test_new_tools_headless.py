@@ -405,3 +405,36 @@ print(f.get_udm('readByte')[1].type)"""
         c.python(f"assert ida_name.set_name({target}, 'OtherReadByte', ida_name.SN_NOWARN)")
         row, = c.call("audit_vtables", tables=[opts], timeout_sec=120)["findings"]
         assert row["suggested"] == "OtherReadByte"
+
+
+def test_scalar_and_fpu_warning_context(build, tmp_path):
+    dll = assemble(tmp_path, """.code
+scalar proc
+  cmpeqss xmm0, dword ptr [rdx]
+  ret
+scalar endp
+wide proc
+  cmpeqps xmm0, xmmword ptr [rdx]
+  ret
+wide endp
+multi proc
+  cmpeqss xmm0, dword ptr [rdx]
+  nop
+  ret
+multi endp
+fpadd proc
+  fadd st(0), st(1)
+  ret
+fpadd endp
+""", "scalar wide multi fpadd")
+    with database(dll, create=True) as (c, _):
+        addrs = exports(c)
+        for name, match in (("scalar", "32-bit"), ("wide", "None"), ("multi", "None"), ("fpadd", "x87")):
+            note = c.python(f"from ida_auto_mcp.ida_mcp.api_decomp_scan import _leaf_instruction_context as ctx\nprint(ctx(ida_funcs.get_func({addrs[name]})))")
+            assert match in note, note
+        c.edit("set_type", edits=dict(kind="function", addr=addrs["fpadd"], signature="void __fastcall fpadd(void);"), timeout_sec=120)
+        c.call("analysis_wait")
+        scan = c.call("decomp_scan", addrs=addrs["fpadd"], kinds="warning", verify_stability=True, timeout_sec=120)
+        assert not scan["errors"] and not scan["unstable_functions"]
+        assert any("x87" in row.get("instruction_context", "") and row["status"] == "review"
+                   for row in scan["findings"]), scan

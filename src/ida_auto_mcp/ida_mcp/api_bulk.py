@@ -81,12 +81,16 @@ def _paired(entries, offset, count, project):
                 partial=bool(errors or changed or following is not None)), rows
 
 
-def _local_rows(check, cf, plain, all_locals, context_lines):
+def _local_rows(check, cf, plain, all_locals, context_lines, include_placeholders=False):
     variables = {}
+    protected = []
     by_name = defaultdict(list)
     for i, v in enumerate(cf.get_lvars()):
         check()
-        if not all_locals and (v.has_user_name or v.is_arg_var or
+        placeholder = include_placeholders and re.fullmatch(r"[av]\d+", v.name)
+        if placeholder and (v.has_user_name or v.is_arg_var):
+            protected.append(local_id(cf.entry_ea, v))
+        if not all_locals and not placeholder and (v.has_user_name or v.is_arg_var or
                                not re.fullmatch(r"v\d+(?:_\d+)?|[ijk]|result|var_\w+|", v.name)):
             continue
         variables[i] = [local_id(cf.entry_ea, v), v.name, str(v.type()), [], [], [], []]
@@ -127,15 +131,27 @@ def _local_rows(check, cf, plain, all_locals, context_lines):
                 variables[i][5].append([expr.m, render(expr)])
     lines = {}
     if context_lines:
+        # Hex-Rays counts prototype and local declarations in hdrlines.
+        # Spend a small context budget on actual uses, falling back to the
+        # declaration only when a variable has no rendered body reference.
+        header = min(len(plain), max(0, getattr(cf, "hdrlines", 0)))
+        fallback = {}
         for n, line in enumerate(plain, 1):
             check()
             for word in set(re.findall(r"[\w$]+", line)):
                 for idx in by_name.get(word, ()):
+                    if n <= header:
+                        fallback.setdefault(idx, n)
+                        continue
                     slots = variables[idx][6]
                     if len(slots) < context_lines:
                         slots.append(n)
                         lines[str(n)] = line
-    return dict(rows=list(variables.values()), lines=lines)
+        for idx, n in fallback.items():
+            if not variables[idx][6]:
+                variables[idx][6].append(n)
+                lines[str(n)] = plain[n - 1]
+    return dict(rows=list(variables.values()), lines=lines, **({"protected_ids": protected} if include_placeholders else {}))
 
 
 @tool
@@ -143,8 +159,9 @@ def _local_rows(check, cf, plain, all_locals, context_lines):
 def local_evidence(
     addrs: Annotated[list[str] | str, "Entries or function names"],
     all_locals: Annotated[bool, "Include arguments and named locals. Default selects generated non-arguments."] = False,
-    context_lines: Annotated[int, "First 0..10 pseudocode lines mentioning each name. Text matches can be ambiguous."] = 2,
+    context_lines: Annotated[int, "First 0..10 body lines mentioning each name. Falls back to a header line for names without a body match. Text matches can be ambiguous."] = 2,
     offset: int = 0, count: int = 10, timeout_sec: int = 120,
+    include_placeholders: Annotated[bool, "Also inspect saved aN/vN names and numbered arguments. protected_ids lists these saved or argument IDs for manual review."] = False,
 ) -> dict:
     """Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]
     and one-based line references for local naming. Function warnings and colored spans are unfiltered.
@@ -152,7 +169,7 @@ def local_evidence(
     if not 0 <= context_lines <= 10:
         raise IDAError("context_lines must be 0..10")
     def project(check, cf, plain):
-        return _local_rows(check, cf, plain, all_locals, context_lines)
+        return _local_rows(check, cf, plain, all_locals, context_lines, include_placeholders)
     page, observations = _paired(_entries(addrs), offset, count, project)
     functions = {}
     for address, obs in observations.items():

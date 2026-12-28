@@ -79,6 +79,19 @@ print(json.dumps(out))
             assert all([row[1], row[2]] in [v[-2:] for v in variables] for row in fn["rows"])
             assert all(row[3] == assignments.get(row[1], []) for row in fn["rows"])
             assert any(row[3] for row in fn["rows"]) and any(row[4] for row in fn["rows"])
+            header = int(c.python(f"f=ida_hexrays.decompile({ea}); f.get_pseudocode(); print(f.hdrlines)"))
+            body = text.splitlines()[header:]
+            matched = 0
+            import re
+            for row in fn["rows"]:
+                if not row[1]:
+                    continue
+                first = next((i for i, line in enumerate(body, header+1)
+                              if row[1] in re.findall(r"[\w$]+", line)), None)
+                if first is not None:
+                    assert row[6] == [first]
+                    matched += 1
+            assert matched >= 10
             for n, line in fn["lines"].items():
                 assert text.splitlines()[int(n)-1] == line
         short = c.call("local_evidence", addrs=addresses, count=1, context_lines=0, max_output_chars=0)
@@ -461,3 +474,21 @@ from ida_auto_mcp.ida_mcp import api_pseudocode as m
 m.hx.decompile = m._native
 del m._native, m._visits
 """)
+
+
+def test_evidence_protected_placeholders(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["repeat"]
+        c.types(repeat="int __cdecl repeat(int a1, int count);")
+        def observe(**kw):
+            return c.call("local_evidence", addrs=addr, context_lines=1,
+                          timeout_sec=120, **kw)["functions"][addr]
+        default = observe()
+        candidate = next(r for r in default["rows"] if r[1].startswith("v") and r[3])
+        renamed = c.call("rename", batch=dict(local=[dict(func_addr=addr, old=candidate[0], new="a77")]),
+                         timeout_sec=120)
+        assert renamed["local"][0]["ok"], renamed
+        assert not any(r[1] in ("a1", "a77") for r in observe()["rows"])
+        result = observe(include_placeholders=True)
+        assert {r[1] for r in result["rows"] if r[0] in result["protected_ids"]} == {"a1", "a77"}
+        assert "count" not in [r[1] for r in result["rows"]]

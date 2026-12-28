@@ -68,7 +68,7 @@ All examples for a loaded database also require its exact `instance_id`. Inspect
 
 ### local_evidence
 
-Use `local_evidence(addrs=[...], context_lines=2)` to collect naming evidence. The returned columns describe each row. Line numbers index the function’s `lines` map. Set `all_locals=true` for arguments and named locals. Resolve ambiguous text matches against `local_id` and `local_usage` before edits.
+Use `local_evidence(addrs=[...], context_lines=2)` to collect naming evidence. The returned columns describe each row. Line numbers index the function’s `lines` map. Use `include_placeholders=true` to include numbered arguments and saved placeholder names. Check `protected_ids` before renaming. Body references take priority over declarations. Set `all_locals=true` for arguments and named locals. Resolve ambiguous text matches against `local_id` and `local_usage` before edits.
 
 ### metadata_snapshot
 
