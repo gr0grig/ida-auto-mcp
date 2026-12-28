@@ -1491,11 +1491,18 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         if not typ.is_udt() or not 0 < typ.get_size() <= var.width:
             raise IDAError("new_type must be a fixed aggregate fitting the original slot")
         hits = 0
+        cast_copy = False
         for item in cf.treeitems:
             if item.ea != site or item.op != hx.cot_asg:
                 continue
             lhs = item.cexpr.x
             width = lhs.type.get_size()
+            # Hex-Rays can render a whole-object copy as *(New *)&old.first.
+            # Only unwrap the exact new aggregate and a direct address-of.
+            if (lhs.op == hx.cot_ptr and lhs.type.equals_to(typ)
+                    and lhs.x.op == hx.cot_cast and lhs.x.x.op == hx.cot_ref):
+                cast_copy = True
+                lhs = lhs.x.x.x
             while lhs.op == hx.cot_memref and lhs.m == 0:
                 lhs = lhs.x
             if (lhs.op == hx.cot_var and local_id(ea, cf.get_lvars()[lhs.v.idx]) == local
@@ -1595,15 +1602,30 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         fresh = _tree(ea)
         shared = [v for v in visible(fresh) if v.location.compare(var.location) == 0]
         added = [v for v in shared if v.defea == definition and local_id(ea, v) not in before]
+        # Hex-Rays can anchor the unsplit local inside the second store.
+        # Accept a relocated first definition only for a unique unedited
+        # slot, with the original name, type and width still present.
+        if (mode == "first_store" and len(added) == 1 and len(shared) == 2
+                and site <= var.defea < ida_bytes.get_item_end(site)
+                and not var.has_user_type and not previous.lmaps.size()
+                and not any(s.ll.location.compare(var.location) == 0 for s in previous.lvvec)
+                and sum(v.location.compare(var.location) == 0 for v in before.values()) == 1):
+            prior = [v for v in shared if v.defea < site and v.name == var.name
+                     and v.type().equals_to(var.type()) and v.width == var.width]
+            if len(prior) == 1:
+                local = local_id(ea, prior[0])
         if len(added) != 1 or not any(local_id(ea, v) == local for v in shared):
             return dict(
                 ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored."
             )
         if new_type:
             key = local_id(ea, added[0])
-            updated = api_types._set_local_type(ea, dict(local_id=key, ty=new_type))
-            if not updated.get("ok"):
-                raise IDAError("New local type rejected")
+            # A redundant MLI_TYPE on a split slot can propagate the narrower
+            # type to the earlier, wider object, creating a red local.
+            if mode != "first_store" or not added[0].type().equals_to(typ):
+                updated = api_types._set_local_type(ea, dict(local_id=key, ty=new_type))
+                if not updated.get("ok"):
+                    raise IDAError("New local type rejected")
             fresh = _tree(ea)
             current = {local_id(ea, v): v for v in visible(fresh)}
             if (
@@ -1612,6 +1634,26 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
                 or not current[key].type().equals_to(get_type_by_name(new_type))
             ):
                 raise IDAError("Typed split missing on readback")
+            if mode == "first_store" and (
+                not current[local].type().equals_to(var.type())
+                or current[local].width != var.width
+                or (current[local].is_overlapped_var and not var.is_overlapped_var)
+                or current[key].is_overlapped_var
+            ):
+                return dict(ok=False, reason="Split changed the original type or introduced overlapping locals. Saved settings restored.")
+            if mode == "first_store" and cast_copy:
+                # A partially split aggregate may keep the high fields on
+                # the old binding even when neither local is marked red.
+                seen_new = False
+                variables = fresh.get_lvars()
+                for item in fresh.treeitems:
+                    if item.op != hx.cot_var:
+                        continue
+                    binding = local_id(ea, variables[item.cexpr.v.idx])
+                    if binding == key:
+                        seen_new = True
+                    elif binding == local and seen_new:
+                        return dict(ok=False, reason="Mixed aggregate lifetimes after the copy. Saved settings restored.")
             added = [current[key]]
         result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
         keep = not preview

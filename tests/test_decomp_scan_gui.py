@@ -3283,3 +3283,44 @@ print(max(i.ea for i in cf.treeitems if i.op == h.cot_call and i.cexpr.x.obj_ea 
         types = {x["local_id"]: x["type"] for x in c.call("list_locals", addr=ea)["locals"]}
         assert types[slot["local_id"]] == "SlotViews"
         assert types[split["new"]["local_id"]] == "SlotPair"
+
+
+@pytest.mark.parametrize("function", ["reused_range", "mixed_range"])
+def test_first_store_cast_copy_preserves_original(build, tmp_path, function):
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        ea = c.exports[function]
+        c.declare("struct Builder24 { int *state; int rest[5]; }; struct Range16 { int *cursor, *end; int count, limit; };")
+        c.types(fill_pair="int __cdecl f(Builder24 *slot)", read_pair="int __cdecl f(Range16 *slot)",
+                **{function: "int __cdecl f(Range16 *source)"})
+        c.call("analysis_wait", timeout_sec=60)
+        before = c.code(function)
+        slot, = [v for v in c.call("list_locals", addr=ea)["locals"] if v["type"] == "Builder24"]
+        site = c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({ea}); cf.get_pseudocode()
+print(hex(next(i.ea for i in cf.treeitems if i.op==h.cot_asg and i.cexpr.x.op==h.cot_ptr)))
+""")
+        args = dict(addr=ea, local=slot["local_id"], at=site, boundary="first_store", new_type="Range16")
+        saved = tmp_path / "cast_copy.i64"
+        with pytest.raises(AssertionError, match="Expected one field store"):
+            c.call("split_stack_local", **dict(args, new_type="Builder24"))
+        preview = c.call("split_stack_local", **args, preview=True)
+        if function == "mixed_range":
+            assert not preview["ok"] and "Mixed aggregate" in preview["reason"]
+            assert c.code(function) == before
+            rejected = c.call("split_stack_local", **args)
+            assert not rejected["ok"] and "Mixed aggregate" in rejected["reason"]
+            assert c.code(function) == before
+            return
+        assert preview["ok"] and c.code(function) == before
+        result = c.call("split_stack_local", **args)
+        assert result["ok"] and result["new"] == preview["new"]
+        assert result["original"] == preview["original"]
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        bindings = {r["local_id"]: r for r in c.call("list_locals", addr=ea)["locals"]}
+        assert bindings[result["original"]]["type"] == "Builder24"
+        assert bindings[result["new"]["local_id"]]["type"] == "Range16"
+        code = c.call("decompile", addr=ea)["code"]
+        assert "OVERLAPPED" not in code and "SPLIT" in code
+        assert "read_pair(&" + result["new"]["name"] + ")" in code

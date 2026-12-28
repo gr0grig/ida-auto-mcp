@@ -63,3 +63,51 @@ API __declspec(naked) int reused_pair(void) {
         ret
     }
 }
+
+/* Copy a 16-byte range over a 24-byte builder at the same stack address. */
+API __declspec(naked) int reused_range(void *source) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 24
+        mov dword ptr [ebp-24], 0
+        lea eax, [ebp-24]
+        push eax
+        call fill_pair
+        add esp, 4
+        mov eax, [ebp+8]
+        movups xmm0, [eax]
+        movups [ebp-24], xmm0
+        lea eax, [ebp-24]
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+API __declspec(naked) int mixed_range(void *source) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 24
+        mov dword ptr [ebp-24], 0
+        lea eax, [ebp-24]
+        push eax
+        call fill_pair
+        add esp, 4
+        mov eax, [ebp+8]
+        movups xmm0, [eax]
+        movups [ebp-24], xmm0
+        mov dword ptr [ebp-16], 7
+        lea eax, [ebp-24]
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}

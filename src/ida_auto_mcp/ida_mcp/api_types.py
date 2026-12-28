@@ -750,7 +750,7 @@ def split_stack_local(
 
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
-    Use first_store with new_type for a field-wise lifetime beginning at byte zero. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
+    Use first_store with new_type for a field-wise lifetime or exact aggregate copy beginning at byte zero. Check the returned original ID because a previously unedited definition can move. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
     When a single split fails, preview with original_at pointing to the other
     assignment of the same unedited local. Use the returned IDs for both lifetimes.
     An unconfirmed split and a preview restore all prior local settings.
