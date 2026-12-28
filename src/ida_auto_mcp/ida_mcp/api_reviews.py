@@ -215,6 +215,14 @@ def _bind_ctree(cache, start, cf):
         cache["cf", start] = cf
 
 
+def _review_ctree(start, cache):
+    current = cache.get(("cf", start))
+    if current is not None:
+        return current
+    flags = 0 if ("allow_cached_ctree", start) in cache else hx.DECOMP_NO_CACHE
+    return hx.decompile(start, None, flags)
+
+
 def _entity(ea, detailed, cache, legacy=False):
     func = ida_funcs.get_func(ea)
     start = func.start_ea if func else ida_bytes.get_item_head(ea)
@@ -237,7 +245,7 @@ def _entity(ea, detailed, cache, legacy=False):
         from .api_analysis import _snapshot_function
 
         try:
-            cf = cache.get(("cf", start)) or hx.decompile(start, None, hx.DECOMP_NO_CACHE)
+            cf = _review_ctree(start, cache)
         except hx.DecompilationFailure:
             cf = None
         if cf:
@@ -489,6 +497,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         scanned[entry] = index
         if getattr(scan, "cf", None):
             _bind_ctree(cache, entry, scan.cf)
+        elif use_cache:
+            # Metadata-only inspections still fingerprint the function below.
+            # Related functions outside this request always get fresh ctrees.
+            cache["allow_cached_ctree", entry] = True
 
     # A name-only inspection need not decompile. Stabilize auto prototypes
     # before capturing any callers of other functions in this batch.

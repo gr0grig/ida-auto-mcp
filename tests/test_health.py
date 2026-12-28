@@ -232,3 +232,23 @@ class TestRediscoverInstances:
         registry = MagicMock()
         registry.list_instances.side_effect = RuntimeError("boom")
         assert rediscover_instances(registry) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation time")
+def test_pid_reuse_retire_only_old_registration(tmp_path):
+    import os
+    from ida_auto_mcp.registry import InstanceRegistry
+    from ida_auto_mcp.health import missing_local_process
+    registry = InstanceRegistry(str(tmp_path / "registry.json"))
+    pid = os.getpid()
+    old = registry.register(pid, 15001, "old.i64")
+    current = registry.register(pid, 15002, "current.i64")
+    data = registry._load()
+    data["instances"][old]["registered_at"] = "2001-01-01T00:00:00+00:00"
+    registry._save(data)
+    assert missing_local_process(data["instances"][old])
+    assert not missing_local_process(dict(data["instances"][old], host="remote.invalid"))
+    for stamp in ("", "bad", "2001-01-01"):
+        assert not missing_local_process(dict(pid=pid, registered_at=stamp))
+    assert cleanup_stale_instances(registry) == [old]
+    assert set(registry.list_instances()) == {current}

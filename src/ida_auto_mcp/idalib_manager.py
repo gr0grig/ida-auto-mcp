@@ -18,7 +18,7 @@ from collections import deque
 from uuid import uuid4
 from typing import TYPE_CHECKING
 
-from .health import is_process_alive, ping_instance, query_binary_identity
+from .health import is_process_alive, ping_instance, query_binary_identity, _reused_pid
 from .identity import (EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, PACKED_OPEN_EXIT, PACKED_CONFLICT_EXIT,
                        database_open_diagnostic, normalize_fingerprint, snapshot_stamp)
 
@@ -480,7 +480,7 @@ class IdalibManager:
     def _persistent(self, iid):
         info = self.registry.get_instance(iid)
         if (sys.platform == "win32" and info and info.get("type") == "idalib"
-                and info.get("persistent") is True and info.get("close_namespace")):
+                and info.get("persistent") is True and info.get("close_namespace") and not _reused_pid(info)):
             return info
 
     def close_all_sessions(self) -> int:
@@ -510,7 +510,7 @@ class IdalibManager:
                 "type": "idalib",
             })
         for iid, info in self.registry.list_instances().items():
-            if info.get("type") == "idalib" and info.get("persistent") and is_process_alive(info["pid"]):
+            if info.get("type") == "idalib" and info.get("persistent") and is_process_alive(info["pid"]) and not _reused_pid(info):
                 result.append({k:info.get(k) for k in ("instance_id", "pid", "host", "port", "binary_name",
                                                       "binary_path", "type", "persistent", "py_eval_enabled")} | {"instance_id":iid})
         return result

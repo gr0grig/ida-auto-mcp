@@ -973,3 +973,17 @@ def test_page_guard_invalidates_on_native_view_edits(monkeypatch):
         assert original == revision() and metadata.views is views
     worker._scan_epoch += 1
     assert revision() != original
+
+
+def test_metadata_review_cache_is_local_to_selected_entry():
+    from types import SimpleNamespace
+    calls = []
+    hx = SimpleNamespace(DECOMP_NO_CACHE=8, decompile=lambda *args: calls.append(args))
+    get = _worker_function("api_reviews.py", "_review_ctree", {"hx": hx})
+    get(10, {})
+    cache = {("allow_cached_ctree", 10): True}
+    get(10, cache)
+    get(20, cache)
+    cache["cf", 10] = "scanned"
+    assert get(10, cache) == "scanned"
+    assert calls == [(10, None, 8), (10, None, 0), (20, None, 8)]

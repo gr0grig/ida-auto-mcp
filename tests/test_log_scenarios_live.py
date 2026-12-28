@@ -160,6 +160,12 @@ for i in range(170):
         result = c.call("review_batch", function_items=items, max_output_chars=0)
         assert result["saved"] == len({r["review_id"] for r in result["reviews"]}) == 170
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
+        cached = c.call("review_batch", function_items=items, use_cache=True, max_output_chars=0)
+        assert cached == result
+        assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
+        c.python("import ida_problems as p; p.forget_problem(p.PR_ILLADDR, 0x30000000)")
+        reject(function_items=items, use_cache=True)
+        assert sum(row.get("review_state") == "reviewed" for row in scan()) == 169
 
 
 def test_atomic_declaration_checks_and_rollback(build):

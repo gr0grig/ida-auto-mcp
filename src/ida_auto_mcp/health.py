@@ -15,11 +15,39 @@ if TYPE_CHECKING:
     from .registry import InstanceRegistry
 
 
+def _reused_pid(info: dict) -> bool:
+    """An existing process started after registration cannot own that session."""
+    stamp = info.get("registered_at")
+    if sys.platform != "win32" or not stamp:
+        return False
+    import ctypes
+    from datetime import datetime
+    import _winapi
+
+    try:
+        registered = datetime.fromisoformat(stamp)
+        if registered.tzinfo is None:
+            return False
+        handle = _winapi.OpenProcess(0x1000, False, info["pid"])
+        try:
+            times = (ctypes.c_ulonglong * 4)()
+            if not ctypes.windll.kernel32.GetProcessTimes(
+                ctypes.c_void_p(handle), *(ctypes.byref(times, i * 8) for i in range(4))
+            ):
+                return False
+            created = (times[0] - 116444736000000000) / 10_000_000
+            return created > registered.timestamp() + 1
+        finally:
+            _winapi.CloseHandle(handle)
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def missing_local_process(info: dict) -> bool:
     """Passive diagnostic only. This check never authenticates a listener."""
     pid = info.get("pid")
     return (info.get("host", "127.0.0.1") in _ALLOWED_HOSTS
-            and type(pid) is int and 0 < pid <= 0x7fffffff and not is_process_alive(pid))
+            and type(pid) is int and 0 < pid <= 0x7fffffff and (not is_process_alive(pid) or _reused_pid(info)))
 
 
 def is_process_alive(pid: int) -> bool:
@@ -111,7 +139,7 @@ def check_instance_health(instance: dict) -> bool:
         True if instance is healthy
     """
     # Check 1: Process alive
-    if not is_process_alive(instance["pid"]):
+    if not is_process_alive(instance["pid"]) or _reused_pid(instance):
         return False
 
     # Check 2: HTTP ping
@@ -137,7 +165,7 @@ def cleanup_stale_instances(registry: "InstanceRegistry", timeout_seconds: int =
     """
     # Probe processes outside the registry lock. Busy IDAs can miss pings.
     dead = {iid: info for iid, info in registry.list_instances().items()
-            if info.get("pid") is not None and not is_process_alive(info["pid"])}
+            if missing_local_process(info)}
     # The central host keeps its original registry object across a hot update.
     # Older hosts can use this generation's cleanup against the same on-disk file.
     if not hasattr(registry, "expire_dead"):
