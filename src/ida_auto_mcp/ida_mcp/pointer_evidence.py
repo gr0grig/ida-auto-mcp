@@ -6,6 +6,22 @@ import ida_idaapi
 from .ctree_repairs import _branch_uses, _tree_items
 
 
+def wrapped_index(expr):
+    """Recognize a negative element scale rendered as an unsigned divisor."""
+    if expr.op != h.cot_idx:
+        return
+    div = expr.y
+    if div.op == h.cot_sub and div.y.op == h.cot_num:
+        div = div.x
+    if div.op != h.cot_udiv or div.y.op != h.cot_num:
+        return
+    size = div.type.get_size()
+    width = expr.type.get_size()
+    if (size in (4, 8) and width in (2, 4, 8, 16)
+            and div.y.type.get_size() == size and div.y.numval() == (1 << (size * 8)) - width):
+        return div, width
+
+
 def _uncast(e):
     while e.op == h.cot_cast:
         e = e.x
@@ -135,6 +151,10 @@ def repeated_pointers(cf, assignment_exprs=None):
                 continue
             sources.setdefault(a.x.v.idx, []).append(source)
             assignments.setdefault(a.x.v.idx, []).append(a)
+    # Hot reload retains the original native hooks until IDA exits.
+    from . import ctree_repairs
+    build_index = getattr(ctree_repairs, "_branch_locations", None)
+    locations = None
     for idx, sites in by_var.items():
         var = cf.get_lvars()[idx]
         if len(sites) < 2 or not var.is_reg1() or var.is_arg_var:
@@ -147,7 +167,12 @@ def repeated_pointers(cf, assignment_exprs=None):
             if None not in roles and len({key for _, key in roles}) == 1:
                 indexed = {mode for mode, _ in roles} in ({"index"}, {"start", "step"})
         for site in sorted(set(sites))[1:]:
-            found = _branch_uses(cf, idx, site)
+            if build_index is None:
+                found = _branch_uses(cf, idx, site)
+            else:
+                if locations is None:
+                    locations = build_index(cf)
+                found = _branch_uses(cf, idx, site, locations)
             if found:
                 from .recovery_evidence import block_copy_offsets
                 reg = h.get_mreg_name(var.get_reg1(), var.width)

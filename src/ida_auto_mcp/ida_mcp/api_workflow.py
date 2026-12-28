@@ -2533,6 +2533,8 @@ def repair_pointer_index(
     from . import ctree_repairs as fixes
     from .api_formats import _undoable
 
+    if not hasattr(fixes, "_index_plan"):
+        raise IDAError("Restart this IDA instance to load the new pointer-index repair hook")
     if (type(preview) is not bool or not isinstance(sites, list) or not 1 <= len(sites) <= 32
             or any(not isinstance(s, str) or not s.strip() for s in sites)):
         raise IDAError("Expected 1..32 SUB addresses and a boolean preview")

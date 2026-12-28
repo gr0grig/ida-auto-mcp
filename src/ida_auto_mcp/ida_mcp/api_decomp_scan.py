@@ -2160,7 +2160,7 @@ class Inspection:
                 self.add("type_conflict", e.ea,
                          f"x64 {ida_ua.print_insn_mnem(e.ea).upper()} zero-extends its 32-bit destination. Preview separate_stores with mode=movd_zext.")
         if op == hx.cot_idx and "type_conflict" in self.selected:
-            from .ctree_repairs import wrapped_index
+            from .pointer_evidence import wrapped_index
             match = wrapped_index(e)
             if match:
                 div, width = match

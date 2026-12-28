@@ -188,6 +188,7 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
     env = dict(__package__="fixture", ida_idaapi=Obj(BADADDR=-1),
                h=Obj(cot_asg=1,cot_var=2,cot_cast=3,cot_call=4,cot_ref=5,cot_add=6,get_mreg_name=lambda *args: "rcx"),
                _branch_uses=lambda *args: ([Obj(cexpr=Obj(ea=16))],0,[(None,8)]))
+    monkeypatch.setitem(sys.modules, "fixture", Obj(ctree_repairs=Obj()))
     monkeypatch.setitem(sys.modules, "fixture.utils", Obj(local_id=lambda *args: "v1"))
     monkeypatch.setitem(sys.modules, "fixture.recovery_evidence", Obj(block_copy_offsets=lambda *args: None))
     monkeypatch.setitem(sys.modules, "ida_lines", Obj(tag_remove=lambda s:s))
@@ -457,3 +458,30 @@ def test_finding_continuation_is_scoped(scanner, different):
         opts.update(different)
     assert not scan(**opts, finding_offset=1).get("page_reused")
     assert len(calls) >= 2
+
+
+def test_branch_locations_scope_and_duplicate_sites():
+    path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+            and node.name in {"_branch_locations", "_branch_uses"}]
+    visits = []
+
+    def statement(idx, width=8):
+        x = Obj(op=3, v=Obj(idx=idx), type=Obj(get_size=lambda: 8))
+        return Obj(op=1, cexpr=Obj(op=2, x=x, ea=123, y=Obj(type=Obj(get_size=lambda: width))))
+
+    def gather(cf):
+        visits.append(cf)
+        return [], [[statement(1), statement(2)], [statement(1), statement(2, 4)]]
+
+    env = dict(h=Obj(cit_expr=1, cot_asg=2, cot_var=3), _tree_items=gather)
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), env)
+    locations = env["_branch_locations"](42)
+    assert len(locations[1, 123]) == 2
+    assert len(locations[2, 123]) == 1
+    assert env["_branch_uses"](42, 1, 123, locations) is None
+    assert env["_branch_uses"](42, 2, 456, locations) is None
+    assert visits == [42]
+    assert env["_branch_uses"](43, 1, 123) is None
+    assert visits == [42, 43]

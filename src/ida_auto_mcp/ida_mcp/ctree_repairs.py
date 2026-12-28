@@ -274,23 +274,8 @@ def _restore_win64_cc(cf, saved):
                 call.x.type = op
 
 
-def wrapped_index(expr):
-    """Recognize a negative element scale rendered as an unsigned divisor."""
-    if expr.op != h.cot_idx:
-        return
-    div = expr.y
-    if div.op == h.cot_sub and div.y.op == h.cot_num:
-        div = div.x
-    if div.op != h.cot_udiv or div.y.op != h.cot_num:
-        return
-    size = div.type.get_size()
-    width = expr.type.get_size()
-    if (size in (4, 8) and width in (2, 4, 8, 16)
-            and div.y.type.get_size() == size and div.y.numval() == (1 << (size * 8)) - width):
-        return div, width
-
-
 def _index_plan(cf, site):
+    from .pointer_evidence import wrapped_index
     from .utils import local_id
     import ida_ida
 
@@ -743,22 +728,24 @@ def restore():
         install()
 
 
-def _branch_uses(cf, idx, site):
-    """Recognize a whole-pointer overwrite followed by indexed accesses in one block."""
-    _, blocks = _tree_items(cf)
-    hits = []
-    for block in blocks:
+def _branch_locations(cf):
+    """Index direct assignments once. Keep duplicate sites ambiguous."""
+    locations = {}
+    for block in _tree_items(cf)[1]:
         for i, stmt in enumerate(block):
             if stmt.op != h.cit_expr or stmt.cexpr.op != h.cot_asg:
                 continue
             a = stmt.cexpr
-            if (
-                a.ea == site
-                and a.x.op == h.cot_var
-                and a.x.v.idx == idx
-                and a.y.type.get_size() == a.x.type.get_size()
-            ):
-                hits.append((block, i))
+            if a.x.op == h.cot_var and a.y.type.get_size() == a.x.type.get_size():
+                locations.setdefault((a.x.v.idx, a.ea), []).append((block, i))
+    return locations
+
+
+def _branch_uses(cf, idx, site, locations=None):
+    """Recognize a whole-pointer overwrite followed by indexed accesses in one block."""
+    if locations is None:
+        locations = _branch_locations(cf)
+    hits = locations.get((idx, site), ())
     if len(hits) != 1:
         return
     block, i = hits[0]
