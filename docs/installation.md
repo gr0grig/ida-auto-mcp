@@ -1,6 +1,6 @@
 # Install and update ida-auto-mcp
 
-Last updated: 2026-12-25
+Last updated: 2026-12-28
 
 [Documentation index](README.md) · [CLI reference](cli.md) · [Troubleshooting](troubleshooting.md)
 
@@ -35,6 +35,8 @@ python -m pip --version
 ```
 
 A virtual environment or pipx installation can run the central server. If IDAPython cannot import that installation, install the same package version for IDA's interpreter too. Keep the two installations in sync when upgrading.
+
+The [installer](../src/ida_auto_mcp/__main__.py) uses the running Python executable even when its virtual environment is not activated. It preserves unrelated Codex TOML sections, existing server environment overrides for unrelated keys and invalid IDA configuration files. Check any skipped entries. For inline or interleaved TOML tables that cannot be edited independently, merge the output of `--config` manually. See [installation tests](../tests/test_install_release.py).
 
 ## Install from a checkout
 
@@ -107,7 +109,7 @@ For installations with the [built-in updater](updates.md), use the menu or `plug
 
 ## Uninstallation
 
-Close affected sessions first. `--uninstall` removes the loader, default registry files and managed client entries. It is unnecessary for a normal upgrade. Run the package removal command with the interpreter used for installation.
+Close affected sessions first. `--uninstall` removes the loader and managed client entries. It preserves the shared registry and lock used by other installations. It is unnecessary for a normal upgrade. Run the package removal command with the interpreter used for installation.
 
 ```sh
 python -m ida_auto_mcp --uninstall

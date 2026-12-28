@@ -116,7 +116,14 @@ def _detect_ida_dir() -> str | None:
     return candidates[0][1]
 
 
-def _replace_or_overwrite_file(src: str, dst: str, *, attempts: int = 6) -> bool:
+def _unchanged(path, expected):
+    try:
+        return expected is not None and not os.path.islink(path) and Path(path).read_bytes() == expected
+    except FileNotFoundError:
+        return False
+
+
+def _replace_or_overwrite_file(src: str, dst: str, *, expected: bytes | None, attempts: int = 6) -> bool:
     """Best-effort atomic replace with Windows-friendly fallback.
 
     On Windows, os.replace() can fail with WinError 5 if the destination is open
@@ -127,7 +134,14 @@ def _replace_or_overwrite_file(src: str, dst: str, *, attempts: int = 6) -> bool
     # Try atomic replace first (with retries for transient Windows locks)
     for i in range(max(1, attempts)):
         try:
-            os.replace(src, dst)
+            if expected is None:
+                # Create without replacing a client configuration created concurrently.
+                os.link(src, dst)
+                os.unlink(src)
+            elif _unchanged(dst, expected):
+                os.replace(src, dst)
+            else:
+                return False
             return True
         except PermissionError:
             if sys.platform != "win32":
@@ -137,55 +151,35 @@ def _replace_or_overwrite_file(src: str, dst: str, *, attempts: int = 6) -> bool
                 continue
             break
 
-    # Fallback: overwrite in-place (non-atomic) for Windows "access denied" renames
-    try:
-        if os.path.exists(dst):
-            # Security: check for symlinks before writing (prevent symlink attacks)
-            if os.path.islink(dst):
-                print(f"  Warning: skipping symlink target: {dst}", file=sys.stderr)
-                os.unlink(src)
-                return False
-            try:
-                os.chmod(dst, 0o644)  # Security: use restrictive permissions (not 0o666)
-            except Exception:
-                pass
-        shutil.copyfile(src, dst)
-        os.unlink(src)
-        return True
-    except Exception:
-        try:
-            os.unlink(src)
-        except Exception:
-            pass
+    # Windows editors may allow writes but deny renames. Never truncate a
+    # changed file on open. Restore original bytes on an incomplete write.
+    if not _unchanged(dst, expected):
         return False
+    data = Path(src).read_bytes()
+    with open(dst, "r+b", buffering=0) as f:
+        if f.read() != expected:
+            return False
+        def put(blob):
+            f.seek(0)
+            if f.write(blob) != len(blob):
+                raise OSError("Short configuration write")
+            f.truncate()
+            os.fsync(f.fileno())
+        try:
+            put(data)
+        except OSError:
+            put(expected)
+            raise
+    os.unlink(src)
+    return True
 
 
 def get_python_executable():
-    """Get the path to the Python executable (venv-aware)."""
-    venv = os.environ.get("VIRTUAL_ENV")
-    if venv:
-        if sys.platform == "win32":
-            python = os.path.join(venv, "Scripts", "python.exe")
-        else:
-            python = os.path.join(venv, "bin", "python3")
-        if os.path.exists(python):
-            return python
+    """Use the interpreter that actually imported this installation.
 
-    for path in sys.path:
-        if sys.platform == "win32":
-            path = path.replace("/", "\\")
-
-        split = path.split(os.sep)
-        if split[-1].endswith(".zip"):
-            path = os.path.dirname(path)
-            if sys.platform == "win32":
-                python_executable = os.path.join(path, "python.exe")
-            else:
-                python_executable = os.path.join(path, "..", "bin", "python3")
-            python_executable = os.path.abspath(python_executable)
-
-            if os.path.exists(python_executable):
-                return python_executable
+    A venv can be invoked without activation. Its standard-library ZIP points
+    at the base interpreter and VIRTUAL_ENV may refer to a different shell.
+    """
     return sys.executable
 
 
@@ -666,11 +660,6 @@ def install_mcp_servers(uninstall=False, quiet=False):
     except ImportError:
         tomllib = None
 
-    try:
-        import tomli_w
-    except ImportError:
-        tomli_w = None
-
     installed = 0
     for name, (config_dir, config_file) in configs.items():
         config_path = os.path.join(config_dir, config_file)
@@ -699,7 +688,12 @@ def install_mcp_servers(uninstall=False, quiet=False):
                 )
             continue
 
-        # Read existing config
+        # Keep the original bytes for conflict detection and TOML editing.
+        raw = None
+        if os.path.islink(config_path):
+            if not quiet:
+                print(f"Skipping {name}: linked configuration {config_path}")
+            continue
         if not os.path.exists(config_path):
             config = {}
         else:
@@ -707,12 +701,8 @@ def install_mcp_servers(uninstall=False, quiet=False):
             # open by another process — skip this client rather than aborting
             # the whole install.
             try:
-                with open(
-                    config_path,
-                    "rb" if is_toml else "r",
-                    encoding=None if is_toml else "utf-8",
-                ) as f:
-                    raw = f.read()
+                raw = Path(config_path).read_bytes()
+                text = raw.decode("utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
                 if not quiet:
                     print(
@@ -725,7 +715,7 @@ def install_mcp_servers(uninstall=False, quiet=False):
                     config = {}
                 else:
                     try:
-                        config = tomllib.loads(raw.decode("utf-8"))
+                        config = tomllib.loads(text)
                     except Exception:
                         if not quiet:
                             print(
@@ -733,7 +723,7 @@ def install_mcp_servers(uninstall=False, quiet=False):
                             )
                         continue
             else:
-                data = raw.strip()
+                data = text.strip()
                 if len(data) == 0:
                     config = {}
                 else:
@@ -804,10 +794,13 @@ def install_mcp_servers(uninstall=False, quiet=False):
             new_entry = generate_mcp_config(include_type=(name == "Factory Droid"))
             existing = mcp_servers.get(SERVER_NAME)
             if isinstance(existing, dict):
+                if isinstance(existing.get("env"), dict) and "env" in new_entry:
+                    new_entry["env"] = {**existing["env"], **new_entry["env"]}
                 new_entry = {**existing, **new_entry}
             # Skip an untouched, already-correct entry to avoid rewriting the
             # user's config file.
             if existing == new_entry:
+                installed += 1
                 if not quiet:
                     print(f"Skipping {name}\n  Config: {config_path} (already up to date)")
                 continue
@@ -834,19 +827,11 @@ def install_mcp_servers(uninstall=False, quiet=False):
                 fd, "wb" if is_toml else "w", encoding=None if is_toml else "utf-8"
             ) as f:
                 if is_toml:
-                    if tomli_w is not None:
-                        f.write(tomli_w.dumps(config).encode("utf-8"))
-                    else:
-                        # Fallback: write minimal TOML manually
-                        import io
-
-                        buf = io.StringIO()
-                        _write_toml_fallback(buf, config)
-                        f.write(buf.getvalue().encode("utf-8"))
+                    f.write(_edit_server_toml(raw or b"", config))
                 else:
                     json.dump(config, f, indent=2)
 
-            if not _replace_or_overwrite_file(temp_path, config_path):
+            if not _replace_or_overwrite_file(temp_path, config_path, expected=raw):
                 try:
                     os.unlink(temp_path)  # don't leave a .tmp_ orphan behind
                 except OSError:
@@ -855,7 +840,7 @@ def install_mcp_servers(uninstall=False, quiet=False):
                     action = "uninstall" if uninstall else "installation"
                     print(
                         f"Skipping {name} {action}\n"
-                        f"  Config: {config_path} (permission denied; close the app using it and retry)"
+                        f"  Config: {config_path} (file changed or locked; review it and retry)"
                     )
                 continue
         except Exception as exc:
@@ -877,7 +862,7 @@ def install_mcp_servers(uninstall=False, quiet=False):
             )
         installed += 1
 
-    if not uninstall and installed == 0:
+    if not quiet and not uninstall and installed == 0:
         print(
             "No MCP clients found. For unsupported MCP clients, use the following config:\n"
         )
@@ -933,6 +918,56 @@ def _write_toml_fallback(f, config, prefix=()):
         if prefix or index > 0 or scalar_items:
             f.write("\n")
         _write_toml_fallback(f, value, (*prefix, key))
+
+
+def _edit_server_toml(raw: bytes, config: dict) -> bytes:
+    """Replace only this server's table. Prove the result before publishing."""
+    import io
+    import tomllib
+
+    original = raw.decode("utf-8-sig")
+    newline = "\r\n" if "\r\n" in original else "\n"
+    buf = io.StringIO()
+    servers = config["mcp_servers"]
+    if SERVER_NAME in servers:
+        _write_toml_fallback(buf, servers[SERVER_NAME], ("mcp_servers", SERVER_NAME))
+    section = buf.getvalue().replace("\n", newline)
+
+    # A new table is appended without reserializing any existing content.
+    lines = original.splitlines(keepends=True)
+    start = end = None
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("["):
+            continue
+        try:
+            header = tomllib.loads(line)
+        except ValueError:
+            continue
+        if SERVER_NAME in header.get("mcp_servers", {}):
+            if start is None:
+                start = i
+        elif start is not None:
+            end = i
+            break
+    if start is None:
+        candidate = original
+        if candidate and not candidate.endswith("\n"):
+            candidate += newline
+        candidate += section
+    else:
+        end = len(lines) if end is None else end
+        while end > start and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+            end -= 1
+        candidate = "".join(lines[:start]) + section + "".join(lines[end:])
+
+    # Dotted assignments, inline tables, multiline strings and interleaved
+    # subtables may not be isolatable. Never rewrite the entire client file.
+    parsed = tomllib.loads(candidate)
+    if not servers:
+        parsed.setdefault("mcp_servers", {})
+    if parsed != config:
+        raise ValueError("Cannot isolate this server's TOML table")
+    return candidate.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
 
 
 def cmd_list(args):
@@ -1002,15 +1037,25 @@ def _configure_idalib_path():
     else:
         config_path = Path.home() / ".idapro" / "ida-config.json"
 
+    raw = None
     try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-        existing = cfg.get("Paths", {}).get("ida-install-dir", "").strip()
-        if existing and os.path.isdir(existing):
+        if config_path.is_symlink():
+            raise ValueError("linked file")
+        raw = config_path.read_bytes()
+        cfg = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("Paths", {}), dict):
+            raise ValueError("unexpected Paths structure")
+        existing = cfg.get("Paths", {}).get("ida-install-dir", "")
+        if not isinstance(existing, str):
+            raise ValueError("unexpected installation directory")
+        if existing.strip() and os.path.isdir(existing.strip()):
             print(f"\n  [ok] ida-config.json already has ida-install-dir: {existing}")
             return
-    except Exception:
+    except FileNotFoundError:
         cfg = {}
+    except (OSError, ValueError) as exc:
+        print(f"\n  [!!] Preserving unreadable or malformed {config_path}: {type(exc).__name__}")
+        return
 
     # Auto-detect
     detected = _detect_ida_dir()
@@ -1023,10 +1068,17 @@ def _configure_idalib_path():
     cfg.setdefault("Paths", {})
     cfg["Paths"]["ida-install-dir"] = detected
 
-    config_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=4)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=config_path.parent) as temp:
+            candidate = Path(temp) / config_path.name
+            candidate.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+            if raw is None:
+                os.link(candidate, config_path)
+            elif _unchanged(config_path, raw):
+                os.replace(candidate, config_path)
+            else:
+                raise OSError("configuration changed")
         print(f"\n  [ok] Auto-detected IDA at: {detected}")
         print(f"       Written to: {config_path}")
     except Exception as e:
@@ -1073,15 +1125,18 @@ def cmd_install(args):
 
         try:
             Path(loader_tmp).symlink_to(loader_source)
-            os.replace(loader_tmp, str(loader_dest))
-            loader_tmp = None  # Successfully replaced, no cleanup needed
-            print(f"\n  Symlinked plugin: {loader_dest} -> {loader_source}")
         except (OSError, NotImplementedError):
-            # Symlink failed, fall back to copy + rename
             shutil.copy2(loader_source, loader_tmp)
-            os.replace(loader_tmp, str(loader_dest))
-            loader_tmp = None
-            print(f"\n  Copied plugin to: {loader_dest}")
+            mode = "Copied"
+        else:
+            mode = "Linked"
+        # A failed rename must never lead to a copy through the temporary link.
+        os.replace(loader_tmp, str(loader_dest))
+        loader_tmp = None
+        print(f"\n  {mode} plugin: {loader_dest}")
+    except OSError as exc:
+        print(f"\n  [!!] Could not publish loader at {loader_dest}: {exc}")
+        return 1
     finally:
         if loader_tmp is not None:
             try:
@@ -1121,27 +1176,8 @@ def cmd_uninstall(args):
     else:
         print(f"  Plugin not found at {loader_dest}")
 
-    # 2. Clean up registry
-    registry_dir = Path.home() / ".ida-mcp"
-    if registry_dir.exists():
-        # Security: don't follow symlinks during uninstall (prevent arbitrary deletion)
-        if registry_dir.is_symlink():
-            registry_dir.unlink()
-            print(f"  Removed registry symlink: {registry_dir}")
-        else:
-            # Only remove known files, not arbitrary directory trees
-            for known_file in ["instances.json", "instances.json.lock"]:
-                fpath = registry_dir / known_file
-                if fpath.exists() and not fpath.is_symlink():
-                    fpath.unlink()
-            # Remove directory only if empty (safe)
-            try:
-                registry_dir.rmdir()
-            except OSError:
-                # Directory not empty (has unexpected files), leave it
-                pass
-            print(f"  Removed registry: {registry_dir}")
-
+    # The per-user registry and its lock are shared with other installations
+    # and running processes. Removing either here can orphan live workers.
     # 3. Remove MCP client configuration
     print()
     install_mcp_servers(uninstall=True)
@@ -1237,7 +1273,7 @@ def main():
     )
     parser.add_argument(
         "--uninstall", action="store_true",
-        help="Uninstall the IDA plugin, clean up registry, and remove MCP client config"
+        help="Uninstall the IDA plugin and remove this server from MCP client configs"
     )
     parser.add_argument(
         "--list", action="store_true",
