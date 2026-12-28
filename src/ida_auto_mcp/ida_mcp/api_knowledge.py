@@ -12,7 +12,6 @@ import ida_fixup
 import ida_funcs
 import ida_ida
 import ida_idaapi
-import ida_kernwin
 import ida_name
 import ida_nalt
 import ida_ua
@@ -22,7 +21,7 @@ import idc
 from .. import knowledge as kb
 from ..identity import read_input_digest
 from ..reuse_store import digest
-from . import api_recovery, api_workflow, api_similarity, api_bulk
+from . import api_recovery, api_workflow, api_similarity, api_bulk, compat
 from .rpc import tool
 from .sync import IDAError, CancelledError, IDASyncError, idasync, scan_loop
 from .transfer_metadata import transfer_metadata
@@ -243,7 +242,7 @@ def knowledge_store(collection: str, reviewer: str, addrs: list[str] | str, reta
             row["prints"].update(extra)
         stored.append(dict(row,name=name,entry=address,source=source,platform=platform,reviewer=reviewer,
                            library=external_library,version=version,compiler=compiler,metadata=packet,
-                           ida=ida_kernwin.get_kernel_version(),comments=comments))
+                           ida=compat.SDK.kernel,comments=comments))
     if (source,platform)!=_identity():
         raise IDAError("Source changed")
     return dict(stored=kb.save(collection,stored,supersede=supersede),skipped=skipped,errors=errors,next_offset=following)
@@ -293,6 +292,10 @@ def _bindings(source, target, resolved):
         if a[:4] != b[:4]:
             return False
         if a[3] is not None:
+            continue
+        if (source["source"]==target.get("source") and a[5]==b[5] and
+                source["prints"]["exact"]["key"]==target["prints"]["exact"]["key"]):
+            # Two IDBs of the same original module. Relative site, operand and target are unchanged.
             continue
         if a[4] and a[4]==b[4]:
             continue
@@ -370,6 +373,8 @@ def _survey(collection, addrs, legacy, offset, count, summary):
     else:
         selectors = [(level,*fp["key"][:2]) for r in rows.values() for level,fp in r["prints"].items()]
         revision, records = kb.load(collection,selectors=selectors)
+        for target in rows.values():
+            target["source"] = source
         proposals = _recognize(rows,records)
     for e in errors:
         proposals[e["addr"]] = dict(status="error",error=e["error"])
@@ -528,8 +533,14 @@ def _apply(collection, entries, plans, records, fields, revision):
             applied[address] = "applied"
         api_types._invalidate_type_users()
         after = _verify(entries)
-        if after!=before:
-            raise IDAError("Diagnostics or caller scope changed during transfer")
+        # A newly explicit type can resolve an existing "guessed type" diagnostic.
+        # Compare complete observations inside each pair, then reject every new diagnostic.
+        if set(after)!=set(before):
+            raise IDAError("Caller scope changed during transfer")
+        for addr,issues in after.items():
+            for kind,values in issues.items():
+                if Counter(map(digest,values))-Counter(map(digest,before[addr].get(kind,[]))):
+                    raise IDAError(f"New {kind} at {addr}")
         for addr,record in records.items():
             if not _complete(_prepare(int(addr,16),record,fields)):
                 raise IDAError(f"Readback mismatch at {addr}")

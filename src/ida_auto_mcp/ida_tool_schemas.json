@@ -3138,6 +3138,27 @@
     }
   },
   {
+    "name": "function_observation",
+    "description": "Ordinary single-pass view with lines, locals, assignments, calls, fields and diagnostics.\n    Use cache_read for projections. Never use as a stability check. Use pseudocode_check for verification.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "function_scope",
     "description": "Resolve the union of owning function entries using IDA's live chunk index. Unowned addresses stay explicit.",
     "inputSchema": {

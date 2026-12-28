@@ -71,7 +71,7 @@ class InstanceRouter:
                 return self._protected_request(method, params, started + seconds * 1_000_000_000, len(edits))
         return self._route(method, params)
 
-    def _route(self, method, params, protected=None):
+    def _route(self, method, params, protected=None, fresh=False):
         # Extract instance_id from params
         instance_id = params.get("arguments", {}).get("instance_id")
 
@@ -124,6 +124,11 @@ class InstanceRouter:
         # A native decompile can hold the GIL, blocking even the control
         # listener. This marker only refuses work, never grants access.
         marker = busy_operation(instance_info)
+        if (marker and not control and not fresh and instance_info.get("type")=="idalib"
+                and marker.get("tool")==params.get("name") and instance_info.get("idb_path")):
+            pending = dict(params,arguments={k:v for k,v in params["arguments"].items() if k!="instance_id"})
+            if self.read_cache.wait_pending(instance_info,pending,get_current_cancel_event()):
+                marker = busy_operation(instance_info)
         if marker and not control:
             return dict(error="IDA is busy. The requested operation was not forwarded.",
                         reason="instance_busy", transient=True, **marker,
@@ -193,11 +198,13 @@ class InstanceRouter:
         # Route the request
         if protected is not None:
             return self._send_request(instance_info, method, forward_params, protected)
-        if method=="tools/call" and instance_info.get("type")=="idalib" and instance_info.get("idb_path"):
+        if not fresh and method=="tools/call" and instance_info.get("type")=="idalib" and instance_info.get("idb_path"):
             from .read_generation import READS
             if params.get("name") in READS:
                 return self.read_cache.read(instance_info,forward_params,get_current_cancel_event(),
-                    lambda: self._send_request(instance_info,method,forward_params))
+                    lambda: self._send_request(instance_info,method,forward_params),
+                    lambda event: self._send_request(instance_info,method,forward_params,
+                                                     ("ida-auto-"+uuid.uuid4().hex,event)))
         return self._send_request(instance_info, method, forward_params)
 
     def _verify_binary_path(self, instance_id: str, instance_info: dict) -> bool:

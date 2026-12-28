@@ -107,6 +107,7 @@ class ReadCache:
         self.size = 0
         self.metrics = Counter()
         self.policies = {}
+        self.pending = {}
 
     def _count(self,key,n=1):
         with self.lock:
@@ -253,7 +254,57 @@ class ReadCache:
                     self._count("evictions")
         self._remember(key,raw,now,expires,cfg["memory_mb"]<<20)
 
-    def read(self,info,params,event,send):
+    def _wait(self, flight, event, deadline):
+        while not flight.done.wait(.01):
+            _cancel(event)
+            if time.monotonic()>=deadline:
+                raise RequestCancelledError("Shared read deadline reached")
+
+    def wait_pending(self,info,params,event):
+        """Join only an identical pending local read before retrying ordinary routing guards."""
+        with self.lock:
+            flight = self.pending.get(digest([_scope(info),info["pid"],info["port"],params]))
+            if not flight:
+                return False
+            flight.attach(event)
+        try:
+            self._wait(flight,event,time.monotonic()+120)
+        finally:
+            flight.detach(event)
+        return True
+
+    @contextmanager
+    def _lease(self,key,event,deadline,enabled):
+        owner = uuid.uuid4().hex
+        if not enabled:
+            yield None
+            return
+        try:
+            while True:
+                _cancel(event)
+                with _db(True) as db:
+                    db.execute("DELETE FROM leases WHERE deadline<=?",(time.time(),))
+                    acquired = db.execute("INSERT OR IGNORE INTO leases VALUES(?,?,?)",
+                                          (key,owner,time.time()+120)).rowcount
+                if acquired:
+                    break
+                self._count("lease_waits")
+                if time.monotonic()>=deadline:
+                    raise RequestCancelledError("Cache lease deadline reached")
+                time.sleep(.015)
+        except (OSError,sqlite3.Error):
+            yield None
+            return
+        try:
+            yield owner
+        finally:
+            try:
+                with _db(True) as db:
+                    db.execute("DELETE FROM leases WHERE key=? AND owner=?",(key,owner))
+            except (OSError,sqlite3.Error):
+                pass
+
+    def read(self,info,params,event,send,shared_send=None):
         name = params["name"]
         generation = read_generation.current(info,name)
         if not generation:
@@ -278,6 +329,52 @@ class ReadCache:
                 return cached
             self._count("invalidated")
             return send()
+        if cfg["verify"]:
+            return self._fill(info,name,generation,scope,fence,key,cfg,cached,send,event,None)
+        ticket = digest([scope,info["pid"],info["port"],params])
+        with self.lock:
+            leader = ticket not in self.pending
+            flight = self.pending.setdefault(ticket,_Flight())
+            flight.attach(event)
+        budget = params.get("arguments",{}).get("timeout_sec",120)
+        deadline = time.monotonic()+(budget if type(budget)==int and 0<budget<=900 else 120)
+        try:
+            if not leader:
+                self._count("shared")
+                self._wait(flight,event,deadline)
+                return self._after_wait(info,name,generation,scope,fence,key,cfg,send,event)
+            with self._lease(key,flight,deadline,cfg["disk_mb"]) as owner:
+                if owner:
+                    try:
+                        _,result = self._get(key,cfg)
+                    except (OSError,ValueError,TypeError,sqlite3.Error):
+                        result = None
+                    if result is not None and self._same(info,name,generation,scope,fence):
+                        self._count("shared")
+                        _cancel(event)
+                        return result
+                result = self._fill(info,name,generation,scope,fence,key,cfg,None,
+                                    (lambda:shared_send(flight)) if shared_send else send,flight,owner)
+                _cancel(event)
+                return result
+        finally:
+            flight.detach(event)
+            if leader:
+                with self.lock:
+                    self.pending.pop(ticket,None)
+                    flight.done.set()
+
+    def _after_wait(self,info,name,generation,scope,fence,key,cfg,send,event):
+        _cancel(event)
+        try:
+            _,result = self._get(key,cfg)
+            if result is not None and self._same(info,name,generation,scope,fence):
+                return result
+        except (OSError,ValueError,TypeError,sqlite3.Error):
+            pass
+        return send()
+
+    def _fill(self,info,name,generation,scope,fence,key,cfg,cached,send,event,owner):
         self._count("live")
         value = send()
         _cancel(event)
@@ -292,7 +389,7 @@ class ReadCache:
                 return value
         if (isinstance(value,dict) and not value.get("isError") and "structuredContent" in value and _valid(value)):
             try:
-                self._put(key,scope,value,cfg,fence)
+                self._put(key,scope,value,cfg,fence,owner)
             except (OSError,ValueError,TypeError,sqlite3.Error):
                 self._count("storage_error")
         return value
@@ -302,3 +399,134 @@ class ReadCache:
             return self._policy(scope)[1]==fence and read_generation.current(info,name)==generation
         except (OSError,ValueError,TypeError,sqlite3.Error):
             return False
+
+
+class _Flight:
+    def __init__(self):
+        self.done = threading.Event()
+        self.lock = threading.Lock()
+        self.events = []
+
+    def attach(self,event):
+        with self.lock:
+            self.events.append(event)
+
+    def detach(self,event):
+        with self.lock:
+            self.events.remove(event)
+
+    def is_set(self):
+        with self.lock:
+            return all(event is not None and event.is_set() for event in self.events)
+
+
+READ = dict(name="cache_read",
+            description="Read an eligible tool with optional digest suppression or changes since a private result_id. "
+            "Select a field or array item using path, e.g. ['lines','0']. For historical reads set result_id. "
+            "Use fresh to bypass both tiers. Deltas contain replacement [path,value] pairs and removed paths.",
+            inputSchema=dict(type="object",required=["instance_id","tool","params"],additionalProperties=False,
+             properties=dict(instance_id=dict(type="string"),tool=dict(type="string",enum=sorted(read_generation.READS)),
+                             params=dict(type="object"),path=dict(type="array",items=dict(type="string")),
+                             if_digest=dict(type="string"),since_revision=dict(type="string"),result_id=dict(type="string"),
+                             changes_only=dict(type="boolean"),fresh=dict(type="boolean"),
+                             max_output_chars=dict(type="integer",minimum=0))))
+
+
+def difference(old,new):
+    replacements,removed = [],[]
+    def compare(a,b,path):
+        if type(a)!=type(b):
+            replacements.append([path,b])
+        elif isinstance(a,dict):
+            removed.extend(path+[k] for k in sorted(a.keys()-b.keys()))
+            for k,v in b.items():
+                if k not in a:
+                    replacements.append([path+[k],v])
+                else:
+                    compare(a[k],v,path+[k])
+        elif isinstance(a,list) and len(a)==len(b):
+            for i,(l,r) in enumerate(zip(a,b)):
+                compare(l,r,path+[i])
+        elif a!=b:
+            replacements.append([path,b])
+    compare(old,new,[])
+    return dict(replace=replacements,removed=removed)
+
+
+class Views:
+    """Bounded per-server historical results. Never shared via SQLite."""
+    def __init__(self):
+        self.items = OrderedDict()
+        self.lock = threading.Lock()
+        self.size = 0
+
+    def clear(self):
+        with self.lock:
+            self.items.clear()
+            self.size = 0
+
+    def query(self,router,args):
+        ident,tool,params = args["instance_id"],args["tool"],args["params"]
+        if (not ident or tool not in read_generation.READS or not isinstance(params,dict)
+                or set(params)&{"instance_id","max_output_chars"}):
+            raise ValueError("Select an ordinary read and its worker parameters")
+        info = router.registry.get_instance(ident)
+        if not info or not info.get("idb_path"):
+            raise ValueError("Select a registered instance")
+        scope = _scope(info)
+        cache = router.read_cache
+        cfg,fence = cache._policy(scope)
+        path = args.get("path",[])
+        if not isinstance(path,list) or not all(isinstance(k,str) for k in path):
+            raise ValueError("Expected a list of path components")
+        identity = digest([scope,ident,info["pid"],info["port"],tool,params,path,fence])
+        previous = args.get("since_revision")
+        historical = args.get("result_id")
+        if args.get("changes_only") and not previous:
+            raise ValueError("Pass the previous result_id as since_revision")
+        if sum(bool(args.get(k)) for k in ("since_revision","if_digest","result_id"))>1:
+            raise ValueError("Choose one baseline or historical view")
+        if previous or historical:
+            with self.lock:
+                row = self.items.get(previous or historical)
+            if not row or row[0]!=identity or time.monotonic()>=row[1]:
+                raise ValueError("Missing or expired result. Restart with the full query.")
+            old = json.loads(row[2])
+            if historical:
+                if args.get("fresh"):
+                    raise ValueError("Cannot refresh a historical result")
+                return dict(historical=True,result=old,digest=digest(old))
+        request = dict(name=tool,arguments=dict(params,instance_id=ident))
+        response = router._route("tools/call",request,fresh=True) if args.get("fresh") else router.route_request("tools/call",request)
+        if response.get("error") or response.get("isError") or "structuredContent" not in response or not _valid(response):
+            return dict(error="Read incomplete. Inspect the live tool.",response=response)
+        value = response["structuredContent"]
+        if isinstance(value,dict) and set(value)=={"result"}:
+            value = value["result"]
+        for component in path:
+            if isinstance(value,list) and component.isdecimal():
+                value = value[int(component)]
+            elif isinstance(value,dict):
+                value = value[component]
+            else:
+                raise ValueError("Invalid path")
+        raw = encode(value)
+        checksum = hashlib.sha256(raw).hexdigest()
+        if args.get("if_digest")==checksum:
+            cache._count("suppressed_bytes",len(raw))
+            return dict(unchanged=True,digest=checksum)
+        out = dict(digest=checksum)
+        if previous:
+            out.update(difference(old,value),unchanged=old==value)
+        else:
+            out["result"] = value
+        cap = min(32,cfg["memory_mb"])<<20
+        if cfg["enabled"] and len(raw)<=min(cap,LIMIT) and cache._policy(scope)[1]==fence:
+            with self.lock:
+                while self.items and (self.size+len(raw)>cap or len(self.items)>=128):
+                    self.size-=len(self.items.popitem(last=False)[1][2])
+                key = uuid.uuid4().hex
+                self.size+=len(raw)
+                self.items[key] = (identity,time.monotonic()+cfg["ttl_sec"],raw)
+                out["result_id"] = key
+        return out

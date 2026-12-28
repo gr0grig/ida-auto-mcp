@@ -78,3 +78,72 @@ def test_bad_result_and_inheritance(case):
     assert run() and len(calls)==3
     c.control(reg,dict(action="stop"))
     assert not c.control(reg,dict(action="stats"))["disk_entries"]
+
+
+def test_subscriber_cancellation(case):
+    import concurrent.futures
+    c,g,run,calls,info = case
+    begin = threading.Event()
+    release = threading.Event()
+    cancelled = threading.Event()
+    def exchange(group):
+        begin.set()
+        assert release.wait(5)
+        assert not group.is_set()
+        calls.append(True)
+        return dict(structuredContent={"shared":1})
+    def leader():
+        return c.read(info,dict(name="list_funcs",arguments={}),cancelled,None,exchange)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        a = pool.submit(leader)
+        assert begin.wait(3)
+        b = pool.submit(run)
+        for _ in range(100):
+            if c.metrics["shared"]:
+                break
+            time.sleep(.01)
+        assert c.metrics["shared"]
+        cancelled.set()
+        release.set()
+        with pytest.raises(rc.RequestCancelledError):
+            a.result()
+        assert b.result()["structuredContent"]=={"shared":1}
+    assert len(calls)==1
+
+
+def test_foreign_lease_and_replacement(case):
+    import concurrent.futures
+    c,g,run,calls,info = case
+    started=threading.Event()
+    other=rc.ReadCache()
+    def fetch():
+        started.set()
+        time.sleep(.15)
+        calls.append(True)
+        return dict(structuredContent={"shared":2})
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        first=pool.submit(run,send=fetch)
+        assert started.wait(3)
+        second=pool.submit(run,cache=other)
+        assert first.result()==second.result() and len(calls)==1
+    assert other.metrics["shared"]==1
+    with rc._db(True) as db:
+        db.execute("INSERT INTO leases VALUES('dead','gone',0)")
+    with other._lease("dead",None,time.monotonic()+1,True) as owner:
+        assert owner and owner!="gone"
+
+
+def test_reconstruct_delta():
+    old = {"A": [{"one":1,"gone":2}], "B":[3]}
+    new = {"A": [{"one":5,"added":0}], "B":[4,5]}
+    patch = rc.difference(old,new)
+    def parent(path):
+        obj = old
+        for key in path[:-1]:
+            obj = obj[key]
+        return obj
+    for path in patch["removed"]:
+        del parent(path)[path[-1]]
+    for path,value in patch["replace"]:
+        parent(path)[path[-1]] = value
+    assert old==new

@@ -15,7 +15,7 @@ Last updated: 2026-12-28
 
 ## Guarded application
 
-[knowledge_apply](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) issues a single-use token for the exact selection, target state, collection revision and fields. Each call accepts up to 32 entries. Re-preview the remaining selection after a committed batch. A pending journal row requires reconciliation against the live IDB. Only external library records can request FUNC_LIB. Selected metadata uses [the existing transfer checks](../../../src/ida_auto_mcp/ida_mcp/transfer_metadata.py). Paired reads of affected functions and callers are required before and after the edit. Diagnostics must agree. Check rollback_verified on failure.
+[knowledge_apply](../../../src/ida_auto_mcp/ida_mcp/api_knowledge.py) issues a single-use token for the exact selection, target state, collection revision and fields. Each call accepts up to 32 entries. Re-preview the remaining selection after a committed batch. A pending journal row requires reconciliation against the live IDB. Only external library records can request FUNC_LIB. Selected metadata uses [the existing transfer checks](../../../src/ida_auto_mcp/ida_mcp/transfer_metadata.py). Paired reads of affected functions and callers are required before and after the edit. Each fresh pair must agree exactly. Reject changed caller scope or any added diagnostic across the edit. Resolved warnings may disappear. Check rollback_verified on failure.
 
 ## Review-only ranking
 
@@ -28,3 +28,7 @@ The [publisher](../../../src/ida_auto_mcp/read_generation.py) is limited to Wind
 ## Central cache
 
 [ReadCache](../../../src/ida_auto_mcp/read_cache.py) checks the global and per-IDB settings generation at lookup and publication. The local read database stores policy, entries and bounded lease records. A short-lived worker marker and a matching registration are both necessary. Entries expire from capture. The disk budget is a payload limit with a free-space reserve. SQLite and WAL files have additional overhead. Cache control does not alter historical output pagination or knowledge. [Router integration](../../../src/ida_auto_mcp/router.py) follows normal routing checks. The allowlist is defined in [read_generation](../../../src/ida_auto_mcp/read_generation.py).
+
+## Coalescing and projections
+
+Only eligible reads may share a cache fill. A local flight has one cancellation vote per subscriber. SQLite leases fence foreign writers and expire on crash. Requests arriving at an already busy worker still respect the router's busy response. [cache_read](../../../src/ida_auto_mcp/read_cache.py) supports explicit projections, caller-held digests and private historical views. The [single-pass observation](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) is distinct from paired verification. Validate both with [cache regressions](../../../tests/test_reuse_cache.py).

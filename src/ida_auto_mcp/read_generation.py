@@ -10,7 +10,7 @@ from . import __version__
 from .identity import _operation_tag
 
 # No fresh-read API, page continuation, debugger, editing or Python execution.
-READS = frozenset({"list_funcs", "list_globals", "lookup_funcs", "function_scope", "get_bytes"})
+READS = frozenset({"list_funcs", "list_globals", "lookup_funcs", "function_scope", "get_bytes", "function_observation"})
 _PASSIVE = READS | {"idb_identity_resource","analysis_status","server_health"}
 SIZE = 1024
 MAX_AGE = 5

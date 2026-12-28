@@ -183,7 +183,7 @@ _ANALYSIS_SENSITIVE_TOOLS = frozenset({
     "list_funcs", "func_query", "func_profile", "classify_functions",
     "lookup_funcs", "export_funcs", "list_globals", "survey_binary",
     "callgraph", "callees", "xrefs_to", "xrefs_from", "xrefs_to_field",
-    "analyze_component", "analyze_batch", "decomp_scan", "pseudocode_check", "local_evidence", "metadata_snapshot", "function_scope", "global_audit", "stack_field_audit", "type_catalog", "name_audit", "index_functions", "similar_functions",
+    "analyze_component", "analyze_batch", "decomp_scan", "pseudocode_check", "local_evidence", "metadata_snapshot", "function_scope", "global_audit", "stack_field_audit", "type_catalog", "function_observation", "name_audit", "index_functions", "similar_functions",
 })
 _ANALYSIS_STATE_TTL_SEC = 10.0
 
@@ -430,6 +430,8 @@ class IdaAutoMcpServer:
         """
         self.registry = InstanceRegistry(registry_path)
         self.router = InstanceRouter(self.registry)
+        from .read_cache import Views
+        self.read_views = Views()
         self.debug_logs = debug_logs.DebugLogs(self.registry)
         self.router.central_logging = True
         self.server = McpServer(
@@ -517,9 +519,32 @@ class IdaAutoMcpServer:
             if arguments is None:
                 arguments = {}
 
+            if name == "cache_read":
+                from .vendor.zeromcp.jsonrpc import RequestCancelledError
+                try:
+                    maximum = arguments.get("max_output_chars",DEFAULT_MAX_OUTPUT_CHARS)
+                    if type(maximum)!=int or maximum<0:
+                        raise ValueError("Expected a nonnegative output limit")
+                    result = self.read_views.query(self.router,arguments)
+                    raw = _json_text(result)
+                    if maximum and len(raw)>maximum:
+                        ident = arguments["instance_id"]
+                        owner = self.registry.get_instance(ident)
+                        ref = get_cache().store(raw,tool_name=name,instance_id=ident,idb_path=owner["idb_path"])
+                        result = dict(truncated=True,partial=True,cache_id=ref,total_chars=len(raw),
+                                      **({"error":"Incomplete read"} if "error" in result else {}))
+                except RequestCancelledError:
+                    raise
+                except Exception as exc:
+                    result = {"error":str(exc)}
+                return {"content":[{"type":"text","text":_json_text(result)}],
+                        "structuredContent":result,"isError":"error" in result}
+
             if name == "cache_control":
                 try:
                     result = self.router.read_cache.control(self.registry, arguments)
+                    if arguments["action"] not in ("stats","status"):
+                        self.read_views.clear()
                 except Exception as exc:
                     result = {"error": str(exc)}
                 return {"content": [{"type":"text","text":_json_text(result)}],
@@ -1065,6 +1090,7 @@ class IdaAutoMcpServer:
         cache = copy.deepcopy(database.SCHEMAS)
         from . import read_cache
         cache["cache_control"] = copy.deepcopy(read_cache.CONTROL)
+        cache["cache_read"] = copy.deepcopy(read_cache.READ)
         cache["debug_logs"] = copy.deepcopy(debug_logs.SCHEMA)
 
         # Add management tools

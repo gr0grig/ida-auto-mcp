@@ -621,3 +621,18 @@ def selected_pseudocode(addrs, match, line_numbers, context_lines, known, offset
         digests[address] = digest
         functions[address] = dict(lines=lines, **{k: v for k, v in obs.items() if k not in ("text", "tree")})
     return dict(page, functions=functions, digests=digests, unchanged=len(observations) - len(functions))
+
+
+@tool
+@idasync
+def function_observation(addr: str, timeout_sec: int = 120) -> dict:
+    """Ordinary single-pass view with lines, locals, assignments, calls, fields and diagnostics.
+    Use cache_read for projections. Never use as a stability check. Use pseudocode_check for verification."""
+    ea = parse_address(addr,function_names=True)
+    if getattr(ida_funcs.get_func(ea),"start_ea",None)!=ea:
+        raise IDAError("Expected a function entry")
+    def project(check, cf, plain):
+        return dict(lines=plain,locals=_local_rows(check,cf,plain,True,0)["rows"])
+    result = _stable_walk(api_pseudocode._inspect,ea,project)
+    return dict(result.pop("projection"),**result,addr=hex(ea),passes=1,
+                columns=["local_id","name","type","assignments","calls","fields","line_numbers"])

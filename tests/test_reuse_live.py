@@ -65,3 +65,25 @@ def test_cache_routing(build,monkeypatch):
         assert not c.call("cache_control",action="stats")["disk_entries"]
         c.call("cache_control",action="stop")
         assert not c.call("cache_control",action="status")["settings"]["enabled"]
+
+
+def test_detached_views(build):
+    from test_bulk_evidence_live import reject
+    with live_session(build("decomp_scan")) as c:
+        c.call("cache_control",action="configure",enabled=True)
+        addr = c.exports["raw_record"]
+        args = dict(tool="function_observation",params=dict(addr=addr),max_output_chars=0)
+        first = c.call("cache_read",**args)
+        assert first["result"]["passes"]==1
+        assert first["result"]["lines"]==c.call("cache_read",path=["lines"],**args)["result"]
+        assert c.call("cache_read",**args,if_digest=first["digest"])["unchanged"]
+        assert c.call("cache_read",**args,fresh=True)["result"]==first["result"]
+        c.python(f"assert ida_name.set_name({addr},'renamedEntry',ida_name.SN_NOWARN)")
+        c.call("analysis_wait")
+        delta = c.call("cache_read",**args,since_revision=first["result_id"])
+        assert delta["replace"] and not delta["unchanged"]
+        assert first["result"]==c.call("cache_read",**args,result_id=first["result_id"])["result"]
+        reject(c,"cache_read",tool="py_eval",params={"code":"pass"})
+        reject(c,"cache_read",tool="pseudocode_check",params={"addrs":addr})
+        c.call("cache_control",action="clear")
+        reject(c,"cache_read",**args,result_id=first["result_id"])

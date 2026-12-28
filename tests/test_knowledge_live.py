@@ -171,3 +171,36 @@ print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e
         print("RANK",base,after)
         assert max(after)==1
         reject(c,"knowledge_apply",collection="sample",addrs=entries[0],fields=["name"])
+
+
+def test_metadata_closure_and_strict_reopen(build,tmp_path,monkeypatch):
+    import shutil
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
+    binary = build("decomp_extended",optimization="/Od")
+    other = tmp_path/"second.dll"
+    shutil.copyfile(binary,other)
+    with live_session(binary) as c:
+        addr = c.exports["read_index"]
+        g = c.python(f"print(hex(next(r for i in idautils.FuncItems({addr}) for r in idautils.DataRefsFrom(i) if ida_bytes.get_item_size(r)==4)))")
+        c.declare("enum Choice { CHOOSE = 19 };","union Slot { int v; unsigned char bytes[4]; };",
+                  "struct Ledger { unsigned count:3; unsigned rest:29; Slot items[2]; };")
+        c.edit("set_type",edits=dict(addr=g,kind="global",ty="Choice"))
+        c.python(f"assert ida_name.set_name({g},'globalChoice',ida_name.SN_NOWARN)")
+        v = next(r for r in c.call("list_locals",addr=addr)["locals"] if not r["argument"] and r["name"])
+        c.edit("set_type",edits=dict(addr=addr,kind="local",local_id=v["local_id"],ty="unsigned int"))
+        assert c.call("rename",batch={"local":dict(func_addr=addr,old=v["local_id"],new="savedCount")})["local"][0]["ok"]
+        c.call("analysis_wait")
+        assert c.call("knowledge_store",collection="saved",reviewer="owner",addrs=addr,
+                      retain_material=True,types=["Ledger","Choice"])["stored"]==1
+    saved = tmp_path/"checked.i64"
+    with live_session(other) as c:
+        args = dict(collection="saved",addrs=addr,fields=["types","globals","locals"])
+        token = c.call("knowledge_apply",**args)["token"]
+        result = c.call("knowledge_apply",**args,token=token)
+        assert result["applied"],result.get("reason",result)
+        assert c.python(f"print(ida_name.get_name({g}),idc.get_type({g}))")=="globalChoice Choice"
+        assert "savedCount" in c.call("decompile",addr=addr)["code"]
+        assert c.call("idb_save",path=str(saved),timeout_sec=240)["ok"]
+    with live_session(saved) as c:
+        assert c.python("import ida_typeinf as t; print(t.get_idati().get_named_type('Ledger').get_size())")=="12"
+        assert "savedCount" in c.call("decompile",addr=addr)["code"]
