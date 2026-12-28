@@ -176,3 +176,22 @@ def test_first_open_retries_only_busy_wal_setup(monkeypatch):
                         lambda *a, **kw: original(*a, **kw, factory=FirstOpen))
     assert k.learning("new", "ensure")[:2] == ("imprint_auto", 0)
     assert len(attempts) == 2
+
+
+def test_changed_callback_layout_groups_keep_competing_records():
+    policy = k.learning("scope", "learn", "notes", True)
+
+    def batch(shape):
+        return [dict(record(), entry=hex(i), automatic=True, unsafe=True,
+                     metadata={"observed_types": {"WindowOps": {"shape": shape}}})
+                for i in range(1, 16)]
+
+    assert k.learn_records("scope", policy, batch("before"))["stored"] == 15
+    for new in (15, 0):
+        result = k.learn_records("scope", policy, batch("after"))
+        assert result["stored"] == new and result["unchanged"] == 15 - new
+        assert result["conflicts"] == [hex(i) for i in range(1, 16)]
+        assert result["conflict_groups"] == [
+            dict(indexes=list(range(15)), facts=[["type", "WindowOps"]], omitted=0)
+        ]
+        assert len(k.load("notes")[1]) == 30

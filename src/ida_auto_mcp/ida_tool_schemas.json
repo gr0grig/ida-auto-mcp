@@ -5369,7 +5369,7 @@
   },
   {
     "name": "pseudocode_check",
-    "description": "Check pseudocode twice per function without cache. Prefer to Python loops for Hex-Rays diagnostics.\n    issues by entry include warnings [id,ea,text], red [1-based line,voidop/error,token], exact-name\n    local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,\n    partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.\n    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.\n    Stable entries without issues collect review-only IMPRINT hints even on mixed pages. Incomplete or unstable reads publish nothing. Check imprint.errors. Use knowledge_control(action='pause') to opt out.",
+    "description": "Check pseudocode twice per function without cache. Prefer to Python loops for Hex-Rays diagnostics.\n    issues by entry include warnings [id,ea,text], red [1-based line,voidop/error,token], exact-name\n    local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,\n    partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.\n    Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.\n    Stable entries without issues collect review-only IMPRINT hints even on mixed pages. Incomplete or unstable reads publish nothing. Check imprint.errors. conflict_groups contains zero-based indexes into imprint.conflicts and differing fact paths, with omitted counts. Use knowledge_control(action='pause') to opt out.",
     "inputSchema": {
       "type": "object",
       "properties": {

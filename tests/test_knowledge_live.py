@@ -532,7 +532,9 @@ p.hx.decompile=count
         assert check()["imprint"]["unchanged"] == 1
         assert lookup()["hints"][lookup()["evidence"]]["repeatable_comment"]["source"] == "Additional fact"
         c.python(f"assert idc.set_func_cmt({addr},'Different fact',1)")
-        assert check()["imprint"]["conflicts"] == [addr]
+        conflict = check()["imprint"]
+        assert conflict["conflicts"] == [addr]
+        assert conflict["conflict_groups"] == [dict(indexes=[0], facts=[["comment", 1]], omitted=0)]
         assert lookup()["status"] == "conflict"
         c.python(f"assert idc.set_func_cmt({addr},'Must not be published',1)")
         broken = c.call("pseudocode_check", addrs=[addr, addr])

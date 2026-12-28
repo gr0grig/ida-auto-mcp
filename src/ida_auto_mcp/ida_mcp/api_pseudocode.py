@@ -119,7 +119,7 @@ def pseudocode_check(
     local_ids and overlaps [local_id,name]. Red spans need not be locals. Check errors, unstable_functions,
     partial and next_offset. page_clean covers this page only. Compare page_digest on the same stable scope.
     Use decomp_scan for broader checks. Read truncated results from cache_id at offset 0.
-    Stable entries without issues collect review-only IMPRINT hints even on mixed pages. Incomplete or unstable reads publish nothing. Check imprint.errors. Use knowledge_control(action='pause') to opt out."""
+    Stable entries without issues collect review-only IMPRINT hints even on mixed pages. Incomplete or unstable reads publish nothing. Check imprint.errors. conflict_groups contains zero-based indexes into imprint.conflicts and differing fact paths, with omitted counts. Use knowledge_control(action='pause') to opt out."""
     items = ([addrs] if addrs else None) if isinstance(addrs, str) else addrs
     by_index = items is None
     if count is None:

@@ -200,6 +200,7 @@ def _facts(row):
 def learn_records(scope, policy, records):
     pack, retain, _ = policy
     result = dict(collection=pack, stored=0, unchanged=0, conflicts=[], skipped=0)
+    groups = {}
     with store(write=True) as db:
         if db.execute(
             "SELECT pack,retain,epoch FROM learning WHERE scope=?", (scope,)
@@ -221,7 +222,7 @@ def learn_records(scope, policy, records):
                 continue
             origin = pack, row["source"], row["entry"]
             retire = []
-            conflict = False
+            differences = set()
             redundant = False
             for key, body in db.execute(
                 "SELECT id,body FROM records WHERE pack=? AND src=? AND entry=? AND retired=0", origin
@@ -233,8 +234,7 @@ def learn_records(scope, policy, records):
                     continue
                 previous = _facts(old)
                 old_material = "material" in old["prints"]["exact"]
-                if any(facts[k] != previous[k] for k in facts.keys() & previous.keys()):
-                    conflict = True
+                differences.update(k for k in facts.keys() & previous.keys() if facts[k] != previous[k])
                 if facts.items() <= previous.items() and (old_material or not retain):
                     redundant = True
                 elif (
@@ -243,7 +243,11 @@ def learn_records(scope, policy, records):
                     and (retain or not old_material)
                 ):
                     retire.append((pack, key))
-            if conflict:
+            if differences:
+                # Keep the original addresses and strict classification. Share compact
+                # fact paths across functions affected by one edited declaration.
+                paths = tuple(sorted((k if isinstance(k, tuple) else (k,) for k in differences), key=repr))
+                groups.setdefault(paths, []).append(len(result["conflicts"]))
                 result["conflicts"].append(row["entry"])
             if redundant:
                 result["unchanged"] += 1
@@ -253,6 +257,11 @@ def learn_records(scope, policy, records):
             result["stored"] += 1
         if result["stored"]:
             db.execute("UPDATE packs SET revision=revision+1 WHERE name=?", (pack,))
+    if groups:
+        result["conflict_groups"] = [
+            dict(indexes=indexes, facts=[list(path) for path in paths[:12]], omitted=max(0, len(paths) - 12))
+            for paths, indexes in groups.items()
+        ]
     return result
 
 
