@@ -1,5 +1,7 @@
 """Headless regressions from MCP traffic. Only disposable compiled inputs."""
 
+import pytest
+
 from test_decomp_scan_gui import build as build, live_session, pytestmark as pytestmark
 
 
@@ -865,7 +867,11 @@ ida_auto.auto_wait()
         assert c.call("decompile", addr=addr)["code"] == before
 
 
-def test_movd_zero_extension(build, tmp_path):
+@pytest.mark.parametrize("mnemonic, instructions", [
+    ("vmovd", "f3 0f 6f 01 c5 f9 7e c0"),
+    ("vmovmskps", "c5 fc 10 01 c5 fc 50 c0"),
+])
+def test_movd_zero_extension(build, tmp_path, mnemonic, instructions):
     source = tmp_path / "stream_words.c"
     source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
     with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
@@ -876,7 +882,7 @@ seg = ida_segment.getseg(0x30000000)
 seg.bitness = 2
 seg.update()
 for start, raw, decl in [
-    (0x30000000, "48 89 c8 85 d2 74 0c f3 0f 6f 01 c5 f9 7e c0 48 c1 e0 05 c3",
+    (0x30000000, "48 89 c8 85 d2 74 0c INSTRUCTIONS 48 c1 e0 05 c3",
      "unsigned __int64 readIndex(const void *p, int enabled);"),
 ]:
     code = bytes.fromhex(raw)
@@ -888,21 +894,21 @@ for start, raw, decl in [
         pos += size
     assert ida_funcs.add_func(start, pos) and idc.SetType(start, decl)
 ida_auto.auto_wait()
-""")
+""".replace("INSTRUCTIONS", instructions))
         addr = "0x30000000"
         opts = dict(addr=addr, sites=["0x3000000b"], mode="movd_zext")
         original = c.call("decompile", addr=addr)["code"]
         hits = c.scan(addrs=addr, kinds="type_conflict")["findings"]
         if "__asm" in original:
             # 9.2 has no lifted VMOVD here. Never claim this was repaired.
-            assert "vmovd eax, xmm0" in original and "LODWORD" not in original
+            assert mnemonic + " eax, " in original and "LODWORD" not in original
             assert not any("movd_zext" in x["evidence"] for x in hits)
             rejected = c.server.router.route_request("tools/call", {"name": "separate_stores",
                 "arguments": dict(opts, instance_id=c.instance, preview=False)})
             assert rejected["isError"] and "No partial MOVD assignment" in str(rejected)
             assert c.call("decompile", addr=addr)["code"] == original
             return
-        assert [x["ea"] for x in hits if "movd_zext" in x["evidence"]] == opts["sites"], original
+        assert [x["ea"] for x in hits if "movd_zext" in x["evidence"] and mnemonic.upper() in x["evidence"]] == opts["sites"], original
         bad = c.server.router.route_request("tools/call", {"name": "separate_stores",
             "arguments": dict(opts, sites=[addr], instance_id=c.instance, preview=False)})
         assert bad["isError"] and "Internal Error" not in str(bad)

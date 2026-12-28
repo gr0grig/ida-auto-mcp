@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.115
+Version: v1.116
 
 ## Store width and byte lifetimes
 
@@ -27,7 +27,7 @@ When Hex-Rays extends a byte array into unused frame space, `set_type` accepts a
 
 For x86 low-bit AND masks, `register_evidence(conditions=[...])` reports `bounded_mask` when every known incoming edge directly checks an unsigned bound on the same register at the same or greater width. Unmatched edges remain unresolved. `decomp_scan` includes the comparisons and branches in optimized-away warnings, which still require review. See the [join and bypass tests](../../../tests/test_recovery_gaps.py).
 
-Use `separate_stores(mode="movd_zext")` at a reported x64 MOVD or VMOVD register transfer when Hex-Rays leaves the upper half of the destination live in a LODWORD assignment. The plugin checks for an unsigned 32-bit source assigned to a separate 64-bit local. An inline assembly instruction without that lifted assignment (observed on 9.2) is rejected. Preview before applying and keep the plugin installed on reopen.
+Use `separate_stores(mode="movd_zext")` at a reported x64 MOVD/VMOVD register transfer or MOVMSKPS/VMOVMSKPS mask extraction when Hex-Rays leaves the upper half of the destination live in a LODWORD assignment. The plugin checks for an unsigned 32-bit source assigned to a separate 64-bit local. A mask extraction also requires a matching movemask helper before and after the change. An inline assembly instruction without that lifted assignment (observed on 9.2) is rejected. Preview before applying and keep the plugin installed on reopen.
 
 Preview `separate_stores(addr="function", sites=["first_store"])` for x86/x64 copies that Hex-Rays folded into one double-width assignment. Check the original MOV store, load and second store against both returned assignments. Use `preview=false` to persist the change and retain the undo token. The plugin prevents propagation of the second load during decompilation. `repair_status` checks both assignments on reopen. A change to function bytes or chunk boundaries disables the repair.
 

@@ -2513,7 +2513,7 @@ def separate_stores(
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
     mode: Annotated[str, "pairs, stream64, low_byte or movd_zext"] = "pairs",
 ) -> dict:
-    """Preview or persist x86/x64 store corrections. Use mode=movd_zext for an x64 MOVD/VMOVD to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
+    """Preview or persist x86/x64 store corrections. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
     from . import ctree_repairs as repairs
     from .api_formats import _undoable
 
@@ -2531,7 +2531,7 @@ def separate_stores(
         for s in sites:
             site = parse_address(s)
             if not ida_funcs.func_contains(func, site) or repairs.movd_dest(site) is None:
-                raise IDAError(f"Expected x64 MOVD/VMOVD to a 32-bit general register at {s}")
+                raise IDAError(f"Expected x64 MOVD/VMOVD or MOVMSKPS/VMOVMSKPS to a 32-bit general register at {s}")
             records.append(dict(site=hex(site), movd_zext=True))
         check = repairs.movd_assignment
     elif mode == "stream64":
@@ -2563,7 +2563,7 @@ def separate_stores(
         if mode == "movd_zext":
             if not any(x.op == hx.cot_asg and x.ea == int(row["site"], 0)
                        and repairs.partial_movd(x.cexpr) for x in before.treeitems):
-                raise IDAError(f"No partial MOVD assignment at {row['site']}")
+                raise IDAError(f"No partial MOVD assignment or mask extraction at {row['site']}")
             pending.append(row)
             continue
         if mode == "low_byte":

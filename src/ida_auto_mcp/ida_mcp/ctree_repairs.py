@@ -417,6 +417,12 @@ def byte_assignment(cf, record):
         return [stores[0].dstr()]
 
 
+def _mask_helper(site):
+    ins = ida_ua.insn_t()
+    if ida_ua.decode_insn(ins, site) and ins.get_canon_mnem() in ("movmskps", "vmovmskps"):
+        return {16: "_mm_movemask_ps", 32: "_mm256_movemask_ps"}.get(ida_ua.get_dtype_size(ins.ops[1].dtype))
+
+
 def movd_dest(site):
     import ida_ida
     import ida_idp
@@ -424,7 +430,7 @@ def movd_dest(site):
     ins = ida_ua.insn_t()
     if (ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_is_64bit()
             and ida_bytes.is_code(ida_bytes.get_flags(site))
-            and ida_ua.decode_insn(ins, site) and ins.get_canon_mnem() in ("movd", "vmovd")
+            and ida_ua.decode_insn(ins, site) and (ins.get_canon_mnem() in ("movd", "vmovd") or _mask_helper(site))
             and ins.ops[0].type == ida_ua.o_reg and ins.ops[1].type == ida_ua.o_reg
             and ida_ua.get_dtype_size(ins.ops[0].dtype) == 4):
         name = (ida_idp.get_reg_name(ins.ops[0].reg, 4) or "").lower()
@@ -449,17 +455,31 @@ def movd_assignment(cf, record):
     assignments = [x.cexpr for x in cf.treeitems if x.ea == ea and x.op == h.cot_asg]
     if len(assignments) == 1:
         x = assignments[0]
+        helper = _mask_helper(ea)
+        if helper:
+            source = x.y.x if x.y.op == h.cot_cast else x.y
+            if (source.op != h.cot_call or source.x.op != h.cot_helper or source.x.helper != helper
+                    or source.type.get_size() != 4 or len(source.a) != 1):
+                return
         if (x.x.op == h.cot_var and x.x.type.get_size() == 8
                 and x.y.type.get_size() == 4 and x.y.type.is_unsigned()):
             return [x.dstr()]
 
 
 def _extend_movd(ins):
-    if (ins.opcode == h.m_mov and ins.d.t == h.mop_r and ins.l.t == h.mop_r
-            and ins.d.size == ins.l.size == 4 and ins.d.r == movd_dest(ins.ea)):
-        ins.opcode = h.m_xdu
-        ins.d.size = 8
-        ins.iprops |= h.IPROP_DONT_PROP
+    if (ins.opcode != h.m_mov or ins.d.t != h.mop_r or ins.d.size != 4
+            or ins.l.size != 4 or ins.d.r != movd_dest(ins.ea)):
+        return
+    helper = _mask_helper(ins.ea)
+    if helper:
+        if (ins.l.t != h.mop_d or ins.l.d.opcode != h.m_call or ins.l.d.l.t != h.mop_h
+                or ins.l.d.l.helper != helper):
+            return
+    elif ins.l.t != h.mop_r:
+        return
+    ins.opcode = h.m_xdu
+    ins.d.size = 8
+    ins.iprops |= h.IPROP_DONT_PROP
 
 
 def _separate_loads(mba):
