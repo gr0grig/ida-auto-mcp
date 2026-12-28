@@ -138,8 +138,13 @@ def test_pseudocode_name_fallback_requires_typed_entry_and_round_trip(monkeypatc
 class TestBssSafeReads:
     @pytest.fixture(autouse=True)
     def data_segment(self, monkeypatch):
-        segment = types.SimpleNamespace(type=utils.ida_segment.SEG_DATA, end_ea=0x4000)
-        monkeypatch.setattr(utils.ida_segment, "getseg", lambda ea: segment)
+        # Use fresh stubs so teardown cannot delete a shared mock's dynamic
+        # getseg attribute or leak byte reader side effects into another test.
+        segments = types.SimpleNamespace(SEG_DATA=1, SEG_BSS=2, SEG_COMM=3)
+        segment = types.SimpleNamespace(type=segments.SEG_DATA, end_ea=0x4000)
+        segments.getseg = lambda ea: segment
+        monkeypatch.setattr(utils, "ida_segment", segments)
+        monkeypatch.setattr(utils, "ida_bytes", MagicMock())
 
     @pytest.mark.parametrize("masked", [False, True])
     def test_unavailable_byte_after_bss(self, monkeypatch, masked):
