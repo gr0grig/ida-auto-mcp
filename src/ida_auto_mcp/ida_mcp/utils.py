@@ -153,6 +153,7 @@ class LocalRename(TypedDict):
     func_addr: Annotated[str, "Function address containing the local variable"]
     old: Annotated[str | LocalPosition, "Current name, local_id, or position and expected_type for an unsaved local"]
     new: Annotated[str, "New variable name"]
+    expected_local_id: NotRequired[Annotated[str, "Require the selector to match this exact local_id from list_locals"]]
 
 
 class StackRename(TypedDict):

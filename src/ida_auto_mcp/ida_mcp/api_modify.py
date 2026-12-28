@@ -601,6 +601,11 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
                 key = positional_key(old, live_vars, origins, ea)
             else:
                 key = original.get(old, names.get(old, old))
+            if "expected_local_id" in row and row["expected_local_id"] != key:
+                if variables.get(key) is not None:
+                    row["observed_local_id"] = key
+                row["error"] = "Local binding changed. Refresh list_locals before retrying"
+                continue
             if key in wanted:
                 raise ValueError(f"Local {key} already selected in this batch")
             var = variables.get(key)
@@ -740,7 +745,7 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
 @guard_records
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -838,6 +843,11 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                     if not func:
                         raise ValueError("No function found")
                     entries[address] = func.start_ea
+                if "expected_local_id" in item:
+                    guard = item["expected_local_id"]
+                    if not isinstance(guard, str) or not guard.strip():
+                        raise ValueError("expected_local_id must be a nonempty string")
+                    row["expected_local_id"] = guard
                 if not isinstance(row["old"], (str, dict)) or not isinstance(row["new"], str):
                     raise ValueError("Expected a current name, local_id or position selector and a new string")
                 groups.setdefault(entries[address], []).append(row)

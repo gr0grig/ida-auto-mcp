@@ -6023,7 +6023,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
+    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6164,6 +6164,10 @@
                       "new": {
                         "type": "string",
                         "description": "New variable name"
+                      },
+                      "expected_local_id": {
+                        "type": "string",
+                        "description": "Require the selector to match this exact local_id from list_locals"
                       }
                     },
                     "required": [
@@ -6210,6 +6214,10 @@
                     "new": {
                       "type": "string",
                       "description": "New variable name"
+                    },
+                    "expected_local_id": {
+                      "type": "string",
+                      "description": "Require the selector to match this exact local_id from list_locals"
                     }
                   },
                   "required": [

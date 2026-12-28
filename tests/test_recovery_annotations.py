@@ -827,3 +827,32 @@ for i in range(3):
         c.python(f"import ida_bytes\nida_bytes.put_dword({base}, 0x1234)")
         reopened = c.call("decomp_scan", **args)["findings"][0]
         assert reopened["review_state"] == "reopened" and reopened["review_id"] == decision["review_id"]
+
+
+def test_guard_rename_after_loop_binding_changes(build):
+    with live_session(build("decomp_nested_loops", optimization="/Od")) as c:
+        ea = c.exports["weighted_sum"]
+
+        def names():
+            return {v["name"]: v["local_id"] for v in c.call("list_locals", addr=ea)["locals"]}
+
+        before = names()
+        first = dict(func_addr=ea, old="i", new="outer_index", expected_local_id=before["i"])
+        assert c.call("rename", batch={"local": first})["local"][0]["ok"]
+        shifted = names()
+        assert shifted["i"] == before["j"]
+        stale = dict(first, new="wrong_index")
+        row = c.call("rename", batch={"local": stale}, clear_stale=True, suffix_conflicts=True)["local"][0]
+        assert not row["ok"] and row["observed_local_id"] == before["j"]
+        assert names() == shifted
+        rows = c.call("rename", batch={"local": [
+            dict(stale, expected_local_id=""), stale,
+            dict(stale, new="inner_index", expected_local_id=before["j"])
+        ]})["local"]
+        assert [x["ok"] for x in rows] == [False, False, True]
+        assert "expected_local_id" in rows[0]["error"]
+        assert rows[1]["observed_local_id"] == before["j"]
+        final = names()
+        assert "wrong_index" not in final
+        assert final["inner_index"] == before["j"]
+        assert final["outer_index"] == before["i"]
