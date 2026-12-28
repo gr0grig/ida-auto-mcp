@@ -1,8 +1,12 @@
 # Architecture
 
-Last updated: 2026-12-25
+Last updated: 2026-12-28
 
 [Documentation index](README.md) · [Component notes](.ssot/architectures/00_INDEX.md) · [Contracts](.ssot/contracts/INDEX.md)
+
+## Local reuse
+
+[IMPRINT](imprint.md) lives in the worker. A [central response cache](../src/ida_auto_mcp/read_cache.py) checks a [short-lived worker generation](../src/ida_auto_mcp/read_generation.py) after routing and identity checks. Storage, participation and verification are governed by [Reuse v1](.ssot/contracts/reuse.md).
 
 ## Request path
 

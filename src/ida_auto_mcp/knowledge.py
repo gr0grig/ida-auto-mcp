@@ -1,5 +1,5 @@
 """Versioned, data-only local function signatures. No IDA imports."""
-from collections import defaultdict
+
 from contextlib import closing
 from functools import partial
 import hashlib
@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-import time
 
 from .reuse_store import digest, encode, root, transaction
 
@@ -41,6 +40,7 @@ def identifier(value):
 def available():
     try:
         import blake3
+
         return callable(blake3.blake3)
     except ImportError:
         return False
@@ -67,15 +67,20 @@ def compare(a, b):
 
 
 def validate(row):
-    if not isinstance(row.get("name"), str) or not row["name"] or not row.get("reviewer"):
+    if (
+        not isinstance(row, dict)
+        or not isinstance(row.get("name"), str)
+        or not row["name"]
+        or not row.get("reviewer")
+    ):
         raise ValueError("Missing reviewed name or provenance")
     if not re.fullmatch("[0-9a-f]{64}", row["source"]) or not re.fullmatch("0x[0-9a-f]+", row["entry"]):
         raise ValueError("Bad source identity")
-    if not {"exact","normalized"} <= set(row["prints"]) or len(encode(row)) > 4 << 20:
+    if not {"exact", "normalized"} <= set(row["prints"]) or len(encode(row)) > 4 << 20:
         raise ValueError("Incomplete or oversized signature")
     for level, fp in row["prints"].items():
         size, first, second = fp["key"]
-        if not 0 < size <= LIMIT or any(not re.fullmatch("[0-9a-f]{64}", h) for h in (first,second)):
+        if not 0 < size <= LIMIT or any(not re.fullmatch("[0-9a-f]{64}", h) for h in (first, second)):
             raise ValueError("Bad fingerprint")
         if "material" in fp and fingerprint(level, row["platform"], fp["material"]) != fp:
             raise ValueError("Signature material mismatch")
@@ -92,18 +97,25 @@ def save(pack, records, *, supersede=False, imported=False):
     with store(write=True) as db:
         if imported and db.execute("SELECT 1 FROM packs WHERE name=?", (pack,)).fetchone():
             raise ValueError("Import requires an unused collection")
-        db.execute("INSERT OR IGNORE INTO packs VALUES(?,?,0)", (pack,"untrusted" if imported else "enabled"))
-        if db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone()[0] != ("untrusted" if imported else "enabled"):
+        db.execute(
+            "INSERT OR IGNORE INTO packs VALUES(?,?,0)", (pack, "untrusted" if imported else "enabled")
+        )
+        if db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone()[0] != (
+            "untrusted" if imported else "enabled"
+        ):
             raise ValueError("Collection is not writable")
         for key, row in rows.items():
             origin = pack, row["source"], row["entry"]
             if supersede:
                 db.execute("UPDATE records SET retired=1 WHERE pack=? AND src=? AND entry=?", origin)
-            db.execute("INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,0)",
-                       (pack,key,*origin[1:],encode(row)))
+            db.execute(
+                "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,0)", (pack, key, *origin[1:], encode(row))
+            )
             for level, fp in row["prints"].items():
                 n, anchor, sha = fp["key"]
-                db.execute("INSERT OR IGNORE INTO keys VALUES(?,?,?,?,?,?)", (pack,level,n,anchor,sha,key))
+                db.execute(
+                    "INSERT OR IGNORE INTO keys VALUES(?,?,?,?,?,?)", (pack, level, n, anchor, sha, key)
+                )
         db.execute("UPDATE packs SET revision=revision+1 WHERE name=?", (pack,))
     return len(rows)
 
@@ -115,31 +127,43 @@ def load(pack, *, active=True, selectors=None):
         if not status or (active and status[0] != "enabled"):
             raise ValueError("Select an enabled collection")
         results = {}
+
         def read(cursor):
             for key, body in cursor:
                 if key != hashlib.sha256(body).hexdigest():
                     raise ValueError("Knowledge record checksum mismatch")
                 results[key] = json.loads(body)
+
         if selectors is None:
             read(db.execute("SELECT id,body FROM records WHERE pack=? AND retired=0 ORDER BY id", (pack,)))
         else:
             for level, size, anchor in sorted(set(selectors)):
-                read(db.execute("""SELECT r.id,r.body FROM keys k JOIN records r
+                read(
+                    db.execute(
+                        """SELECT r.id,r.body FROM keys k JOIN records r
                      ON r.pack=k.pack AND r.id=k.id WHERE k.pack=? AND k.level=? AND k.size=?
-                     AND k.anchor=? AND r.retired=0 ORDER BY r.id""", (pack,level,size,anchor)))
+                     AND k.anchor=? AND r.retired=0 ORDER BY r.id""",
+                        (pack, level, size, anchor),
+                    )
+                )
         return status[1], results
 
 
 def legacy(name, arch, raw):
     """Read v1 suggestions only. Legacy hashes cannot authorize application."""
-    base = Path(os.environ.get("IDA_AUTO_MCP_LIBRARY_DIR") or Path.home()/".ida-auto-mcp"/"libraries")
+    base = Path(os.environ.get("IDA_AUTO_MCP_LIBRARY_DIR") or Path.home() / ".ida-auto-mcp" / "libraries")
     path = base / (identifier(name) + ".sqlite3")
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise ValueError("Missing local name_library")
-    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=.25)) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
-        return [r[0] for r in db.execute(
-            "SELECT DISTINCT name FROM symbols_v1 WHERE arch=? AND raw=? ORDER BY name LIMIT 20", (arch,raw))]
+        return [
+            r[0]
+            for r in db.execute(
+                "SELECT DISTINCT name FROM symbols_v1 WHERE arch=? AND raw=? ORDER BY name LIMIT 20",
+                (arch, raw),
+            )
+        ]
 
 
 def packfile(key):
@@ -151,17 +175,21 @@ def packfile(key):
 
 def export(pack, filename, include_material=False):
     _, rows = load(pack)
+    if include_material and any("material" not in row["prints"]["exact"] for row in rows.values()):
+        raise ValueError("Re-capture all selected functions with retain_material first")
     if not include_material:
         for record in rows.values():
             for fp in record["prints"].values():
                 fp.pop("material", None)
-    data = dict(format=1, records=sorted(rows.values(), key=digest), material=include_material)
+    data = dict(
+        format=1, technology="IMPRINT", records=sorted(rows.values(), key=digest), material=include_material
+    )
     raw = encode(dict(data, checksum=digest(data)))
     if len(raw) > LIMIT:
         raise ValueError("Pack exceeds 32 MiB")
     path = packfile(filename)
     with tempfile.TemporaryDirectory(dir=root()) as folder:
-        tmp = Path(folder)/"pack"
+        tmp = Path(folder) / "pack"
         tmp.write_bytes(raw)
         os.link(tmp, path)  # No clobber, even with concurrent exporters.
     return dict(path=str(path), records=len(rows), checksum=digest(data))
@@ -169,14 +197,23 @@ def export(pack, filename, include_material=False):
 
 def inspect_file(filename):
     with packfile(filename).open("rb") as f:
-        raw = f.read(LIMIT+1)
+        raw = f.read(LIMIT + 1)
     if len(raw) > LIMIT:
         raise ValueError("Pack exceeds 32 MiB")
     data = json.loads(raw)
-    if data.pop("checksum") != digest(data) or data["format"] != 1 or not data["records"]:
+    if (
+        data.pop("checksum") != digest(data)
+        or data["format"] != 1
+        or data.get("technology") != "IMPRINT"
+        or not data["records"]
+    ):
         raise ValueError("Invalid pack or checksum")
+    if type(data.get("material")) is not bool or not isinstance(data["records"], list):
+        raise ValueError("Invalid pack manifest")
     for row in data["records"]:
         validate(row)
+        if any(("material" in fp) != data["material"] for fp in row["prints"].values()):
+            raise ValueError("Material policy mismatch")
     return data
 
 
@@ -190,32 +227,44 @@ def control(action, pack="", filename="", include_material=False, confirm=""):
         return dict(checksum=digest(data), records=len(data["records"]), material=data["material"])
     if action == "list":
         with store() as db:
-            return dict(collections=list(db.execute(
-                "SELECT name,state,revision FROM packs ORDER BY name")), dual_hash=available())
+            return dict(
+                technology="IMPRINT",
+                collections=list(db.execute("SELECT name,state,revision FROM packs ORDER BY name")),
+                dual_hash=available(),
+            )
     identifier(pack)
     if action == "trust":
         revision, rows = load(pack, active=False)
-        checksum = digest(dict(format=1, records=list(rows.values()), material=include_material))
+        material = any("material" in row["prints"]["exact"] for row in rows.values())
+        checksum = digest(
+            dict(format=1, technology="IMPRINT", records=list(rows.values()), material=material)
+        )
         # A trust decision names the entire collection as actually stored.
         if confirm != checksum:
             return dict(checksum=checksum, revision=revision, trusted=False)
-    state = {"enable":"enabled","disable":"disabled","revoke":"revoked","trust":"enabled"}.get(action)
+    state = {"enable": "enabled", "disable": "disabled", "revoke": "revoked", "trust": "enabled"}.get(action)
     if not state and action != "delete":
         raise ValueError("Unsupported collection action")
     with store(write=True) as db:
         old = db.execute("SELECT state,revision FROM packs WHERE name=?", (pack,)).fetchone()
-        if not old or old[0]=="revoked" and action!="delete":
+        if not old or old[0] == "revoked" and action != "delete":
             raise ValueError("Unknown or revoked collection")
         if action == "delete":
             if confirm != pack:
                 raise ValueError("Confirm deletion with the exact collection name")
-            for table in ("keys","records","inventory","packs"):
-                db.execute(f"DELETE FROM {table} WHERE " + ("name" if table=="packs" else "pack")+"=?", (pack,))
+            for table in ("keys", "records", "inventory", "packs"):
+                db.execute(
+                    f"DELETE FROM {table} WHERE " + ("name" if table == "packs" else "pack") + "=?", (pack,)
+                )
             return dict(deleted=True)
-        if old[0]=="untrusted" and action not in ("trust","revoke"):
+        if old[0] == "untrusted" and action not in ("trust", "revoke"):
             raise ValueError("Trust the imported pack first")
-        if action=="trust" and old != ("untrusted",revision):
+        if action == "trust" and old != ("untrusted", revision):
             raise ValueError("Collection changed or already trusted")
-        db.execute("UPDATE packs SET state=?,revision=revision+1 WHERE name=?", (state,pack))
-        return dict(state=state, previous_applications=[r[0] for r in db.execute(
-            "SELECT token FROM history WHERE pack=? ORDER BY created", (pack,))])
+        db.execute("UPDATE packs SET state=?,revision=revision+1 WHERE name=?", (state, pack))
+        return dict(
+            state=state,
+            previous_applications=[
+                r[0] for r in db.execute("SELECT token FROM history WHERE pack=? ORDER BY created", (pack,))
+            ],
+        )

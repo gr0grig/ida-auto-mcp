@@ -1,10 +1,14 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.52
+Version: v1.60
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
+
+## Local reuse
+
+[Reuse v1](reuse.md) governs IMPRINT packs, guarded application and conditional read reuse. See [the workflow](../../imprint.md).
 
 ## Schema Rules
 - IDA tools expose `instance_id` as a required input.

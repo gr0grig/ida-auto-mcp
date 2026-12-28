@@ -79,6 +79,9 @@ def _observe_cache_changes():
         from .api_decomp_scan import _warm_state
         clear_integrity_history()
         _warm_state.clear()
+        plans = getattr(MCP_SERVER,"_knowledge_plans",None)
+        if plans is not None:
+            plans.clear()
         return dirty()
 
     callbacks = dict.fromkeys(events.split(), dirty)

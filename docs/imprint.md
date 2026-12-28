@@ -1,0 +1,96 @@
+# IMPRINT and local read caching
+
+Last updated: 2026-12-28
+
+[Tools](tools.md) | [Reuse v1](.ssot/contracts/reuse.md) | [Design and acceptance gates](plans/01-recovery-reuse/README.md)
+
+**IMPRINT** is the plugin's local library recognizer. Use it to identify previously reviewed routines after closing the source database. Its JSON packs are specific to ida-auto-mcp. Native IDA FLIRT files stay separate. Recognition and caching are independent capabilities.
+
+## Setup
+
+Use the same tested build on the server and worker. From the checkout install the optional dependencies with `python -m pip install -e ".[reuse]"` in the Python environment that launches the worker. BLAKE3 must be importable there. The central server can use Zstandard for large responses. Check `knowledge_control(action="list")` for `dual_hash`. Older workers can still use `name_library`. Restart existing MCP servers to pick up central commands and schemas. A headless worker must start with the generation publisher to participate in caching.
+
+Local stores default to `reuse` beside the registry. Set `IDA_AUTO_MCP_REUSE_DIR` to the same absolute private local directory on participating processes to override it. Use a separate directory for unrelated trust boundaries. Treat the directory as sensitive. The knowledge store can include annotations, identifiers and, by explicit request, function bytes. The read cache may include pseudocode and static data. Protect exports like source material.
+
+## Create and recognize a library
+
+Use one agent per database and pass the exact `instance_id` on each worker call. Finish analysis first. The following snippets show argument objects. Substitute real addresses and IDs from the selected instance.
+
+1. Choose reviewed source entries. `knowledge_index` inventories changed fingerprints without publishing annotations. `knowledge_store` publishes selected records. Name a confirmed external library only when the evidence supports that classification. Omit `external_library` for common application code.
+2. Select `retain_material=true` only with permission to store the canonical code locally. Digest-only records provide hints. Set `metadata=false` for a lightweight name and comment inventory. Specify additional `types` when capturing metadata. `legacy` can restrict capture to entries confirmed by an existing `name_library` file. `supersede=true` retires old revisions for the same source and entry.
+3. In the target, run `knowledge_restore` with `summary=true` for totals or `compact=true` for matched names and addresses. Follow `next_offset` for the same scope. The worker considers all selected entries before paging and rereads the scope on each call. `legacy=true` instead queries the original SQLite library for review.
+4. Use `knowledge_lookup` with `details=true` for provenance and proposed annotations. Optional `ranking="structural"` or `"semantic"` must be enabled at capture too. The latter uses two fresh Hex-Rays observations. Use up to 32 entries per ranking page. Review candidates cannot authorize writes.
+
+Example source capture with `knowledge_store`
+
+~~~json
+{"instance_id":"source","collection":"project_a","addrs":["0x401000"],"reviewer":"maintainer","retain_material":true,"ranking":"structural","timeout_sec":120}
+~~~
+
+Example target survey with `knowledge_restore`
+
+~~~json
+{"instance_id":"target","collection":"project_a","compact":true,"count":50,"timeout_sec":120}
+~~~
+
+The [extractor](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) frames chunks and verifies two independent digests and retained material. Supported x86 PC-relative references and fixups can be normalized. It checks reference roles and resolves dependent routines from verified anchors. It does not remove arbitrary immediates. Other instruction families default to conservative byte matching. Short functions, shared chunks, ambiguous references, duplicate targets and derived evidence require review.
+
+## Transfer selected fields
+
+Preview with `knowledge_apply`. Check existing values, names, declarations, bindings and conflicts. A preview has no write permission for unlisted fields. Reissue the exact request with its `token` within five minutes. A token is single use. Re-preview after an edit, expiry or restart. Each batch contains up to 32 entries.
+
+~~~json
+{"instance_id":"target","collection":"project_a","addrs":["0x402000"],"fields":["name","comments","prototype","types","globals","locals"],"timeout_sec":180}
+~~~
+
+Use `library` only for an externally sourced record. This requests IDA's `FUNC_LIB` flag. For external libraries, `locals` imports types and omits local names unless `local_names` is also selected. Preserve existing explicit user annotations. A conflict requires manual review. Verify `applied`, `verified`, `issues` and individual results. If a batch fails inspect `rolled_back` and `rollback_verified`. An interrupted journal entry requires a fresh preview and inspection of current values. Previous completed batches remain separate. Use the normal backup schedule and strict final save.
+
+## Pack lifecycle
+
+`knowledge_control` handles list, export, validate, import, trust, disable, enable, revoke and delete. Use a simple `filename` stem under the private folder. Export defaults to omitting material. Set `include_material=true` only for a complete authorized pack. Portable exports retain names, comments, type data and provenance. Inspect the file independently. The checksum detects changes and does not authenticate its author.
+
+Import into an unused collection. Untrusted collections cannot participate in matching. Call `trust` once for the checksum, then confirm that exact digest only after review. `revoke` prevents further use and reports previous application IDs. It never silently undoes target edits. `delete` requires `confirm` equal to the collection name. `knowledge_stats` reports pack state and up to 50 recent applications. Use a validated export and a new collection for logical recovery. For a full backup including history, back up SQLite consistently with all clients stopped or use SQLite's backup API.
+
+## Headless read caching
+
+Disabled by default. Windows IDA Library workers with a live generation marker can reuse `list_funcs`, `list_globals`, `lookup_funcs`, `get_bytes`, `function_scope` and `function_observation`. GUI, unsupported workers and stale generation markers take the live route. Ordinary registration, identity and busy checks still apply. The publisher deliberately invalidates all reads on a potential edit. The effective lifetime can be much shorter than the TTL.
+
+Use `cache_control` with `action="verify"` on a disposable workload first. Shadow mode compares each hit with a live response and stops caching on disagreement. Then set `action="configure"`, `enabled=true` and `verify=false`. Specify `scope="global"` or `scope="database"` with an instance. A database override survives reopening at the same path with the same input. `inherit` removes overrides. `status` and `stats` show effective settings, process counters and disk totals. `clear` and `invalidate` fence earlier results. `stop` disables caching and clears overrides and reusable entries across scopes. It leaves IMPRINT intact.
+
+The optional `measure_tokens=true` setting loads tiktoken's o200k_base in the configuring server. Install tiktoken first. Its first initialization may download the vocabulary. For offline use prepopulate the tokenizer cache. Configure it again in each new server process to enable counting. For suppressed digest responses the process counters compare the original selected value to the unchanged reply. They exclude request parameters, transport overhead and one-time capture. `live_us` records aggregate time in worker requests for instrumented fills and shadow reads.
+
+Defaults are 256 MiB RAM, 2048 MiB disk payload and 900 seconds from capture. Change `memory_mb`, `disk_mb`, `ttl_sec` or `compress`. Use `disk_mb=0` to avoid persistent result bodies. SQLite control data remains local. Keep extra free space for WAL, metadata and backups. The DB may retain reusable free pages after clearing.
+
+Example `cache_read` for the pseudocode lines of a single-pass observation
+
+~~~json
+{"instance_id":"target","tool":"function_observation","params":{"addr":"0x402000","timeout_sec":120},"path":["lines"]}
+~~~
+
+Reuse the returned `digest` as `if_digest` to suppress an unchanged response. With RAM enabled, pass `result_id` as `since_revision` to get replacements and deleted paths. Apply replacements by path, including a complete replacement for resized lists. `result_id` alone requests the old view, labelled historical. A lost baseline requires a full query. `fresh=true` bypasses result caching. After truncation read the full output through `get_cached_output`.
+
+For edits and verification use the original guarded commands. Python execution, strict scans, paired checks, saves and reopens never read these cached observations. [Live tests](../tests/test_reuse_live.py) and [concurrency tests](../tests/test_reuse_cache.py) exercise invalidation and cancellation.
+
+## Measurements on 2026-12-28
+
+[Reproduce the benchmark](../tests/test_reuse_bench.py) with the private Windows headless test setup, the dev and reuse dependencies and `IDA_REUSE_BENCH=1`. Run against 1.52 (commit `deb011e`) and 1.60 with the same test file. The source and target are independently built local MSVC x86 DLLs with 48 shared exported functions. Close the source before reading the destination, clear destination names and check the proposed name at every address. No user IDBs are involved.
+
+The host ran Windows 11 Pro on an AMD Ryzen 9 9900X3D with 24 logical processors and about 126 GiB of usable RAM. Both fixtures used MSVC /Od. The table reports 30 timed requests after one warm-up per mode. Each time cell gives median / p95 in milliseconds. Token counts are for one request plus its response text, counted once with o200k_base. A one-token difference can come from the temporary instance ID. A digest request assumes a captured baseline.
+
+| Workflow | IDA 9.2 ms | IDA 9.5 ms | Tokens 9.2 / 9.5 |
+| --- | ---: | ---: | ---: |
+| 1.52 name_library preview | 47.13 / 63.47 | 46.61 / 59.25 | 1907 / 1907 |
+| 1.60 IMPRINT compact matches | 29.67 / 35.56 | 27.89 / 32.73 | 666 / 667 |
+| 1.60 IMPRINT counts only | 18.68 / 41.02 | 16.11 / 36.66 | 51 / 52 |
+| 1.52 list_funcs | 2.62 / 20.44 | 2.87 / 26.40 | 1192 / 1191 |
+| 1.60 list_funcs, cache off | 3.98 / 17.07 | 15.18 / 27.34 | 1191 / 1192 |
+| 1.60 list_funcs, warm | 0.86 / 1.21 | 0.73 / 1.18 | 1191 / 1192 |
+| 1.60 cache_read, unchanged | 1.56 / 2.19 | 1.20 / 1.42 | 123 / 124 |
+
+In request + response tokens, the original preview used 29 + 1878 on 9.2 and 28 + 1879 on 9.5. IMPRINT used 28 + 638 and 29 + 638 respectively. Counts used the same requests with 23 output tokens. In 1.60 a list used 26 + 1165 and 27 + 1165, compared to 76 + 47 and 77 + 47 for an unchanged digest. These are command costs, excluding human review and subsequent verification.
+
+Cold capture took 344.73 / 973.17 ms with 1.52 and 87.14 / 112.37 ms with IMPRINT. The first compact search took 19.74 / 16.94 ms. Alternating the two methods within 1.60 for 30 pairs and checking the same 48 address/name pairs gave median times of 89.95 to 21.43 ms on 9.2 and 70.19 to 28.10 ms on 9.5. Compact mode omits the full annotation preview and saves about 65% of tokens. Counts alone cannot be used to approve a transfer.
+
+With optional token measurement enabled, initial list cache fills took 82.34 / 70.51 ms, with 62 subsequent RAM hits per SDK in this workload. A single query may be cheaper live. A warm full response saves time but carries the same payload. An unchanged digest saves about 90% of tokens if the caller already has that payload. Cache-off medians increased on both versions in this run. They varied substantially across runs (13.19 / 3.26 ms in an earlier run), so the cause and size of the slowdown remain uncertain.
+
+[Additional synthetic tests](../tests/test_knowledge_live.py) recovered 512 of 512 labels from the larger pair on each SDK, with no matches among 12 unrelated entries. The two-page survey including repeated scope checks took about 157 / 216 ms. On eight changed routines both the old sketch ranking and the new structural and semantic ranking placed the correct candidate first and in the top five in 8/8 cases. This small corpus does not establish a general accuracy improvement. The tests also exercise a modified constant, a relocated call, a changed reference, conflicting names, revocation, rollback and strict save and reopen of restored types.

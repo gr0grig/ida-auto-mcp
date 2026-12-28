@@ -1,4 +1,5 @@
 """Private, bounded transactions for the two local reuse stores."""
+
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -9,9 +10,11 @@ import sqlite3
 
 def root():
     from .registry import get_default_registry_path
-    folder = Path(os.environ.get("IDA_AUTO_MCP_REUSE_DIR") or
-                  Path(get_default_registry_path()).parent / "reuse")
-    if not folder.is_absolute() or folder.is_symlink() or str(folder).startswith("//"):
+
+    folder = Path(
+        os.environ.get("IDA_AUTO_MCP_REUSE_DIR") or Path(get_default_registry_path()).parent / "reuse"
+    )
+    if not folder.is_absolute() or folder.is_symlink() or folder.as_posix().startswith("//"):
         raise ValueError("Expected a local absolute reuse directory")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
@@ -26,7 +29,7 @@ def digest(data):
 
 
 @contextmanager
-def transaction(name, schema, *, write=False, timeout=.25):
+def transaction(name, schema, *, write=False, timeout=0.25):
     path = root() / (name + ".sqlite3")
     if path.is_symlink():
         raise ValueError("Unexpected storage link")

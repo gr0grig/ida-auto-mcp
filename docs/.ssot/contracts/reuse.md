@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-28
 
-[Tool Federation v1.52](tool_contract.md), [Registry v1.9](registry_contract.md) and [Routing v2.7](routing_contract.md) continue to apply. This additive contract governs capabilities as they ship. See the [plan](../../plans/01-recovery-reuse/README.md).
+[Tool Federation v1.60](tool_contract.md), [Registry v1.9](registry_contract.md) and [Routing v2.7](routing_contract.md) continue to apply. This additive contract governs capabilities as they ship. See the [plan](../../plans/01-recovery-reuse/README.md).
 
 * Store only local data under IDA_AUTO_MCP_REUSE_DIR or the current user's registry directory. Use independent SQLite databases, WAL, transactions with bounded waits and a checked schema version. Never hold a SQLite transaction across IDA calls.
 * Knowledge records are content addressed. A collection explicitly scopes source revisions, fingerprints, enabled state, provenance and application history. Revoke plans when evidence changes. Imported material is untrusted until explicitly reviewed. Missing canonical material, missing hashes and ambiguous references bar writes. Recognition is advisory. Writes require explicit fields, a current target-bound preview, undo, readback and paired inspection.

@@ -17,6 +17,8 @@ auto_rename_locals,success,success,tests/test_original_cases.py::test_local_copy
 basic_blocks,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 binary_fingerprint,success,success,tests/test_recovery_annotations.py::test_binary_fingerprint_compares_the_loaded_input_on_request,tests/test_recovery_annotations.py::test_binary_fingerprint_compares_the_loaded_input_on_request
 build_struct,success,success,tests/test_workflow_gui.py::test_struct_and_header,tests/test_workflow_gui.py::test_struct_and_header
+cache_control,9.2 and 9.5 only,not run,tests/test_reuse_live.py::test_cache_routing,
+cache_read,9.2 and 9.5 only,not run,tests/test_reuse_live.py::test_detached_views,
 call_arguments,success,success,tests/test_original_cases.py::test_group_constants,tests/test_original_cases.py::test_group_constants
 callees,success,success,tests/test_decomp_scan_gui.py::test_arm64_direct_callees_use_the_processor_module,tests/test_decomp_scan_gui.py::test_arm64_direct_callees_use_the_processor_module
 callgraph,success,success,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations
@@ -50,6 +52,7 @@ func_features,success,success,tests/test_recovery_extended_gui.py::test_session_
 func_profile,success,success,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations,tests/test_decomp_scan_gui.py::test_insn_query_scopes_operands_and_continuations
 func_query,success,success,tests/test_recovery_tools_gui.py::test_annotations_and_flags,tests/test_recovery_tools_gui.py::test_annotations_and_flags
 func_tokens,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
+function_observation,9.2 and 9.5 only,not run,tests/test_reuse_live.py::test_detached_views,
 function_scope,9.2 and 9.5 only,not run,tests/test_bulk_evidence_live.py::test_function_scope,
 get_bytes,success,success,tests/test_headless_catalog.py::test_search_text_and_read_back,tests/test_headless_catalog.py::test_search_text_and_read_back
 get_global_value,success,success,tests/test_decomp_scan_gui.py::test_unnamed_globals_respects_named_array_across_item_heads,tests/test_decomp_scan_gui.py::test_unnamed_globals_respects_named_array_across_item_heads
@@ -67,6 +70,13 @@ insn_query,success,success,tests/test_decomp_scan_gui.py::test_insn_query_scopes
 instance_dialogs,expected refusal,success,tests/test_headless_catalog.py::test_gui_commands_reject_managed_session,tests/test_dialog_regressions.py::test_invalid_python_argument[declaration]
 int_convert,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 join_string_items,success,success,tests/test_new_tools_headless.py::test_string_boundaries_and_undo,tests/test_new_tools_headless.py::test_string_boundaries_and_undo
+knowledge_apply,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_guarded_apply,
+knowledge_control,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_recognizer,
+knowledge_index,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_recognizer,
+knowledge_lookup,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_reference_binding,
+knowledge_restore,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_large,
+knowledge_stats,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_guarded_apply,
+knowledge_store,9.2 and 9.5 only,not run,tests/test_knowledge_live.py::test_metadata_closure_and_strict_reopen,
 list_funcs,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 list_globals,success,success,tests/test_recovery_extended_gui.py::test_session_and_queries,tests/test_recovery_extended_gui.py::test_session_and_queries
 list_locals,success,success,tests/test_coverage_gui.py::test_infer_record,tests/test_coverage_gui.py::test_infer_record

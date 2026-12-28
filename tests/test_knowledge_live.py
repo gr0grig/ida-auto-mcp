@@ -1,118 +1,186 @@
 """End-to-end signature recognition across closed IDBs."""
+
 from test_decomp_scan_gui import build as build, live_session, pytestmark as pytestmark
 from test_reuse_bench import source
 from test_bulk_evidence_live import reject
 
 
-def hide(c,entries):
-    c.python("import ida_name\nfor ea in "+repr([int(a,16) for a in entries])+":\n assert ida_name.set_name(ea,'',ida_name.SN_NOWARN)")
+def hide(c, entries):
+    c.python(
+        "import ida_name\nfor ea in "
+        + repr([int(a, 16) for a in entries])
+        + ":\n assert ida_name.set_name(ea,'',ida_name.SN_NOWARN)"
+    )
     c.call("analysis_wait")
 
 
-def test_recognizer(build,tmp_path,monkeypatch):
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    monkeypatch.setenv("IDA_AUTO_MCP_LIBRARY_DIR",str(tmp_path/"old"))
+def test_recognizer(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    monkeypatch.setenv("IDA_AUTO_MCP_LIBRARY_DIR", str(tmp_path / "old"))
     args = dict(collection="ref")
-    with live_session(source(build,tmp_path,"A")) as c:
+    with live_session(source(build, tmp_path, "A")) as c:
         entries = [c.exports[f"record{i}"] for i in range(48)]
-        assert c.call("name_library",action="export",library="ref",addrs=entries)["exported"]==48
-        assert c.call("knowledge_store",**args,addrs=entries,reviewer="test",metadata=False,
-                      retain_material=True)["stored"] == 48
-        assert c.call("knowledge_control",**args,action="export",filename="portable")["records"]==48
-        assert c.call("knowledge_stats",**args)["retained"]==48
-    with live_session(source(build,tmp_path,"B")) as c:
+        assert c.call("name_library", action="export", library="ref", addrs=entries)["exported"] == 48
+        assert (
+            c.call(
+                "knowledge_store",
+                **args,
+                addrs=entries,
+                reviewer="test",
+                metadata=False,
+                retain_material=True,
+            )["stored"]
+            == 48
+        )
+        assert c.call("knowledge_control", **args, action="export", filename="portable")["records"] == 48
+        assert c.call("knowledge_control", action="list")["technology"] == "IMPRINT"
+        assert (
+            c.call(
+                "knowledge_store",
+                collection="from_legacy",
+                legacy="ref",
+                reviewer="owner",
+                addrs=entries[:2],
+                metadata=False,
+            )["stored"]
+            == 2
+        )
+        assert c.call("knowledge_stats", **args)["retained"] == 48
+    with live_session(source(build, tmp_path, "B")) as c:
         entries = [c.exports[f"record{i}"] for i in range(48)]
-        hide(c,entries)
-        assert c.call("knowledge_index",**args,addrs=entries)["changed"]==entries
-        assert c.call("knowledge_index",**args,addrs=entries)["unchanged"]==48
-        page = c.call("knowledge_restore",**args,summary=True)
+        hide(c, entries)
+        assert c.call("knowledge_index", **args, addrs=entries)["changed"] == entries
+        assert c.call("knowledge_index", **args, addrs=entries)["unchanged"] == 48
+        page = c.call("knowledge_restore", **args, summary=True)
         assert page["totals"]["exact"] == 48, page
-        result = c.call("knowledge_restore",**args,addrs=entries,count=3)
-        assert result["next_offset"]==3 and result["totals"]=={"exact":48}
-        assert [r["name"] for r in result["rows"].values()] == ["record0","record1","record2"]
+        result = c.call("knowledge_restore", **args, addrs=entries, count=3)
+        assert result["next_offset"] == 3 and result["totals"] == {"exact": 48}
+        assert [r["name"] for r in result["rows"].values()] == ["record0", "record1", "record2"]
         addr = entries[0]
-        legacy = c.call("knowledge_restore",**args,addrs=addr,legacy=True)
-        assert legacy["rows"][addr]["legacy_names"]==["record0"]
-        c.call("knowledge_control",collection="hints",action="import",filename="portable")
-        reject(c,"knowledge_lookup",collection="hints",addrs=addr)
-        key = c.call("knowledge_control",collection="hints",action="trust")["checksum"]
-        c.call("knowledge_control",collection="hints",action="trust",confirm=key)
-        assert c.call("knowledge_lookup",collection="hints",addrs=addr)["rows"][addr]["status"]=="review"
+        legacy = c.call("knowledge_restore", **args, addrs=addr, legacy=True)
+        assert legacy["rows"][addr]["legacy_names"] == ["record0"]
+        c.call("knowledge_control", collection="hints", action="import", filename="portable")
+        reject(c, "knowledge_lookup", collection="hints", addrs=addr)
+        key = c.call("knowledge_control", collection="hints", action="trust")["checksum"]
+        c.call("knowledge_control", collection="hints", action="trust", confirm=key)
+        assert c.call("knowledge_lookup", collection="hints", addrs=addr)["rows"][addr]["status"] == "review"
         c.python(f"assert ida_bytes.patch_byte({addr}+6, ida_bytes.get_byte({addr}+6)^1)")
         c.call("analysis_wait")
-        assert c.call("knowledge_index",**args,addrs=entries)["changed"]==[addr]
-        assert c.call("knowledge_lookup",**args,addrs=addr)["rows"][addr]["status"]=="unknown"
+        assert c.call("knowledge_index", **args, addrs=entries)["changed"] == [addr]
+        assert c.call("knowledge_lookup", **args, addrs=addr)["rows"][addr]["status"] == "unknown"
 
 
-def wrappers(build,tmp_path,variant):
-    path = tmp_path / (variant+".c")
-    pad = "" if variant=="A" else "__declspec(dllexport) int extra(int x){return x*5;}"
-    label = "different" if variant=="C" else "helper"
-    path.write_text(f"""
+def wrappers(build, tmp_path, variant):
+    path = tmp_path / (variant + ".c")
+    pad = "" if variant == "A" else "__declspec(dllexport) int extra(int x){return x*5;}"
+    label = "different" if variant == "C" else "helper"
+    path.write_text(
+        f"""
 __declspec(dllexport) __declspec(noinline) int {label}(int v) {{ return v*11 + 12; }}
 {pad}
 __declspec(dllexport) int outer(int x) {{ return {label}(x+7)+1; }}
-""",encoding="ascii")
-    return build(str(path),optimization="/Od")
+""",
+        encoding="ascii",
+    )
+    return build(str(path), optimization="/Od")
 
 
-def test_reference_binding(build,tmp_path,monkeypatch):
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    with live_session(wrappers(build,tmp_path,"A")) as c:
-        assert c.call("knowledge_store",collection="lib",reviewer="owner",retain_material=True,
-                      metadata=False,addrs=c.exports["outer"])["stored"]==1
-    for variant in ["B","C"]:
-        with live_session(wrappers(build,tmp_path,variant)) as c:
+def test_reference_binding(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    with live_session(wrappers(build, tmp_path, "A")) as c:
+        assert (
+            c.call(
+                "knowledge_store",
+                collection="lib",
+                reviewer="owner",
+                retain_material=True,
+                metadata=False,
+                addrs=c.exports["outer"],
+            )["stored"]
+            == 1
+        )
+    for variant in ["B", "C"]:
+        with live_session(wrappers(build, tmp_path, variant)) as c:
             addr = c.exports["outer"]
-            row = c.call("knowledge_lookup",collection="lib",addrs=addr,details=True)["rows"][addr]
-            if variant=="C":
-                assert row["status"]=="review" and "references" in row["reason"]
+            row = c.call("knowledge_lookup", collection="lib", addrs=addr, details=True)["rows"][addr]
+            if variant == "C":
+                assert row["status"] == "review" and "references" in row["reason"]
             else:
-                assert row["status"]=="normalized",row
+                assert row["status"] == "normalized", row
 
 
-def test_guarded_apply(build,tmp_path,monkeypatch):
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    with live_session(source(build,tmp_path,"A",3)) as c:
+def test_guarded_apply(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    with live_session(source(build, tmp_path, "A", 3)) as c:
         addr = c.exports["record0"]
         c.python(f"assert idc.set_func_cmt({addr},'Reviewed reference',1)")
         c.types(record0="unsigned int __cdecl record0(unsigned int arg);")
         c.call("analysis_wait")
-        assert c.call("knowledge_store",collection="ref",reviewer="owner",addrs=addr,
-                      external_library="fixture",retain_material=True)["stored"]==1
-    with live_session(source(build,tmp_path,"B",3)) as c:
+        assert (
+            c.call(
+                "knowledge_store",
+                collection="ref",
+                reviewer="owner",
+                addrs=addr,
+                external_library="fixture",
+                retain_material=True,
+            )["stored"]
+            == 1
+        )
+    with live_session(source(build, tmp_path, "B", 3)) as c:
         addr = c.exports["record0"]
-        hide(c,[addr])
-        args = dict(collection="ref",addrs=addr,fields=["name","comments","library","prototype","types"])
-        token = c.call("knowledge_apply",**args)["token"]
+        hide(c, [addr])
+        args = dict(
+            collection="ref", addrs=addr, fields=["name", "comments", "library", "prototype", "types"]
+        )
+        token = c.call("knowledge_apply", **args)["token"]
         c.python(f"assert idc.set_func_cmt({addr},'Do not replace',1)")
-        reject(c,"knowledge_apply",**args,token=token)
-        assert c.python(f"print(idc.get_func_cmt({addr},1))")=="Do not replace"
+        reject(c, "knowledge_apply", **args, token=token)
+        assert c.python(f"print(idc.get_func_cmt({addr},1))") == "Do not replace"
         c.python(f"assert idc.set_func_cmt({addr},'',1)")
-        token = c.call("knowledge_apply",**args)["token"]
-        result = c.call("knowledge_apply",**args,token=token)
-        assert result["applied"] and result["verified"]>=1, result
+        token = c.call("knowledge_apply", **args)["token"]
+        result = c.call("knowledge_apply", **args, token=token)
+        assert result["applied"] and result["verified"] >= 1, result
         c.python(f"""
 assert idc.get_func_cmt({addr},1)=='Reviewed reference'
 assert idc.get_func_name({addr})=='record0'
 assert idc.get_func_flags({addr}) & ida_funcs.FUNC_LIB
 assert idc.get_type({addr})
 """)
-        reject(c,"knowledge_apply",**args,token=token)
-        assert c.call("knowledge_stats",collection="ref")["applications"][0]["state"]=="applied"
-        again = c.call("knowledge_apply",**args)
-        assert c.call("knowledge_apply",**args,token=again["token"])["unchanged"]
+        reject(c, "knowledge_apply", **args, token=token)
+        assert c.call("knowledge_stats", collection="ref")["applications"][0]["state"] == "applied"
+        assert (
+            c.call(
+                "knowledge_store",
+                collection="derived",
+                reviewer="owner",
+                addrs=addr,
+                retain_material=True,
+                metadata=False,
+            )["stored"]
+            == 1
+        )
+        derived = c.call("knowledge_lookup", collection="derived", addrs=addr, details=True)["rows"][addr]
+        assert derived["status"] == "review" and next(iter(derived["sources"].values()))["parents"]
+        again = c.call("knowledge_apply", **args)
+        assert c.call("knowledge_apply", **args, token=again["token"])["unchanged"]
 
 
-def test_rollback_and_revoke(build,tmp_path,monkeypatch):
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    with live_session(source(build,tmp_path,"A",3)) as c:
+def test_rollback_and_revoke(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    with live_session(source(build, tmp_path, "A", 3)) as c:
         addr = c.exports["record0"]
-        c.call("knowledge_store",collection="saved",reviewer="owner",addrs=addr,
-               retain_material=True,metadata=False)
-        hide(c,[addr])
-        args = dict(collection="saved",addrs=addr,fields=["name"])
-        reject(c,"knowledge_apply",collection="saved",addrs=addr,fields=["library"])
+        c.call(
+            "knowledge_store",
+            collection="saved",
+            reviewer="owner",
+            addrs=addr,
+            retain_material=True,
+            metadata=False,
+        )
+        hide(c, [addr])
+        args = dict(collection="saved", addrs=addr, fields=["name"])
+        reject(c, "knowledge_apply", collection="saved", addrs=addr, fields=["library"])
         c.python("""
 from ida_auto_mcp.ida_mcp import api_knowledge as k
 k._real = k._verify
@@ -124,83 +192,181 @@ def fail(entries):
 k._verify = fail
 """)
         try:
-            token = c.call("knowledge_apply",**args)["token"]
-            result = c.call("knowledge_apply",**args,token=token)
-            assert result["rolled_back"] and result["rollback_verified"],result
-            assert c.python(f"print(idc.get_func_name({addr}))")!="record0"
+            token = c.call("knowledge_apply", **args)["token"]
+            result = c.call("knowledge_apply", **args, token=token)
+            assert result["rolled_back"] and result["rollback_verified"], result
+            assert c.python(f"print(idc.get_func_name({addr}))") != "record0"
         finally:
             c.python("from ida_auto_mcp.ida_mcp import api_knowledge as k; k._verify=k._real")
-        token = c.call("knowledge_apply",**args)["token"]
-        c.call("knowledge_control",collection="saved",action="revoke")
-        reject(c,"knowledge_apply",**args,token=token)
+        token = c.call("knowledge_apply", **args)["token"]
+        c.call("knowledge_control", collection="saved", action="revoke")
+        reject(c, "knowledge_apply", **args, token=token)
 
 
-def test_rank_changed_build(build,tmp_path,monkeypatch):
+def test_rank_changed_build(build, tmp_path, monkeypatch):
     from ida_auto_mcp.tools.build_match import fingerprint
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    def compile_variant(tag,shift):
-        path = tmp_path/(tag+".c")
-        path.write_text("\n".join(f"__declspec(dllexport) unsigned fun{i}(unsigned x){{"
-                         f"x*= {751+i}; x^={205+i}; x+= {shift}; return x / {21+i};}}" for i in range(8)))
-        return build(str(path),optimization="/Od")
-    def sketches(c,entries):
+
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+
+    def compile_variant(tag, shift):
+        path = tmp_path / (tag + ".c")
+        path.write_text(
+            "\n".join(
+                f"__declspec(dllexport) unsigned fun{i}(unsigned x){{"
+                f"x*= {751 + i}; x^={205 + i}; x+= {shift}; return x / {21 + i};}}"
+                for i in range(8)
+            )
+        )
+        return build(str(path), optimization="/Od")
+
+    def sketches(c, entries):
         import json
-        chunks=json.loads(c.python(f"""
+
+        chunks = json.loads(
+            c.python(f"""
 import idautils,ida_bytes,json
-print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e)] for e in {[int(a,16) for a in entries]}]))
-"""))
-        return [set(fingerprint(list(map(bytes.fromhex,parts)))[1]) for parts in chunks]
-    with live_session(compile_variant("old",101)) as c:
+print(json.dumps([[ida_bytes.get_bytes(a,b-a).hex() for a,b in idautils.Chunks(e)] for e in {[int(a, 16) for a in entries]}]))
+""")
+        )
+        return [set(fingerprint(list(map(bytes.fromhex, parts)))[1]) for parts in chunks]
+
+    with live_session(compile_variant("old", 101)) as c:
         entries = [c.exports[f"fun{i}"] for i in range(8)]
-        original = sketches(c,entries)
-        result = c.call("knowledge_store",collection="sample",reviewer="owner",addrs=entries,
-                        metadata=False,ranking="semantic")
-        assert result["stored"]==8
-    with live_session(compile_variant("new",102)) as c:
+        original = sketches(c, entries)
+        result = c.call(
+            "knowledge_store",
+            collection="sample",
+            reviewer="owner",
+            addrs=entries,
+            metadata=False,
+            ranking="semantic",
+        )
+        assert result["stored"] == 8
+    with live_session(compile_variant("new", 102)) as c:
         entries = [c.exports[f"fun{i}"] for i in range(8)]
-        hide(c,entries)
-        changed = sketches(c,entries)
-        page = c.call("knowledge_lookup",collection="sample",addrs=entries,ranking="semantic",max_output_chars=0)
-        base,after = [],[]
-        for i,addr in enumerate(entries):
-            scores = [len(changed[i]&x) for x in original]
-            base.append(1+sum(s>=scores[i] for j,s in enumerate(scores) if i!=j))
+        hide(c, entries)
+        changed = sketches(c, entries)
+        page = c.call(
+            "knowledge_lookup", collection="sample", addrs=entries, ranking="semantic", max_output_chars=0
+        )
+        base, after = [], []
+        for i, addr in enumerate(entries):
+            scores = [len(changed[i] & x) for x in original]
+            base.append(1 + sum(s >= scores[i] for j, s in enumerate(scores) if i != j))
             row = page["rows"][addr]
-            assert row["status"]=="review" and row["ranking"]
-            after.append([x["name"] for x in row["ranking"]].index(f"fun{i}")+1)
-        print("RANK",base,after)
-        assert max(after)==1
-        reject(c,"knowledge_apply",collection="sample",addrs=entries[0],fields=["name"])
+            assert row["status"] == "review" and row["ranking"]
+            after.append([x["name"] for x in row["ranking"]].index(f"fun{i}") + 1)
+        print("RANK", base, after)
+        assert max(after) == 1
+        reject(c, "knowledge_apply", collection="sample", addrs=entries[0], fields=["name"])
 
 
-def test_metadata_closure_and_strict_reopen(build,tmp_path,monkeypatch):
+def test_metadata_closure_and_strict_reopen(build, tmp_path, monkeypatch):
     import shutil
-    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR",str(tmp_path/"local"))
-    binary = build("decomp_extended",optimization="/Od")
-    other = tmp_path/"second.dll"
-    shutil.copyfile(binary,other)
+
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    binary = build("decomp_extended", optimization="/Od")
+    other = tmp_path / "second.dll"
+    shutil.copyfile(binary, other)
     with live_session(binary) as c:
         addr = c.exports["read_index"]
-        g = c.python(f"print(hex(next(r for i in idautils.FuncItems({addr}) for r in idautils.DataRefsFrom(i) if ida_bytes.get_item_size(r)==4)))")
-        c.declare("enum Choice { CHOOSE = 19 };","union Slot { int v; unsigned char bytes[4]; };",
-                  "struct Ledger { unsigned count:3; unsigned rest:29; Slot items[2]; };")
-        c.edit("set_type",edits=dict(addr=g,kind="global",ty="Choice"))
+        g = c.python(
+            f"print(hex(next(r for i in idautils.FuncItems({addr}) for r in idautils.DataRefsFrom(i) if ida_bytes.get_item_size(r)==4)))"
+        )
+        c.declare(
+            "enum Choice { CHOOSE = 19 };",
+            "union Slot { int v; unsigned char bytes[4]; };",
+            "struct Ledger { unsigned count:3; unsigned rest:29; Slot items[2]; };",
+        )
+        c.edit("set_type", edits=dict(addr=g, kind="global", ty="Choice"))
         c.python(f"assert ida_name.set_name({g},'globalChoice',ida_name.SN_NOWARN)")
-        v = next(r for r in c.call("list_locals",addr=addr)["locals"] if not r["argument"] and r["name"])
-        c.edit("set_type",edits=dict(addr=addr,kind="local",local_id=v["local_id"],ty="unsigned int"))
-        assert c.call("rename",batch={"local":dict(func_addr=addr,old=v["local_id"],new="savedCount")})["local"][0]["ok"]
+        v = next(r for r in c.call("list_locals", addr=addr)["locals"] if not r["argument"] and r["name"])
+        c.edit("set_type", edits=dict(addr=addr, kind="local", local_id=v["local_id"], ty="unsigned int"))
+        assert c.call("rename", batch={"local": dict(func_addr=addr, old=v["local_id"], new="savedCount")})[
+            "local"
+        ][0]["ok"]
         c.call("analysis_wait")
-        assert c.call("knowledge_store",collection="saved",reviewer="owner",addrs=addr,
-                      retain_material=True,types=["Ledger","Choice"])["stored"]==1
-    saved = tmp_path/"checked.i64"
+        assert (
+            c.call(
+                "knowledge_store",
+                collection="saved",
+                reviewer="owner",
+                addrs=addr,
+                retain_material=True,
+                types=["Ledger", "Choice"],
+            )["stored"]
+            == 1
+        )
+    saved = tmp_path / "checked.i64"
     with live_session(other) as c:
-        args = dict(collection="saved",addrs=addr,fields=["types","globals","locals"])
-        token = c.call("knowledge_apply",**args)["token"]
-        result = c.call("knowledge_apply",**args,token=token)
-        assert result["applied"],result.get("reason",result)
-        assert c.python(f"print(ida_name.get_name({g}),idc.get_type({g}))")=="globalChoice Choice"
-        assert "savedCount" in c.call("decompile",addr=addr)["code"]
-        assert c.call("idb_save",path=str(saved),timeout_sec=240)["ok"]
+        args = dict(collection="saved", addrs=addr, fields=["types", "globals", "locals"])
+        token = c.call("knowledge_apply", **args)["token"]
+        result = c.call("knowledge_apply", **args, token=token)
+        assert result["applied"], result.get("reason", result)
+        assert c.python(f"print(ida_name.get_name({g}),idc.get_type({g}))") == "globalChoice Choice"
+        assert "savedCount" in c.call("decompile", addr=addr)["code"]
+        assert c.call("idb_save", path=str(saved), timeout_sec=240)["ok"]
     with live_session(saved) as c:
-        assert c.python("import ida_typeinf as t; print(t.get_idati().get_named_type('Ledger').get_size())")=="12"
-        assert "savedCount" in c.call("decompile",addr=addr)["code"]
+        assert (
+            c.python("import ida_typeinf as t; print(t.get_idati().get_named_type('Ledger').get_size())")
+            == "12"
+        )
+        assert "savedCount" in c.call("decompile", addr=addr)["code"]
+
+
+def test_large(build, tmp_path, monkeypatch):
+    import json, time
+
+    size = 512
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
+    with live_session(source(build, tmp_path, "A", size), load_exports=False) as c:
+        c.exports = json.loads(
+            c.call(
+                "py_eval",
+                code="import idautils,json; print(json.dumps({n.lstrip('_'):hex(a) for _,_,a,n in idautils.Entries()}))",
+                max_output_chars=0,
+            )["stdout"]
+        )
+        entries = [c.exports[f"record{i}"] for i in range(size)]
+        started = time.perf_counter()
+        for i in range(0, size, 128):
+            assert (
+                c.call(
+                    "knowledge_store",
+                    collection="large",
+                    reviewer="owner",
+                    addrs=entries[i : i + 128],
+                    count=128,
+                    retain_material=True,
+                    metadata=False,
+                )["stored"]
+                == 128
+            )
+        print("store", time.perf_counter() - started)
+    with live_session(source(build, tmp_path, "B", size), load_exports=False) as c:
+        c.exports = json.loads(
+            c.call(
+                "py_eval",
+                code="import idautils,json; print(json.dumps({n.lstrip('_'):hex(a) for _,_,a,n in idautils.Entries()}))",
+                max_output_chars=0,
+            )["stdout"]
+        )
+        entries = [c.exports[f"record{i}"] for i in range(size)]
+        hide(c, entries)
+        started = time.perf_counter()
+        page = c.call("knowledge_restore", collection="large", compact=True, count=500, max_output_chars=0)
+        final = c.call(
+            "knowledge_restore",
+            collection="large",
+            compact=True,
+            offset=page["next_offset"],
+            max_output_chars=0,
+        )
+        byaddr = {a: name for a, name, status in page["matches"] + final["matches"] if status == "exact"}
+        assert byaddr == {a: f"record{i}" for i, a in enumerate(entries)}
+        assert not final["next_offset"] and not final["errors"]
+        print("recognized", len(byaddr), "seconds", time.perf_counter() - started)
+    with live_session(build("decomp_scan")) as c:
+        other = c.call("knowledge_restore", collection="large", summary=True)
+        print("held out", other)
+        assert not other["totals"].get("exact") and not other["totals"].get("normalized")

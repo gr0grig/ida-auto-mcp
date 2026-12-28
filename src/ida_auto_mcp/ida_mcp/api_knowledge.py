@@ -1,4 +1,5 @@
-"""Local, opt-in recognition of reviewed functions across IDBs."""
+"""IMPRINT. Local, opt-in recognition of reviewed functions across IDBs."""
+
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -11,7 +12,6 @@ import ida_bytes
 import ida_fixup
 import ida_funcs
 import ida_ida
-import ida_idaapi
 import ida_name
 import ida_nalt
 import ida_ua
@@ -36,15 +36,24 @@ def _identity():
     source = read_input_digest("sha256")
     if not source or not ida_auto.auto_is_ok():
         raise IDAError("Require a loaded input SHA-256 and finished analysis")
-    platform = [api_similarity._arch(), ida_ida.inf_get_procname(), ida_ida.inf_is_be(),
-                ida_ida.inf_get_filetype(), ida_ida.inf_get_cc_id(), ida_ida.inf_get_cc_cm(),
-                ida_ida.inf_get_cc_size_i(), ida_ida.inf_get_cc_size_l()]
+    platform = [
+        api_similarity._arch(),
+        ida_ida.inf_get_procname(),
+        ida_ida.inf_is_be(),
+        ida_ida.inf_get_filetype(),
+        ida_ida.inf_get_cc_id(),
+        ida_ida.inf_get_cc_cm(),
+        ida_ida.inf_get_cc_size_i(),
+        ida_ida.inf_get_cc_size_l(),
+    ]
     return source, platform
 
 
 def _name(ea):
     name = ida_name.get_ea_name(ea)
-    return "" if not name or AUTO.fullmatch(name) or ida_bytes.has_dummy_name(ida_bytes.get_flags(ea)) else name
+    return (
+        "" if not name or AUTO.fullmatch(name) or ida_bytes.has_dummy_name(ida_bytes.get_flags(ea)) else name
+    )
 
 
 def _evidence(check, ea, platform, retain=True):
@@ -55,10 +64,10 @@ def _evidence(check, ea, platform, retain=True):
     unsafe = bool(fn.flags & ida_funcs.FUNC_THUNK)
     for index, (start, end) in enumerate(ranges):
         check()
-        if end-start > 4 << 20 or not (raw := ida_bytes.get_bytes(start,end-start)):
+        if end - start > 4 << 20 or not (raw := ida_bytes.get_bytes(start, end - start)):
             raise ValueError(f"Unreadable or oversized chunk at {start:#x}")
         owners = len(list(iter_function_entries(start)))
-        frame = [start == ea, end-start, owners]
+        frame = [start == ea, end - start, owners]
         unsafe |= owners != 1
         exact.append([frame, raw.hex()])
         masked = bytearray(raw)
@@ -66,58 +75,91 @@ def _evidence(check, ea, platform, retain=True):
         while pos < end:
             check()
             insn = ida_ua.insn_t()
-            size = ida_ua.decode_insn(insn,pos)
-            if not size or pos+size>end or not ida_bytes.is_code(ida_bytes.get_flags(pos)):
+            size = ida_ua.decode_insn(insn, pos)
+            if not size or pos + size > end or not ida_bytes.is_code(ida_bytes.get_flags(pos)):
                 unsafe = True
                 pos += 1
                 continue
             count += 1
-            targets = [("code", a) for a in idautils.CodeRefsFrom(pos,False)]
+            targets = [("code", a) for a in idautils.CodeRefsFrom(pos, False)]
             targets += [("data", a) for a in idautils.DataRefsFrom(pos)]
             for kind, target in sorted(set(targets)):
-                dest = next(([j,target-a] for j,(a,b) in enumerate(ranges) if a<=target<b), None)
+                dest = next(([j, target - a] for j, (a, b) in enumerate(ranges) if a <= target < b), None)
                 label = _name(target) if dest is None else ""
-                if kind=="data" and dest is None:
+                if kind == "data" and dest is None:
                     # Distinguish references with different literal contents.
                     code = ida_bytes.get_flags(target)
                     if ida_bytes.is_strlit(code):
-                        value = ida_bytes.get_strlit_contents(target,-1,ida_nalt.get_str_type(target))
+                        value = ida_bytes.get_strlit_contents(target, -1, ida_nalt.get_str_type(target))
                         if value:
                             label = "literal:" + hashlib.sha256(value).hexdigest()
-                refs.append([index,pos-start,kind,dest,label,hex(target)])
+                proof = ""
+                if dest is None:
+                    if kind == "code":
+                        dependency = ida_funcs.get_func(target)
+                        dependency_size = (
+                            min(256, dependency.end_ea - target)
+                            if dependency and dependency.start_ea == target
+                            else 0
+                        )
+                    else:
+                        dependency_size = ida_bytes.get_item_size(target)
+                    if 0 < dependency_size <= 65536 and (
+                        data := ida_bytes.get_bytes(target, dependency_size)
+                    ):
+                        proof = digest([kind, dependency_size, data.hex()])
+                refs.append([index, pos - start, kind, dest, label, hex(target), proof])
                 if dest is not None or not platform[0].startswith("x86"):
                     continue
                 for op in insn.ops:
-                    if op.type==ida_ua.o_void:
+                    if op.type == ida_ua.o_void:
                         break
                     off = op.offb
-                    if not off or off>=size or idc.get_operand_value(pos,op.n)!=target:
+                    if not off or off >= size or idc.get_operand_value(pos, op.n) != target:
                         continue
                     width = 0
-                    if op.type==ida_ua.o_near and size-off in (1,4):
+                    if op.type == ida_ua.o_near and size - off in (1, 4):
                         # Only mask a proven PC-relative displacement.
-                        displacement = int.from_bytes(raw[pos-start+off:pos-start+size],"little",signed=True)
-                        if pos+size+displacement==target:
-                            width = size-off
+                        displacement = int.from_bytes(
+                            raw[pos - start + off : pos - start + size], "little", signed=True
+                        )
+                        if pos + size + displacement == target:
+                            width = size - off
                     else:
                         fix = ida_fixup.fixup_data_t()
-                        if ida_fixup.get_fixup(fix,pos+off):
-                            width = {ida_fixup.FIXUP_OFF32:4,ida_fixup.FIXUP_OFF64:8}.get(fix.get_type(),0)
-                            if off+width>size or int.from_bytes(raw[pos-start+off:pos-start+off+width],"little")!=target:
+                        if ida_fixup.get_fixup(fix, pos + off):
+                            width = {ida_fixup.FIXUP_OFF32: 4, ida_fixup.FIXUP_OFF64: 8}.get(
+                                fix.get_type(), 0
+                            )
+                            if (
+                                off + width > size
+                                or int.from_bytes(
+                                    raw[pos - start + off : pos - start + off + width], "little"
+                                )
+                                != target
+                            ):
                                 width = 0
                     if width:
-                        where = pos-start+off
-                        masked[where:where+width] = bytes(width)
-                        masks.append([index,where,width,kind,op.n,op.type])
+                        where = pos - start + off
+                        masked[where : where + width] = bytes(width)
+                        masks.append([index, where, width, kind, op.n, op.type])
                         break
             pos += size
-        normalized.append([frame,masked.hex()])
+        normalized.append([frame, masked.hex()])
     if not exact:
         raise ValueError("Missing chunks")
-    prints = {level:kb.fingerprint(level,platform,data,retain)
-              for level,data in (("exact",exact),("normalized",[normalized,masks]))}
-    return dict(prints=prints, refs=refs, masks=masks, unsafe=bool(unsafe or count<5),
-                length=sum(b-a for a,b in ranges), instructions=count)
+    prints = {
+        level: kb.fingerprint(level, platform, data, retain)
+        for level, data in (("exact", exact), ("normalized", [normalized, masks]))
+    }
+    return dict(
+        prints=prints,
+        refs=refs,
+        masks=masks,
+        unsafe=bool(unsafe or count < 5),
+        length=sum(b - a for a, b in ranges),
+        instructions=count,
+    )
 
 
 def _scan(check, entries, platform, retain=True):
@@ -125,181 +167,289 @@ def _scan(check, entries, platform, retain=True):
     for ea in entries:
         check()
         try:
-            rows[hex(ea)] = _evidence(check,ea,platform,retain)
-        except (CancelledError,IDASyncError):
+            rows[hex(ea)] = _evidence(check, ea, platform, retain)
+        except (CancelledError, IDASyncError):
             raise
-        except (ValueError,RuntimeError) as exc:
-            errors.append(dict(addr=hex(ea),error=str(exc)))
-    return rows,errors
+        except (ValueError, RuntimeError) as exc:
+            errors.append(dict(addr=hex(ea), error=str(exc)))
+    return rows, errors
 
 
 def _rank_features(check, ea, platform, mode, retain):
     import ida_gdl
     import ida_hexrays as hx
     from .transfer_metadata import _shape
+
     chart = ida_gdl.FlowChart(api_recovery._entry(ea))
     blocks = []
     features = {}
     for block in chart:
         check()
         ops = []
-        for site in idautils.Heads(block.start_ea,block.end_ea):
+        for site in idautils.Heads(block.start_ea, block.end_ea):
             check()
             if ida_bytes.is_code(ida_bytes.get_flags(site)):
                 ops.append(_shape(site))
-        blocks.append([block.type,sorted(s.id-block.id for s in block.succs()),ops])
+        blocks.append([block.type, sorted(s.id - block.id for s in block.succs()), ops])
     features["structural"] = blocks
-    if mode=="semantic":
+    if mode == "semantic":
+
         def project(check, cf, plain):
             tree = []
             for item in cf.treeitems:
                 check()
                 if item.is_expr():
                     expr = item.cexpr
-                    tree.append([item.op,expr.type.get_size(),expr.numval() if item.op==hx.cot_num else None])
+                    tree.append(
+                        [item.op, expr.type.get_size(), expr.numval() if item.op == hx.cot_num else None]
+                    )
                 else:
                     tree.append([item.op])
             return tree
-        a = api_bulk.api_pseudocode._read(ea,project)
-        b = api_bulk.api_pseudocode._read(ea,project)
-        if a!=b or "error" in a:
+
+        a = api_bulk.api_pseudocode._read(ea, project)
+        b = api_bulk.api_pseudocode._read(ea, project)
+        if a != b or "error" in a:
             raise IDAError(f"Unstable semantic evidence at {ea:#x}")
         features["semantic"] = a["projection"]
-    prints,grams = {},{}
-    for level,items in features.items():
-        prints[level] = kb.fingerprint(level,platform,items,retain)
-        sequence = items if level=="semantic" else [x for t,edges,ops in items for x in [[t,edges],*ops]]
-        grams[level] = sorted({digest(sequence[i:i+3])[:16] for i in range(len(sequence))})[:128]
-    return prints,grams
+    prints, grams = {}, {}
+    for level, items in features.items():
+        prints[level] = kb.fingerprint(level, platform, items, retain)
+        sequence = (
+            items if level == "semantic" else [x for t, edges, ops in items for x in [[t, edges], *ops]]
+        )
+        grams[level] = sorted({digest(sequence[i : i + 3])[:16] for i in range(len(sequence))})[:128]
+    return prints, grams
 
 
-def _rank(ea,platform,mode,records,limit=5):
-    prints,grams = scan_loop(_rank_features,ea,platform,mode,False)
+def _rank(ea, platform, mode, records, limit=5):
+    prints, grams = scan_loop(_rank_features, ea, platform, mode, False)
     scores = []
-    for key,record in records.items():
-        if record["platform"]!=platform or not record.get("grams"):
+    for key, record in records.items():
+        if record["platform"] != platform or not record.get("grams"):
             continue
         parts = {}
-        for level,left in grams.items():
+        for level, left in grams.items():
             right = record["grams"].get(level)
             if right:
                 common = len(set(left).intersection(right))
-                parts[level] = round(2*common/(len(left)+len(right)),5)
-        if parts and max(parts.values())>0:
-            scores.append(dict(evidence=key,name=record["name"],score=round(sum(parts.values())/len(parts),5),
-                               overlap=parts,identical=[k for k in parts if prints[k]["key"]==record["prints"][k]["key"]]))
-    return sorted(scores,key=lambda r:(-r["score"],r["evidence"]))[:limit]
+                parts[level] = round(2 * common / (len(left) + len(right)), 5)
+        if parts and max(parts.values()) > 0:
+            scores.append(
+                dict(
+                    evidence=key,
+                    name=record["name"],
+                    score=round(sum(parts.values()) / len(parts), 5),
+                    overlap=parts,
+                    identical=[k for k in parts if prints[k]["key"] == record["prints"][k]["key"]],
+                )
+            )
+    return sorted(scores, key=lambda r: (-r["score"], r["evidence"]))[:limit]
 
 
 def _page(addrs, offset, count):
     if addrs == [] or addrs == "":
         raise IDAError("Omit addrs to select all entries")
-    entries, following = api_workflow._entries(addrs,offset,count)
+    entries, following = api_workflow._entries(addrs, offset, count)
     if len(set(entries)) != len(entries) or (offset and not entries):
         raise IDAError("Invalid page or duplicate entries")
-    return entries,following
+    return entries, following
 
 
 @tool
 @idasync
-def knowledge_control(action: str, collection: str = "", filename: str = "", include_material: bool = False,
-                      confirm: str = "", timeout_sec: int = 120) -> dict:
-    """Manage local signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.
+def knowledge_control(
+    action: str,
+    collection: str = "",
+    filename: str = "",
+    include_material: bool = False,
+    confirm: str = "",
+    timeout_sec: int = 120,
+) -> dict:
+    """Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.
     Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file
     before confirming trust with the displayed collection checksum. Delete requires confirm=collection."""
-    return kb.control(action,collection,filename,include_material,confirm)
+    return kb.control(action, collection, filename, include_material, confirm)
 
 
 @tool
 @idasync
-def knowledge_store(collection: str, reviewer: str, addrs: list[str] | str, retain_material: bool = False,
-                    metadata: bool = True, external_library: str = "", version: str = "", compiler: str = "",
-                    ranking: str = "", supersede: bool = False, types: list[str] | None = None,
-                    offset: int = 0, count: int = 100, timeout_sec: int = 120) -> dict:
-    """Capture explicitly reviewed functions into one local collection. Specify external_library only for
+def knowledge_store(
+    collection: str,
+    reviewer: str,
+    addrs: list[str] | str,
+    retain_material: bool = False,
+    metadata: bool = True,
+    external_library: str = "",
+    version: str = "",
+    compiler: str = "",
+    legacy: str = "",
+    ranking: str = "",
+    supersede: bool = False,
+    types: list[str] | None = None,
+    offset: int = 0,
+    count: int = 100,
+    timeout_sec: int = 120,
+) -> dict:
+    """IMPRINT. Capture explicitly reviewed functions into one local collection. Specify external_library only for
     confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.
-    Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees)."""
+    legacy requires the matching name_library name and SHA-256 entry. Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees)."""
     kb.identifier(collection)
-    if ranking not in ("","structural","semantic"):
+    if ranking not in ("", "structural", "semantic"):
         raise IDAError("Select structural or semantic ranking")
     if not reviewer.strip() or not addrs or (types and not metadata):
         raise IDAError("Supply reviewer and explicit entries. Types require metadata.")
     source, platform = _identity()
-    entries, following = _page(addrs,offset,count)
-    rows,errors = api_bulk._stable_walk(_scan,entries,platform,retain_material)
+    entries, following = _page(addrs, offset, count)
+    rows, errors = api_bulk._stable_walk(_scan, entries, platform, retain_material)
     stored, skipped = [], []
+    parents = defaultdict(set)
+    with kb.store() as db:
+        history = db.execute("SELECT result FROM history WHERE target=?", (source,)).fetchall()
+    for (body,) in history:
+        event = json.loads(body)
+        if event["state"] in ("pending", "applied", "unresolved"):
+            for addr, key in event["evidence"].items():
+                parents[addr].add(key)
     for address, row in rows.items():
-        ea = int(address,16)
+        ea = int(address, 16)
         name = _name(ea)
-        if not name:
+        if not name or (
+            legacy and kb.legacy(legacy, platform[0], api_workflow._library_key(ea)[0]) != [name]
+        ):
             skipped.append(address)
             continue
         fn = api_recovery._entry(ea)
-        comments = [ida_funcs.get_func_cmt(fn,r) or "" for r in (False,True)]
-        packet = transfer_metadata(ea,dict(OPTIONS,types=types or []),None,False)["metadata"] if metadata else None
+        comments = [ida_funcs.get_func_cmt(fn, r) or "" for r in (False, True)]
+        packet = (
+            transfer_metadata(ea, dict(OPTIONS, types=types or []), None, False)["metadata"]
+            if metadata
+            else None
+        )
         if ranking:
-            extra, row["grams"] = scan_loop(_rank_features,ea,platform,ranking,retain_material)
+            extra, row["grams"] = scan_loop(_rank_features, ea, platform, ranking, retain_material)
             row["prints"].update(extra)
-        stored.append(dict(row,name=name,entry=address,source=source,platform=platform,reviewer=reviewer,
-                           library=external_library,version=version,compiler=compiler,metadata=packet,
-                           ida=compat.SDK.kernel,comments=comments))
-    if (source,platform)!=_identity():
+        if parents[address]:
+            # Transferred facts are provenance, never independent anchors for future writes.
+            row["unsafe"] = True
+        stored.append(
+            dict(
+                row,
+                name=name,
+                entry=address,
+                source=source,
+                platform=platform,
+                reviewer=reviewer,
+                parents=sorted(parents[address]),
+                legacy=legacy,
+                library=external_library,
+                version=version,
+                compiler=compiler,
+                metadata=packet,
+                ida=compat.SDK.kernel,
+                comments=comments,
+            )
+        )
+    if (source, platform) != _identity():
         raise IDAError("Source changed")
-    return dict(stored=kb.save(collection,stored,supersede=supersede),skipped=skipped,errors=errors,next_offset=following)
+    return dict(
+        stored=kb.save(collection, stored, supersede=supersede),
+        skipped=skipped,
+        errors=errors,
+        next_offset=following,
+    )
 
 
 @tool
 @idasync
 def knowledge_stats(collection: str) -> dict:
-    """Show local pack state, retained material, indexed targets and application history."""
-    revision, rows = kb.load(collection,active=False)
+    """Show IMPRINT pack state, retained material, indexed targets and application history."""
+    revision, rows = kb.load(collection, active=False)
     with kb.store() as db:
         state = db.execute("SELECT state FROM packs WHERE name=?", (collection,)).fetchone()[0]
         indexed = db.execute("SELECT COUNT(*) FROM inventory WHERE pack=?", (collection,)).fetchone()[0]
-        history = [json.loads(body) for (body,) in db.execute(
-            "SELECT result FROM history WHERE pack=? ORDER BY created DESC LIMIT 50", (collection,))]
-    return dict(state=state,revision=revision,records=len(rows),indexed=indexed,applications=history,
-                retained=sum("material" in r["prints"]["exact"] for r in rows.values()))
+        history = [
+            json.loads(body)
+            for (body,) in db.execute(
+                "SELECT result FROM history WHERE pack=? ORDER BY created DESC LIMIT 50", (collection,)
+            )
+        ]
+    return dict(
+        state=state,
+        revision=revision,
+        records=len(rows),
+        recent_outcomes=dict(Counter(r["state"] for r in history)),
+        duplicate_signatures=sum(
+            n > 1 for n in Counter(tuple(r["prints"]["exact"]["key"]) for r in rows.values()).values()
+        ),
+        derived=sum(bool(r.get("parents")) for r in rows.values()),
+        indexed=indexed,
+        applications=history,
+        retained=sum("material" in r["prints"]["exact"] for r in rows.values()),
+    )
 
 
 @tool
 @idasync
-def knowledge_index(collection: str, addrs: list[str] | str | None = None,
-                    offset: int = 0, count: int = 100, timeout_sec: int = 120) -> dict:
-    """Inventory function fingerprints without publishing annotations. Page by next_offset.
+def knowledge_index(
+    collection: str,
+    addrs: list[str] | str | None = None,
+    offset: int = 0,
+    count: int = 100,
+    timeout_sec: int = 120,
+) -> dict:
+    """IMPRINT. Inventory function fingerprints without publishing annotations. Page by next_offset.
     Removed entries are reconciled on the final whole-IDB page."""
     kb.identifier(collection)
-    source,platform = _identity()
-    entries, following = _page(addrs,offset,count)
-    rows, errors = api_bulk._stable_walk(_scan,entries,platform,False)
+    source, platform = _identity()
+    entries, following = _page(addrs, offset, count)
+    rows, errors = api_bulk._stable_walk(_scan, entries, platform, False)
     present = {hex(a) for a in idautils.Functions()} if not following and addrs is None else None
     with kb.store(write=True) as db:
-        old = dict(db.execute("SELECT entry,revision FROM inventory WHERE pack=? AND source=?",(collection,source)))
-        changed = [a for a,r in rows.items() if old.get(a)!=digest(r)]
-        removed = sorted(old.keys()-present) if present is not None else []
-        db.executemany("INSERT OR REPLACE INTO inventory VALUES(?,?,?,?)",
-                       [(collection,source,a,digest(rows[a])) for a in changed])
-        db.executemany("DELETE FROM inventory WHERE pack=? AND source=? AND entry=?",
-                       [(collection,source,a) for a in removed])
-    return dict(checked=len(rows),changed=changed,unchanged=len(rows)-len(changed),removed=removed,
-                errors=errors,next_offset=following)
+        old = dict(
+            db.execute("SELECT entry,revision FROM inventory WHERE pack=? AND source=?", (collection, source))
+        )
+        changed = [a for a, r in rows.items() if old.get(a) != digest(r)]
+        removed = sorted(old.keys() - present) if present is not None else []
+        db.executemany(
+            "INSERT OR REPLACE INTO inventory VALUES(?,?,?,?)",
+            [(collection, source, a, digest(rows[a])) for a in changed],
+        )
+        db.executemany(
+            "DELETE FROM inventory WHERE pack=? AND source=? AND entry=?",
+            [(collection, source, a) for a in removed],
+        )
+    return dict(
+        checked=len(rows),
+        changed=changed,
+        unchanged=len(rows) - len(changed),
+        removed=removed,
+        errors=errors,
+        next_offset=following,
+    )
 
 
 def _bindings(source, target, resolved):
     if len(source["refs"]) != len(target["refs"]):
         return False
-    for a,b in zip(source["refs"],target["refs"]):
+    for a, b in zip(source["refs"], target["refs"]):
         if a[:4] != b[:4]:
             return False
         if a[3] is not None:
             continue
-        if (source["source"]==target.get("source") and a[5]==b[5] and
-                source["prints"]["exact"]["key"]==target["prints"]["exact"]["key"]):
+        if (
+            source["source"] == target.get("source")
+            and a[5] == b[5]
+            and len(a) > 6
+            and a[6]
+            and a[6] == b[6]
+            and source["prints"]["exact"]["key"] == target["prints"]["exact"]["key"]
+        ):
             # Two IDBs of the same original module. Relative site, operand and target are unchanged.
             continue
-        if a[4] and a[4]==b[4]:
+        if a[4] and a[4] == b[4] and len(a) > 6 and a[6] == b[6]:
             continue
-        if a[2]=="code" and resolved.get(b[5])==(source["source"],a[5]):
+        if a[2] == "code" and resolved.get(b[5]) == (source["source"], a[5]):
             continue
         return False
     return True
@@ -308,48 +458,51 @@ def _bindings(source, target, resolved):
 def _recognize(rows, records):
     buckets = defaultdict(list)
     for key, row in records.items():
-        for level in ("exact","normalized"):
-            buckets[level,tuple(row["prints"][level]["key"][:2])].append(key)
+        for level in ("exact", "normalized"):
+            buckets[level, tuple(row["prints"][level]["key"][:2])].append(key)
     matches, resolved = {}, {}
     for address, target in rows.items():
         found = {}
-        for level in ("exact","normalized"):
+        for level in ("exact", "normalized"):
             fp = target["prints"][level]
-            for key in buckets[level,tuple(fp["key"][:2])]:
-                outcome = kb.compare(records[key]["prints"][level],fp)
-                found.setdefault(key,(level,outcome))
+            for key in buckets[level, tuple(fp["key"][:2])]:
+                outcome = kb.compare(records[key]["prints"][level], fp)
+                found.setdefault(key, (level, outcome))
         matches[address] = found
 
     def choose(addr):
-        target, found = rows[addr],matches[addr]
+        target, found = rows[addr], matches[addr]
         if not found:
             return dict(status="unknown")
-        if any(outcome=="collision" for _,outcome in found.values()):
-            return dict(status="conflict",reason="hash collision")
-        verified = [k for k in found if _bindings(records[k],target,resolved)]
-        if len(verified)!=1:
-            return dict(status="conflict" if len(found)>1 else "review",
-                        reason="ambiguous or unresolved references",candidates=sorted(found)[:10])
-        key, = verified
+        if any(outcome == "collision" for _, outcome in found.values()):
+            return dict(status="conflict", reason="hash collision")
+        verified = [k for k in found if _bindings(records[k], target, resolved)]
+        if len(verified) != 1:
+            return dict(
+                status="conflict" if len(found) > 1 else "review",
+                reason="ambiguous or unresolved references",
+                candidates=sorted(found)[:10],
+            )
+        (key,) = verified
         record = records[key]
-        level,status = found[key]
-        out = dict(status=level,evidence=key,name=record["name"])
-        if status!="verified" or target["unsafe"] or record["unsafe"]:
-            out.update(status="review",reason="missing material, short, shared or uncertain function")
+        level, status = found[key]
+        out = dict(status=level, evidence=key, name=record["name"])
+        if status != "verified" or target["unsafe"] or record["unsafe"]:
+            out.update(status="review", reason="missing material, short, shared or uncertain function")
         return out
 
     # Resolve reference chains from independent anchors. Cycles without anchors never converge to verified.
     for _ in range(16):
-        proposals = {addr:choose(addr) for addr in rows}
+        proposals = {addr: choose(addr) for addr in rows}
         counts = Counter(r["name"] for r in proposals.values() if r.get("name"))
         updated = {}
-        for addr,item in proposals.items():
-            if item["status"] in ("exact","normalized"):
-                if counts[item["name"]]>1:
-                    item.update(status="conflict",reason="duplicate target")
+        for addr, item in proposals.items():
+            if item["status"] in ("exact", "normalized"):
+                if counts[item["name"]] > 1:
+                    item.update(status="conflict", reason="duplicate target")
                 else:
                     record = records[item["evidence"]]
-                    updated[addr] = record["source"],record["entry"]
+                    updated[addr] = record["source"], record["entry"]
         if updated == resolved:
             return proposals
         resolved = updated
@@ -358,94 +511,129 @@ def _recognize(rows, records):
 
 def _survey(collection, addrs, legacy, offset, count, summary):
     source, platform = _identity()
-    entries = ([api_recovery._entry(parse_address(a)).start_ea for a in api_bulk._entries(addrs)]
-               if addrs is not None else [ida_funcs.getn_func(i).start_ea for i in range(ida_funcs.get_func_qty())])
-    if len(set(entries))!=len(entries):
+    entries = (
+        [api_recovery._entry(parse_address(a)).start_ea for a in api_bulk._entries(addrs)]
+        if addrs is not None
+        else [ida_funcs.getn_func(i).start_ea for i in range(ida_funcs.get_func_qty())]
+    )
+    if len(set(entries)) != len(entries):
         raise IDAError("Duplicate entries")
-    indices,following = api_bulk._page(len(entries),offset,count,500)
-    rows, errors = api_bulk._stable_walk(_scan,entries,platform)
+    indices, following = api_bulk._page(len(entries), offset, count, 500)
+    rows, errors = api_bulk._stable_walk(_scan, entries, platform)
     if legacy:
         proposals = {}
         for addr in rows:
-            names = kb.legacy(collection,platform[0],api_workflow._library_key(int(addr,16))[0])
-            proposals[addr] = dict(status="review" if names else "unknown",legacy_names=names)
+            names = kb.legacy(collection, platform[0], api_workflow._library_key(int(addr, 16))[0])
+            proposals[addr] = dict(status="review" if names else "unknown", legacy_names=names)
         revision, records = 0, {}
     else:
-        selectors = [(level,*fp["key"][:2]) for r in rows.values() for level,fp in r["prints"].items()]
-        revision, records = kb.load(collection,selectors=selectors)
+        selectors = [(level, *fp["key"][:2]) for r in rows.values() for level, fp in r["prints"].items()]
+        revision, records = kb.load(collection, selectors=selectors)
         for target in rows.values():
             target["source"] = source
-        proposals = _recognize(rows,records)
+        proposals = _recognize(rows, records)
     for e in errors:
-        proposals[e["addr"]] = dict(status="error",error=e["error"])
+        proposals[e["addr"]] = dict(status="error", error=e["error"])
     totals = Counter(r["status"] for r in proposals.values())
-    result = dict(revision=revision,checked=len(rows),errors=errors,totals=dict(totals))
+    result = dict(revision=revision, checked=len(rows), errors=errors, totals=dict(totals))
     if not summary:
-        result.update(rows={hex(entries[i]):proposals[hex(entries[i])] for i in indices}, next_offset=following)
+        result.update(
+            rows={hex(entries[i]): proposals[hex(entries[i])] for i in indices}, next_offset=following
+        )
     return result, records, rows
 
 
 @tool
 @idasync
-def knowledge_restore(collection: str, addrs: list[str] | str | None = None, summary: bool = False,
-                      legacy: bool = False, offset: int = 0, count: int = 100, timeout_sec: int = 120) -> dict:
-    """Read-only library survey. Omit addrs to search every function. Resolve ambiguity over the whole scope.
-    summary returns counts only. legacy reads a name_library for review only. Follow next_offset."""
-    return _survey(collection,addrs,legacy,offset,count,summary)[0]
+def knowledge_restore(
+    collection: str,
+    addrs: list[str] | str | None = None,
+    summary: bool = False,
+    legacy: bool = False,
+    compact: bool = False,
+    offset: int = 0,
+    count: int = 100,
+    timeout_sec: int = 120,
+) -> dict:
+    """IMPRINT read-only library recognition. Omit addrs to search every function. Resolve ambiguity over the whole scope.
+    summary returns counts only. compact lists [entry,name,level] and separate unresolved rows. legacy reads a name_library for review only. Follow next_offset."""
+    result = _survey(collection, addrs, legacy, offset, count, summary)[0]
+    if compact and not summary:
+        result["matches"] = [
+            [a, v["name"], v["status"]]
+            for a, v in result["rows"].items()
+            if v["status"] in ("exact", "normalized")
+        ]
+        result["rows"] = {
+            a: v for a, v in result["rows"].items() if v["status"] not in ("exact", "normalized")
+        }
+    return result
 
 
 @tool
 @idasync
-def knowledge_lookup(collection: str, addrs: list[str] | str, details: bool = False, ranking: str = "",
-                     offset: int = 0, count: int = 50, timeout_sec: int = 120) -> dict:
-    """Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes."""
-    result,records,_ = _survey(collection,addrs,False,offset,count,False)
+def knowledge_lookup(
+    collection: str,
+    addrs: list[str] | str,
+    details: bool = False,
+    ranking: str = "",
+    offset: int = 0,
+    count: int = 50,
+    timeout_sec: int = 120,
+) -> dict:
+    """IMPRINT. Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes."""
+    result, records, _ = _survey(collection, addrs, False, offset, count, False)
     if ranking:
-        if ranking not in ("structural","semantic") or len(result["rows"])>32:
+        if ranking not in ("structural", "semantic") or len(result["rows"]) > 32:
             raise IDAError("Select structural or semantic for up to 32 entries")
-        revision,records = kb.load(collection)
-        if revision!=result["revision"]:
+        revision, records = kb.load(collection)
+        if revision != result["revision"]:
             raise IDAError("Collection changed")
-        _,platform = _identity()
-        for addr,item in result["rows"].items():
-            if item["status"] in ("unknown","review","conflict"):
-                item["ranking"] = _rank(int(addr,16),platform,ranking,records)
-                if item["ranking"] and item["status"]=="unknown":
-                    item.update(status="review",reason="similarity only")
+        _, platform = _identity()
+        for addr, item in result["rows"].items():
+            if item["status"] in ("unknown", "review", "conflict"):
+                item["ranking"] = _rank(int(addr, 16), platform, ranking, records)
+                if item["ranking"] and item["status"] == "unknown":
+                    item.update(status="review", reason="similarity only")
         result["page_totals"] = dict(Counter(item["status"] for item in result["rows"].values()))
     if details:
         for item in result["rows"].values():
-            keys = [item["evidence"]] if "evidence" in item else item.get("candidates",[])
-            keys = keys+[r["evidence"] for r in item.get("ranking",[])]
-            item["sources"] = {k:{name:value for name,value in records[k].items() if name not in ("prints","grams")} for k in keys}
+            keys = [item["evidence"]] if "evidence" in item else item.get("candidates", [])
+            keys = keys + [r["evidence"] for r in item.get("ranking", [])]
+            item["sources"] = {
+                k: {name: value for name, value in records[k].items() if name not in ("prints", "grams")}
+                for k in keys
+            }
     return result
 
 
-_FIELDS = {"name","comments","library","prototype","types","globals","locals","local_names"}
+_FIELDS = {"name", "comments", "library", "prototype", "types", "globals", "locals", "local_names"}
 _PLANS = {}
 
 
 def _metadata_ok(status, done=False):
     if status.get("blocked"):
         return False
-    values = list(status.get("types",{}).values())
+    values = list(status.get("types", {}).values())
     if "prototype" in status:
         values.append(status["prototype"])
-    for kind in ("globals","locals"):
-        for edit in status.get(kind,[]):
-            if edit.get("status")=="unresolved":
+    for kind in ("globals", "locals"):
+        for edit in status.get(kind, []):
+            if edit.get("status") == "unresolved":
                 return False
             values.extend(edit["fields"].values())
-    return all(v in (("unchanged",) if done else ("unchanged","pending","applied")) for v in values)
+    return all(v in (("unchanged",) if done else ("unchanged", "pending", "applied")) for v in values)
 
 
 def _prepare(ea, record, fields):
     addr = hex(ea)
     fn = api_recovery._entry(ea)
     current = ida_name.get_ea_name(ea)
-    before = dict(name=current,flags=fn.flags,comments=[ida_funcs.get_func_cmt(fn,r) or "" for r in (False,True)])
+    before = dict(
+        name=current, flags=fn.flags, comments=[ida_funcs.get_func_cmt(fn, r) or "" for r in (False, True)]
+    )
     item = dict(addr=addr)
-    if "name" in fields and current!=record["name"]:
+    if "name" in fields and current != record["name"]:
         if _name(ea) or ida_bytes.has_user_name(ida_bytes.get_flags(ea)):
             raise IDAError(f"Existing target name at {addr}")
         item["name"] = record["name"]
@@ -456,52 +644,53 @@ def _prepare(ea, record, fields):
             item["library"] = True
     comments = {}
     if "comments" in fields:
-        for i,value in enumerate(record["comments"]):
-            if value and value!=before["comments"][i]:
+        for i, value in enumerate(record["comments"]):
+            if value and value != before["comments"][i]:
                 if before["comments"][i]:
                     raise IDAError(f"Existing comment at {addr}")
                 comments[str(i)] = value
-    plan = dict(before=before,item=item,comments=comments)
-    if len(item)>1:
-        if not api_recovery._annotation(item,True,"skip",set())["ok"]:
+    plan = dict(before=before, item=item, comments=comments)
+    if len(item) > 1:
+        if not api_recovery._annotation(item, True, "skip", set())["ok"]:
             raise IDAError(f"Protected annotation at {addr}")
-    if fields & {"types","globals","locals","prototype"}:
+    if fields & {"types", "globals", "locals", "prototype"}:
         packet = record["metadata"]
         if not packet:
             raise IDAError("No reviewed metadata in this record")
         packet = json.loads(json.dumps(packet))
-        for kind in ("globals","locals","prototype"):
+        for kind in ("globals", "locals", "prototype"):
             if kind not in fields:
-                packet.pop(kind,None)
-        for row in packet.get("locals",[]):
+                packet.pop(kind, None)
+        for row in packet.get("locals", []):
             if record["library"] and "local_names" not in fields:
-                row["values"].pop("name",None)
-        status = transfer_metadata(ea,OPTIONS,packet,False)["metadata"]
+                row["values"].pop("name", None)
+        status = transfer_metadata(ea, OPTIONS, packet, False)["metadata"]
         if "types" not in fields and "pending" in status["types"].values():
             raise IDAError("Select types to include required definitions")
-        plan.update(metadata=status,packet=packet)
+        plan.update(metadata=status, packet=packet)
     return plan
 
 
 def _complete(plan):
-    return len(plan["item"])==1 and not plan["comments"] and _metadata_ok(plan.get("metadata",{}),True)
+    return len(plan["item"]) == 1 and not plan["comments"] and _metadata_ok(plan.get("metadata", {}), True)
 
 
 def _verify(entries):
     from . import api_pseudocode
+
     if not ida_auto.auto_wait():
         raise IDAError("Analysis interrupted")
     scope = set(entries)
     for ea in entries:
-        for ref in idautils.CodeRefsTo(ea,False):
+        for ref in idautils.CodeRefsTo(ea, False):
             scope.update(iter_function_entries(ref))
     verified = {}
     for ea in sorted(scope):
         left = api_pseudocode._read(ea)
         right = api_pseudocode._read(ea)
-        if "error" in left or left!=right:
+        if "error" in left or left != right:
             raise IDAError(f"Failed paired verification at {ea:#x}")
-        verified[hex(ea)] = {k: left[k] for k in ("warnings","red","overlaps") if k in left}
+        verified[hex(ea)] = {k: left[k] for k in ("warnings", "red", "overlaps") if k in left}
     if not ida_auto.auto_is_ok():
         raise IDAError("Analysis changed during verification")
     return verified
@@ -514,106 +703,148 @@ def _apply(collection, entries, plans, records, fields, revision):
 
     before = _verify(entries)
     result = {}
+
     def perform():
         applied = {}
-        for address,plan in plans.items():
-            ea = int(address,16)
+        for address, plan in plans.items():
+            ea = int(address, 16)
             if _complete(plan):
                 applied[address] = "unchanged"
                 continue
             if "packet" in plan:
-                status = transfer_metadata(ea,OPTIONS,plan["packet"],True)["metadata"]
+                status = transfer_metadata(ea, OPTIONS, plan["packet"], True)["metadata"]
                 if not _metadata_ok(status):
                     raise IDAError(f"Metadata conflict at {address}")
-            if len(plan["item"])>1 and not api_recovery._annotation(plan["item"],False,"skip",set())["ok"]:
+            if (
+                len(plan["item"]) > 1
+                and not api_recovery._annotation(plan["item"], False, "skip", set())["ok"]
+            ):
                 raise IDAError(f"Annotation conflict at {address}")
-            for repeatable,value in plan["comments"].items():
-                if not ida_funcs.set_func_cmt(api_recovery._entry(ea),value,bool(int(repeatable))):
+            for repeatable, value in plan["comments"].items():
+                if not ida_funcs.set_func_cmt(api_recovery._entry(ea), value, bool(int(repeatable))):
                     raise IDAError(f"Comment rejected at {address}")
             applied[address] = "applied"
         api_types._invalidate_type_users()
         after = _verify(entries)
         # A newly explicit type can resolve an existing "guessed type" diagnostic.
         # Compare complete observations inside each pair, then reject every new diagnostic.
-        if set(after)!=set(before):
+        if set(after) != set(before):
             raise IDAError("Caller scope changed during transfer")
-        for addr,issues in after.items():
-            for kind,values in issues.items():
-                if Counter(map(digest,values))-Counter(map(digest,before[addr].get(kind,[]))):
+        for addr, issues in after.items():
+            for kind, values in issues.items():
+                if Counter(map(digest, values)) - Counter(map(digest, before[addr].get(kind, []))):
                     raise IDAError(f"New {kind} at {addr}")
-        for addr,record in records.items():
-            if not _complete(_prepare(int(addr,16),record,fields)):
+        for addr, record in records.items():
+            if not _complete(_prepare(int(addr, 16), record, fields)):
                 raise IDAError(f"Readback mismatch at {addr}")
-        if kb.load(collection,selectors=[])[0]!=revision:
+        if kb.load(collection, selectors=[])[0] != revision:
             raise IDAError("Pack changed during transfer")
-        return dict(rows=applied,verified=len(after),issues={k:v for k,v in after.items() if v})
+        return dict(rows=applied, verified=len(after), issues={k: v for k, v in after.items() if v})
 
     def guarded():
         outcome = protect_records(perform)
-        integrity = outcome.get("data_integrity",{})
+        integrity = outcome.get("data_integrity", {})
         if integrity.get("mismatches") or integrity.get("complete") is False:
             raise IDAError("Record integrity check failed")
         result.update(outcome)
 
     if all(_complete(p) for p in plans.values()):
-        return dict(applied=False,unchanged=True,verified=len(before))
-    response = _undoable(result,guarded)
+        return dict(applied=False, unchanged=True, verified=len(before))
+    response = _undoable(result, guarded)
     if response.get("rolled_back"):
-        response["rollback_verified"] = all(_prepare(int(a,16),records[a],fields)==p for a,p in plans.items())
+        response["rollback_verified"] = all(
+            _prepare(int(a, 16), records[a], fields) == p for a, p in plans.items()
+        )
     return response
 
 
 @tool
 @idasync
-def knowledge_apply(collection: str, addrs: list[str] | str, fields: list[str], token: str = "",
-                    timeout_sec: int = 180) -> dict:
-    """Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,
+def knowledge_apply(
+    collection: str, addrs: list[str] | str, fields: list[str], token: str = "", timeout_sec: int = 180
+) -> dict:
+    """IMPRINT. Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,
     globals, locals. External library local names also require local_names. Repeat identical selections with
     the five-minute token for guarded application. Check applied, rows, rollback and verification results."""
+    import ida_loader
+    from .rpc import MCP_SERVER
+    from .api_core import _observe_cache_changes
+
+    _observe_cache_changes()
+    if not getattr(MCP_SERVER, "_metadata_watch", None):
+        raise IDAError("Cannot guard IDB lifetime on this worker")
+    MCP_SERVER._knowledge_plans = _PLANS
     selected = set(fields)
-    if not selected or selected-_FIELDS or ("local_names" in selected and "locals" not in selected):
+    if not selected or selected - _FIELDS or ("local_names" in selected and "locals" not in selected):
         raise IDAError("Select supported annotation fields")
     addresses = api_bulk._entries(addrs)
-    if len(addresses)>32:
+    if len(addresses) > 32:
         raise IDAError("Select up to 32 entries")
     source, platform = _identity()
-    args = [SESSION,source,platform,collection,addresses,sorted(selected)]
+    args = [
+        SESSION,
+        ida_loader.get_path(ida_loader.PATH_TYPE_IDB),
+        source,
+        platform,
+        collection,
+        addresses,
+        sorted(selected),
+    ]
     now = time.monotonic()
     if token:
         if token not in _PLANS:
             raise IDAError("Expired, unknown or consumed plan. Preview again.")
-        deadline,expected = _PLANS.pop(token)
-        if deadline<now:
+        deadline, expected = _PLANS.pop(token)
+        if deadline < now:
             raise IDAError("Expired plan")
-    survey, evidence, raw = _survey(collection,addresses,False,0,32,False)
-    plans,records = {},{}
-    for addr,item in survey["rows"].items():
-        if item["status"] not in ("exact","normalized"):
+    survey, evidence, raw = _survey(collection, addresses, False, 0, 32, False)
+    plans, records = {}, {}
+    for addr, item in survey["rows"].items():
+        if item["status"] not in ("exact", "normalized"):
             raise IDAError(f"Review required at {addr}: {item['status']}")
         records[addr] = evidence[item["evidence"]]
-        plans[addr] = _prepare(int(addr,16),records[addr],selected)
+        plans[addr] = _prepare(int(addr, 16), records[addr], selected)
     revision = survey["revision"]
-    identity = digest([args,revision,survey,raw,plans,ida_ida.inf_get_database_change_count()])
+    identity = digest([args, revision, survey, raw, plans, ida_ida.inf_get_database_change_count()])
     if not token:
-        preview = {a:{k:v for k,v in p.items() if k!="packet"} for a,p in plans.items()}
-        if not all(_metadata_ok(p.get("metadata",{})) for p in plans.values()):
-            return dict(preview=preview,blocked=True)
+        preview = {a: {k: v for k, v in p.items() if k != "packet"} for a, p in plans.items()}
+        if not all(_metadata_ok(p.get("metadata", {})) for p in plans.values()):
+            return dict(preview=preview, blocked=True)
         for k in list(_PLANS):
-            if _PLANS[k][0]<now or len(_PLANS)>=32:
+            if _PLANS[k][0] < now or len(_PLANS) >= 32:
                 _PLANS.pop(k)
         token = uuid.uuid4().hex
-        _PLANS[token] = (now+300,identity)
-        return dict(preview=preview,token=token,expires_sec=300)
-    if identity!=expected:
+        _PLANS[token] = (now + 300, identity)
+        return dict(preview=preview, token=token, expires_sec=300)
+    if identity != expected or time.monotonic() > deadline:
         raise IDAError("Stale knowledge plan. Preview again.")
     # A durable intent precedes IDB edits. Never replay an interrupted intent automatically.
-    intent = dict(token=token,entries=list(plans),state="pending",revision=revision,fields=sorted(selected),
-                  evidence={a:item["evidence"] for a,item in survey["rows"].items()})
+    intent = dict(
+        token=token,
+        entries=list(plans),
+        state="pending",
+        revision=revision,
+        fields=sorted(selected),
+        evidence={a: item["evidence"] for a, item in survey["rows"].items()},
+    )
     with kb.store(write=True) as db:
-        db.execute("INSERT INTO history VALUES(?,?,?,?,?)",(token,collection,source,time.time(),kb.encode(intent)))
-    result = _apply(collection,[int(a,16) for a in plans],plans,records,selected,revision)
-    state = ("applied" if result.get("applied") else "unchanged" if result.get("unchanged") else
-             "rolled_back" if result.get("rollback_verified") else "unresolved")
+        state = db.execute("SELECT state,revision FROM packs WHERE name=?", (collection,)).fetchone()
+        if state != ("enabled", revision):
+            raise IDAError("Collection changed before application")
+        db.execute(
+            "INSERT INTO history VALUES(?,?,?,?,?)",
+            (token, collection, source, time.time(), kb.encode(intent)),
+        )
+    result = _apply(collection, [int(a, 16) for a in plans], plans, records, selected, revision)
+    state = (
+        "applied"
+        if result.get("applied")
+        else "unchanged"
+        if result.get("unchanged")
+        else "rolled_back"
+        if result.get("rollback_verified")
+        else "unresolved"
+    )
     with kb.store(write=True) as db:
-        db.execute("UPDATE history SET result=? WHERE token=?",(kb.encode(dict(intent,state=state)),token))
-    return dict(result,token=token,state=state)
+        db.execute("UPDATE history SET result=? WHERE token=?", (kb.encode(dict(intent, state=state)), token))
+    return dict(result, token=token, state=state)

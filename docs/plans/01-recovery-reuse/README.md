@@ -1,7 +1,7 @@
 # Reusing verified functions and caching IDA reads
 
 Last updated: 2026-12-28
-Status: Proposed for review against 1.52. All new command names, defaults and storage formats below are proposals.
+Status: [IMPRINT pilot and measurements](../../imprint.md) against 1.52. This document records the design targets. See [Reuse v1](../../.ssot/contracts/reuse.md) for implemented scope.
 
 [Roadmap](../../ops/ROADMAP.md) | [Product scope](../../.ssot/PRD.md) | [Tool Federation v1.52](../../.ssot/contracts/tool_contract.md) | [Routing v2.7](../../.ssot/contracts/routing_contract.md) | [Registry v1.9](../../.ssot/contracts/registry_contract.md)
 

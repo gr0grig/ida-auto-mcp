@@ -35,7 +35,9 @@ See [saving, backups and reconnection](recovery-workflows.md#session-checklist) 
 - [Packed database startup on 9.4 and 9.5](remaining-recovery-work.md#packed-database-startup-on-94-and-95)
 - [Original recovery scenarios](original-scenarios.md), [follow-up audit](remaining-recovery-work.md) and [compiler and target matrix](compiler-test-matrix.md)
 
-## Proposed work
+## Reuse across modules
+
+- [IMPRINT signatures, guarded transfer and local cache controls](imprint.md)
 
 - [Cross-module knowledge, local FLIRT-like signatures and shared read caching](plans/01-recovery-reuse/README.md)
 

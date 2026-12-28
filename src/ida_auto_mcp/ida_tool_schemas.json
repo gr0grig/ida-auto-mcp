@@ -4066,7 +4066,7 @@
   },
   {
     "name": "knowledge_apply",
-    "description": "Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,\n    globals, locals. External library local names also require local_names. Repeat identical selections with\n    the five-minute token for guarded application. Check applied, rows, rollback and verification results.",
+    "description": "IMPRINT. Preview 1..32 exact or normalized matches. Fields: name, comments, library, prototype, types,\n    globals, locals. External library local names also require local_names. Repeat identical selections with\n    the five-minute token for guarded application. Check applied, rows, rollback and verification results.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4111,7 +4111,7 @@
   },
   {
     "name": "knowledge_control",
-    "description": "Manage local signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.",
+    "description": "Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.\n    Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file\n    before confirming trust with the displayed collection checksum. Delete requires confirm=collection.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4144,7 +4144,7 @@
   },
   {
     "name": "knowledge_index",
-    "description": "Inventory function fingerprints without publishing annotations. Page by next_offset.\n    Removed entries are reconciled on the final whole-IDB page.",
+    "description": "IMPRINT. Inventory function fingerprints without publishing annotations. Page by next_offset.\n    Removed entries are reconciled on the final whole-IDB page.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4187,7 +4187,7 @@
   },
   {
     "name": "knowledge_lookup",
-    "description": "Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes.",
+    "description": "IMPRINT. Look up entries. Optional ranking=structural or semantic gives five review-only suggestions for unresolved entries. details includes annotations without bytes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4234,7 +4234,7 @@
   },
   {
     "name": "knowledge_restore",
-    "description": "Read-only library survey. Omit addrs to search every function. Resolve ambiguity over the whole scope.\n    summary returns counts only. legacy reads a name_library for review only. Follow next_offset.",
+    "description": "IMPRINT read-only library recognition. Omit addrs to search every function. Resolve ambiguity over the whole scope.\n    summary returns counts only. compact lists [entry,name,level] and separate unresolved rows. legacy reads a name_library for review only. Follow next_offset.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4263,6 +4263,9 @@
         "legacy": {
           "type": "boolean"
         },
+        "compact": {
+          "type": "boolean"
+        },
         "offset": {
           "type": "integer"
         },
@@ -4283,7 +4286,7 @@
   },
   {
     "name": "knowledge_stats",
-    "description": "Show local pack state, retained material, indexed targets and application history.",
+    "description": "Show IMPRINT pack state, retained material, indexed targets and application history.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4301,7 +4304,7 @@
   },
   {
     "name": "knowledge_store",
-    "description": "Capture explicitly reviewed functions into one local collection. Specify external_library only for\n    confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.\n    Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees).",
+    "description": "IMPRINT. Capture explicitly reviewed functions into one local collection. Specify external_library only for\n    confirmed third-party code. Opt into retain_material for later verified transfers. Generated names skip.\n    legacy requires the matching name_library name and SHA-256 entry. Metadata includes user types, globals and locals. Optional ranking: structural or semantic (paired trees).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4337,6 +4340,9 @@
           "type": "string"
         },
         "compiler": {
+          "type": "string"
+        },
+        "legacy": {
           "type": "string"
         },
         "ranking": {
