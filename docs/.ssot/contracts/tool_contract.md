@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.107
+Version: v1.108
+
+## Grouped review requests
+
+`review_batch(groups=...)` accepts 1–100 groups and at most 500 rows in total. Every group specifies an exact function entry, one rule and ordered rows. Each row keeps the site, subject, evidence, individual note and optional related addresses. Indexes are zero-based across the request. The same fresh matching, fingerprinting and atomic save apply as for items. See [live tests](../../../tests/test_log_scenarios_live.py).
 
 ## Removing superseded reviews
 

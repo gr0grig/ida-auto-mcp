@@ -213,6 +213,21 @@ for i in range(170):
         assert not any(row.get("review_state") == "reviewed" for row in scan())
         items[0].update(addr=int(addr, 16), related_addrs=[addr, int(addr, 16)])
         stale = items[:-1] + [dict(items[-1], evidence="stale")]
+        def groups(source):
+            return [dict(function=addr, rule="ida_problem", rows=[
+                [x["ea"], x.get("subject", ""), x["evidence"], x["note"], x.get("related_addrs", [])]
+                for x in part]) for part in (source[:100], source[100:])]
+
+        packed = groups(items)
+        for option in (dict(items=items[:1]), dict(function_items=items), dict(reconfirm=["invalid"]),
+                       dict(forget=["invalid"])):
+            reject(groups=packed, **option)
+        for invalid in ([], packed * 3, packed + packed[:1], groups(stale),
+                        [dict(packed[0], function="0x30000001")], [dict(packed[0], rule="bad")]):
+            reject(groups=invalid)
+        for row in ([], [addr, "", "", "note"], [addr, "", "test", "note", False],
+                    [addr, "", "test", "note", [False]], [addr, "", "test", "note", [], "extra"]):
+            reject(groups=[packed[0], dict(packed[1], rows=[row])], partial=True)
         reject(function_items=stale)
         reject(function_items=items, verbose=True, failures_only=True)
         reject(function_items=stale, failures_only=True)
@@ -223,6 +238,7 @@ for i in range(170):
         compact = c.call("review_batch", function_items=stale, partial=True, failures_only=True, max_output_chars=0)
         assert compact == dict(saved=169, skipped=1, total=170, reviews=[partial["reviews"][-1]])
         assert compact["reviews"][0]["index"] == 169
+        assert c.call("review_batch", groups=groups(stale), partial=True, failures_only=True) == compact
         ok = c.call("review_batch", function_items=items, failures_only=True)
         assert ok == dict(saved=170, skipped=0, total=170, reviews=[])
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
@@ -231,6 +247,7 @@ for i in range(170):
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
         cached = c.call("review_batch", function_items=items, use_cache=True, max_output_chars=0)
         assert cached == result
+        assert c.call("review_batch", groups=packed, max_output_chars=0) == result
         ids = [row["review_id"] for row in cached["reviews"]]
         for invalid in ([], ids + ["missing"], ids + ids[:1], ids[:1] + [None], ids * 3):
             reject(forget=invalid)
