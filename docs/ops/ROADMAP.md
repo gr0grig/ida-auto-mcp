@@ -14,7 +14,7 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 
 ## IMPRINT rollout
 
-- [IMPRINT and headless caching](../imprint.md) implement the [recovery reuse plan](../plans/01-recovery-reuse/README.md) for a local, opt-in pilot. See [Reuse v1](../.ssot/contracts/reuse.md). Keep GUI reuse disabled until event ordering can be verified.
+- [IMPRINT and headless caching](../imprint.md) implement the [recovery reuse plan](../plans/01-recovery-reuse/README.md) locally. [Automatic collection](../imprint.md#automatic-collection) defaults to review-only annotations in 1.66. Read caching remains opt-in. See [Reuse v1](../.ssot/contracts/reuse.md). Keep GUI reuse disabled until event ordering can be verified.
 
 ## Implemented
 - [Local naming evidence](../../src/ida_auto_mcp/ida_mcp/api_bulk.py) covers local_evidence. See Tool Federation v1.60 and [live tests](../../tests/test_bulk_evidence_live.py).

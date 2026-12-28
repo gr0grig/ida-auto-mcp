@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 
 def root(*, create=True):
@@ -40,7 +41,18 @@ def transaction(name, schema, *, write=False, timeout=0.25):
         if version not in (0, 1):
             raise ValueError("Unsupported local storage schema")
         if not version:
-            db.execute("PRAGMA journal_mode=WAL")
+            # SQLite may skip the busy handler when multiple first openers try
+            # to upgrade the journal mode at once. Retry only this setup step.
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    db.execute("PRAGMA journal_mode=WAL").fetchone()
+                    break
+                except sqlite3.OperationalError as exc:
+                    remaining = deadline - time.monotonic()
+                    if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or remaining <= 0:
+                        raise
+                    time.sleep(min(0.01, remaining))
             db.executescript("BEGIN IMMEDIATE;\n" + schema + "\nPRAGMA user_version=1; COMMIT;")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db

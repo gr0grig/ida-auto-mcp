@@ -74,9 +74,9 @@ def test_legacy_read_only(tmp_path):
 def test_learning_versions_and_fences():
     from concurrent.futures import ThreadPoolExecutor
 
-    assert k.learning("a") is None
+    assert k.learning("a") == ("imprint_auto", 0, None)
     policy = k.learning("a", "learn", "notes", True)
-    assert k.learning("b") is None
+    assert k.learning("b") == ("imprint_auto", 0, None)
     row = dict(record(), automatic=True, unsafe=True, comments=["", ""], notes={})
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: k.learn_records("a", policy, [row]), range(2)))
@@ -115,3 +115,64 @@ def test_learning_material_and_unnamed():
     assert k.learning("a") is None
     with pytest.raises(ValueError):
         k.learn_records("a", policy, [row])
+
+
+def test_default_capture_and_explicit_pause(tmp_path):
+    first = k.learning_scope(tmp_path / "one.i64", "a" * 64)
+    second = k.learning_scope(tmp_path / "two.i64", "a" * 64)
+    assert k.learning(first) == ("imprint_auto", 0, None)
+    assert not (tmp_path / "knowledge.sqlite3").exists()
+    k.learning(second, "pause")
+    assert k.learning(second, "ensure") is None
+    policy = k.learning(first, "ensure")
+    assert policy[:2] == ("imprint_auto", 0) and policy[2]
+    assert k.learning(first, "ensure") == policy
+    row = dict(record(), automatic=True, unsafe=True)
+    for fp in row["prints"].values():
+        del fp["material"]
+    assert k.learn_records(first, policy, [row])["stored"] == 1
+    assert k.learn_records(first, policy, [row])["unchanged"] == 1
+    # A worker running 1.63-1.65 knows only the original DELETE operation.
+    with k.store(write=True) as db:
+        db.execute("DELETE FROM learning WHERE scope=?", (first,))
+    assert k.learning(first, "ensure") is None
+    with pytest.raises(ValueError, match="settings changed"):
+        k.learn_records(first, policy, [row])
+    explicit = k.learning(first, "learn", "custom", True)
+    assert k.learning(first, "ensure") == explicit
+    k.control("disable", "imprint_auto")
+    assert k.learning("new", "ensure") is None
+    assert k.learning(first, "ensure") == explicit
+
+
+def test_default_concurrent_first_check_and_pause():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        policies = list(pool.map(lambda _: k.learning("new", "ensure"), range(12)))
+        assert len(set(policies)) == 1
+        list(pool.map(lambda i: k.learning("other", "pause" if i == 3 else "ensure"), range(12)))
+    assert k.learning("other", "ensure") is None
+    assert k.learning("new") == policies[0]
+
+
+def test_first_open_retries_only_busy_wal_setup(monkeypatch):
+    from ida_auto_mcp import reuse_store
+
+    original = sqlite3.connect
+    attempts = []
+
+    class FirstOpen(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA journal_mode=WAL":
+                attempts.append(sql)
+                if len(attempts) == 1:
+                    error = sqlite3.OperationalError("database is locked")
+                    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise error
+            return super().execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(reuse_store.sqlite3, "connect",
+                        lambda *a, **kw: original(*a, **kw, factory=FirstOpen))
+    assert k.learning("new", "ensure")[:2] == ("imprint_auto", 0)
+    assert len(attempts) == 2

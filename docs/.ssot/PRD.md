@@ -80,7 +80,7 @@ project_profile:
 
 ## Local persistence
 
-[IMPRINT](../imprint.md) implements the [recovery reuse plan](../plans/01-recovery-reuse/README.md) with local signature packs, reviewed knowledge and a shared read cache. It builds on [name_library](../../src/ida_auto_mcp/ida_mcp/api_workflow.py) and [cross-build matching](../../src/ida_auto_mcp/tools/build_match.py). [ADR-005](decisions/INDEX.md) admits local stores under [Reuse v1](contracts/reuse.md). Only shipped commands appear in the tool catalogue.
+[IMPRINT](../imprint.md) implements the [recovery reuse plan](../plans/01-recovery-reuse/README.md) with local signature packs, reviewed knowledge and a shared read cache. [Clean paired checks](../../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) collect local review hints by default with a persistent per-database pause. It builds on [name_library](../../src/ida_auto_mcp/ida_mcp/api_workflow.py) and [cross-build matching](../../src/ida_auto_mcp/tools/build_match.py). [ADR-005](decisions/INDEX.md) admits local stores under [Reuse v1](contracts/reuse.md). Only shipped commands appear in the tool catalogue.
 
 ## 7. Authority Links
 - Contracts (SSOT): `docs/.ssot/contracts/INDEX.md`

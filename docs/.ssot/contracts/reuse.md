@@ -27,7 +27,7 @@ Enable ranking at capture and lookup with structural or semantic. The latter req
 
 ## Automatic collection in 1.63
 
-[Learning](../../../src/ida_auto_mcp/knowledge.py) is opt-in per IDB path and input SHA-256. A policy epoch fences each commit against concurrent reconfiguration. Only clean [paired pages](../../../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) provide candidate annotations. Automatic observations cannot grant a write. Preserve competing versions, avoid redundant publication and keep the original diagnostics independent of learning errors. [Live tests](../../../tests/test_knowledge_live.py) check fresh pass counts, persistence, conflicting data and strict readback.
+[Learning](../../../src/ida_auto_mcp/knowledge.py) defaults to the local `imprint_auto` collection without canonical bytes in 1.66. Explicit collections and persistent pauses take precedence per IDB path and input SHA-256. A read-only policy query does not create storage. The first paired check binds an unconfigured scope in a transaction. The `learning_paused` table preserves pauses and disconnected policies, including deletes by older workers. An explicit `learn` clears the pause. A policy epoch fences each commit against concurrent reconfiguration. Only clean [paired pages](../../../src/ida_auto_mcp/ida_mcp/api_pseudocode.py) provide candidate annotations. Automatic observations cannot grant a write. Preserve competing versions, avoid redundant publication and keep the original diagnostics independent of learning errors. [Live tests](../../../tests/test_knowledge_live.py) check fresh pass counts, persistence, conflicting data and strict readback.
 
 ## Read generation
 

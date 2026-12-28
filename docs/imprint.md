@@ -8,7 +8,7 @@ Last updated: 2026-12-28
 
 ## Setup
 
-Use the same tested build on the server and worker. From the checkout install the optional dependencies with `python -m pip install -e ".[reuse]"` in the Python environment that launches the worker. BLAKE3 must be importable there. The central server can use Zstandard for large responses. Check `knowledge_control(action="list")` for `dual_hash`. Older workers can still use `name_library`. Restart existing MCP servers to pick up central commands and schemas. A headless worker must start with the generation publisher to participate in caching.
+Use the same tested build on the server and worker. New installations include BLAKE3. For an older installation or optional compression, install the reuse dependencies with `python -m pip install -e ".[reuse]"` in the Python environment that launches the worker. BLAKE3 must be importable there. The central server can use Zstandard for large responses. Check `knowledge_control(action="list")` for `dual_hash`. Older workers can still use `name_library`. Restart existing MCP servers to pick up central commands and schemas. A headless worker must start with the generation publisher to participate in caching.
 
 Local stores default to `reuse` beside the registry. Set `IDA_AUTO_MCP_REUSE_DIR` to the same absolute private local directory on participating processes to override it. Use a separate directory for unrelated trust boundaries. Treat the directory as sensitive. The knowledge store can include annotations, identifiers and, by explicit request, function bytes. The read cache may include pseudocode and static data. Protect exports like source material.
 
@@ -48,9 +48,11 @@ Use `knowledge_lookup` with `hints=true` to compare reviewed code against the op
 * Type summaries include byte size and alignment, field offsets and widths in bits, nested types, arrays, unions and enum members. A private type library checks the source layouts without installing them in the target. Look for local_error and type_error. Use `details=true` for the underlying declarations. No token or change is made by lookup.
 * Existing packs work without recapture. Metadata cannot be reconstructed from fingerprints alone. [Live checks](../tests/test_knowledge_live.py) cover closed sources, conflicting comments, changed builds and subsequent strict save and reopen.
 
-## Automatic collection in 1.63
+## Automatic collection
 
-Use an isolated collection per project. Enable learning once in a chosen IDB with `knowledge_control`. The [worker](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) ties the setting to the absolute IDB path and the SHA-256 of its input. A second copy stays independent. The setting survives reopening. Use `action="learning"` to check it and `action="pause"` to stop without deleting evidence. Disabling, revoking or deleting a pack disconnects its collectors.
+Starting with 1.66, clean paired checks collect review-only hints in the shared local `imprint_auto` collection by default. No setup call is needed. The first check creates the local store. The default retains fingerprints and annotations without raw code bytes. Use `knowledge_stats(collection="imprint_auto")` to count records. Automatic capture does not scan existing databases in the background.
+
+To keep projects separate, select a different collection before the first check with `knowledge_control(action="learn", collection="project_a_observations")`. The [worker](../src/ida_auto_mcp/ida_mcp/api_knowledge.py) ties the setting to the absolute IDB path and the SHA-256 of its input. A second copy stays independent. The setting survives reopening. A pause persists until an explicit `learn` call. Resume the default with `knowledge_control(action="learn", collection="imprint_auto")`. Use `action="learning"` to check it and `action="pause"` to stop without deleting evidence. Disabling, revoking or deleting a pack disconnects its collectors.
 
 ~~~json
 {"instance_id":"source","action":"learn","collection":"project_a_observations","include_material":false}

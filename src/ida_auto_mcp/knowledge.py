@@ -100,31 +100,72 @@ def _has_learning(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning'").fetchone())
 
 
+DEFAULT_COLLECTION = "imprint_auto"
+_DEFAULT_POLICY = (DEFAULT_COLLECTION, 0, None)
+
+
+def learning_scope(path, source):
+    return digest([os.path.normcase(os.path.abspath(path)), source])
+
+
+def _learning_tables(db):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS learning(scope TEXT PRIMARY KEY, pack TEXT, retain INTEGER, epoch TEXT)"
+    )
+    db.execute("CREATE TABLE IF NOT EXISTS learning_paused(scope TEXT PRIMARY KEY)")
+    # Older workers pause or disconnect a collector by deleting its row.
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS pause_learning AFTER DELETE ON learning BEGIN "
+        "INSERT OR IGNORE INTO learning_paused VALUES(OLD.scope); END"
+    )
+
+
+def _policy(db, scope):
+    if _has_learning(db):
+        policy = db.execute("SELECT pack,retain,epoch FROM learning WHERE scope=?", (scope,)).fetchone()
+        if policy:
+            return policy
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_paused'").fetchone():
+            if db.execute("SELECT 1 FROM learning_paused WHERE scope=?", (scope,)).fetchone():
+                return None
+    state = db.execute("SELECT state FROM packs WHERE name=?", (DEFAULT_COLLECTION,)).fetchone()
+    return _DEFAULT_POLICY if state in (None, ("enabled",)) else None
+
+
 def learning(scope, action="learning", pack="", material=False):
-    """Bind opt-in observation to one path and input, never to the most recent worker."""
-    if action == "learning" and not (root(create=False) / "knowledge.sqlite3").is_file():
-        return None
-    with store(write=action != "learning") as db:
-        if action == "learn":
-            identifier(pack)
-            if not available():
-                raise ValueError("Install the reuse extra (blake3) first")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS learning(scope TEXT PRIMARY KEY, pack TEXT, retain INTEGER, epoch TEXT)"
-            )
-            db.execute("INSERT OR IGNORE INTO packs VALUES(?, 'enabled', 0)", (pack,))
-            if db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone() != ("enabled",):
-                raise ValueError("Select an enabled local collection")
-            db.execute(
-                "INSERT OR REPLACE INTO learning VALUES(?,?,?,?)",
-                (scope, pack, int(material), os.urandom(16).hex()),
-            )
-        if not _has_learning(db):
-            return None
+    """Report policy without writing. Bind a new default once, before the first paired check."""
+    if action in ("learning", "ensure"):
+        current = _DEFAULT_POLICY
+        if (root(create=False) / "knowledge.sqlite3").is_file():
+            with store() as db:
+                current = _policy(db, scope)
+        if action == "learning" or current != _DEFAULT_POLICY:
+            return current
+    elif action not in ("learn", "pause"):
+        raise ValueError("Invalid learning action")
+
+    with store(write=True) as db:
+        _learning_tables(db)
         if action == "pause":
             db.execute("DELETE FROM learning WHERE scope=?", (scope,))
+            db.execute("INSERT OR IGNORE INTO learning_paused VALUES(?)", (scope,))
             return None
-        return db.execute("SELECT pack,retain,epoch FROM learning WHERE scope=?", (scope,)).fetchone()
+        if action == "ensure":
+            # Never override a concurrent pause or an explicit destination.
+            current = _policy(db, scope)
+            if current != _DEFAULT_POLICY:
+                return current
+            pack, material = DEFAULT_COLLECTION, False
+        identifier(pack)
+        if not available():
+            raise ValueError("Install the reuse extra (blake3) first")
+        db.execute("INSERT OR IGNORE INTO packs VALUES(?, 'enabled', 0)", (pack,))
+        if db.execute("SELECT state FROM packs WHERE name=?", (pack,)).fetchone() != ("enabled",):
+            raise ValueError("Select an enabled local collection")
+        policy = (pack, int(material), os.urandom(16).hex())
+        db.execute("INSERT OR REPLACE INTO learning VALUES(?,?,?,?)", (scope, *policy))
+        db.execute("DELETE FROM learning_paused WHERE scope=?", (scope,))
+        return policy
 
 
 def _facts(row):
@@ -370,6 +411,7 @@ def control(action, pack="", filename="", include_material=False, confirm=""):
         if not old or old[0] == "revoked" and action != "delete":
             raise ValueError("Unknown or revoked collection")
         if action in ("delete", "disable", "revoke") and _has_learning(db):
+            _learning_tables(db)
             db.execute("DELETE FROM learning WHERE pack=?", (pack,))
         if action == "delete":
             if confirm != pack:

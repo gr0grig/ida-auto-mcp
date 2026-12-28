@@ -258,13 +258,12 @@ def _page(addrs, offset, count):
 
 def _learning_scope():
     import ida_loader
-    import os
 
     path = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
     source = read_input_digest("sha256")
     if not path or not source:
         raise IDAError("Learning requires a database path and input SHA-256")
-    return digest([os.path.normcase(os.path.abspath(path)), source])
+    return kb.learning_scope(path, source)
 
 
 def _notes(ea, cf):
@@ -297,10 +296,8 @@ class LearningPage:
         self.rows = []
         self.size = 0
         try:
-            if not (kb.root(create=False) / "knowledge.sqlite3").is_file():
-                return
             self.scope = _learning_scope()
-            policy = kb.learning(self.scope)
+            policy = kb.learning(self.scope, "ensure")
             if policy:
                 self.source, self.platform = _identity()
                 self.generation = ida_ida.inf_get_database_change_count()
@@ -380,8 +377,9 @@ def knowledge_control(
     """Manage IMPRINT signature packs. list, export, validate, import, trust, disable, enable, revoke or delete.
     Use simple filenames. Export omits canonical bytes by default. Import starts untrusted. Inspect the file
     before confirming trust with the displayed collection checksum. Delete requires confirm=collection.
-    learn enables persistent review-only collection from clean pseudocode_check pages for this IDB and input.
-    Choose a collection. include_material opts into storing canonical bytes. learning reports status, pause stops capture."""
+    Clean pseudocode_check pages collect review-only hints in imprint_auto by default without code bytes.
+    learning reports this IDB's policy. pause stops capture persistently. learn selects a collection or resumes it.
+    Only explicit include_material opts into storing canonical bytes."""
     if action in ("learn", "learning", "pause"):
         config = kb.learning(_learning_scope(), action, collection, include_material)
         return dict(

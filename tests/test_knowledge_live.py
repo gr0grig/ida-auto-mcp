@@ -343,7 +343,9 @@ def test_metadata_closure_and_strict_reopen(build, tmp_path, monkeypatch):
         assert c.call("knowledge_stats", collection="learned")["retained"] == 1
     saved = tmp_path / "checked.i64"
     with live_session(other) as c:
-        assert not c.call("knowledge_control", action="learning")["enabled"]
+        assert c.call("knowledge_control", action="learning") == dict(
+            enabled=True, collection="imprint_auto", include_material=False
+        )
         automatic = c.call(
             "knowledge_lookup", collection="learned", addrs=addr, hints=True, max_output_chars=0
         )["rows"][addr]
@@ -404,7 +406,8 @@ def test_metadata_closure_and_strict_reopen(build, tmp_path, monkeypatch):
 
 
 def test_large(build, tmp_path, monkeypatch):
-    import json, time
+    import json
+    import time
 
     size = 512
     monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "local"))
@@ -470,7 +473,7 @@ def test_learning_page(build, tmp_path, monkeypatch):
         def check():
             return c.call("pseudocode_check", addrs=addr, include_digests=True)
 
-        assert not c.call("knowledge_control", action="learning")["enabled"]
+        assert not (tmp_path / "local" / "knowledge.sqlite3").exists()
         site = c.python(
             f"print(hex(next(i for i in idautils.FuncItems({addr}) if idc.print_insn_mnem(i)=='imul')))"
         )
@@ -478,7 +481,16 @@ def test_learning_page(build, tmp_path, monkeypatch):
         assert result["ok"] and result["decompiler"], result
         c.types(record0="unsigned int __cdecl record0(unsigned int arg);")
         c.call("analysis_wait")
+        initial = check()
+        assert initial["page_clean"] and initial["imprint"]["stored"] == 1, initial
+        assert initial["imprint"]["collection"] == "imprint_auto"
+        assert initial["imprint"]["review_only"] and not initial["imprint"]["errors"]
+        assert check()["imprint"]["unchanged"] == 1
+        totals = c.call("knowledge_stats", collection="imprint_auto")
+        assert totals["records"] == totals["automatic"] == 1 and totals["retained"] == 0
+        assert not c.call("knowledge_control", action="pause")["enabled"]
         control = check()
+        assert control["page_digest"] == initial["page_digest"]
         assert control["page_clean"] and "imprint" not in control, control
         assert c.call("knowledge_control", action="learn", collection="observed")["enabled"]
         c.python("""
@@ -533,4 +545,7 @@ p.hx.decompile=count
     with live_session(Path(path)) as c:
         assert c.call("knowledge_control", action="learning")["collection"] == "observed"
         assert not c.call("knowledge_control", action="pause")["enabled"]
+        assert "imprint" not in c.call("pseudocode_check", addrs=addr)
+    with live_session(Path(path)) as c:
+        assert not c.call("knowledge_control", action="learning")["enabled"]
         assert "imprint" not in c.call("pseudocode_check", addrs=addr)
