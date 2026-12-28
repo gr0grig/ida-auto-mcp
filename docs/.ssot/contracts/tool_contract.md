@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.69
+Version: v1.72
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -15,6 +15,8 @@ This contract defines the central MCP server's tool schema federation and large-
 - [Offline regressions](../../../tests/test_central_update.py) and [shared-client checks](../../../tests/test_central_live.py) exercise failure isolation, deferred execution, notifications, cancellation and headless continuity.
 
 ## Type previews and input errors
+
+The [atomic call-site group](../../../src/ida_auto_mcp/ida_mcp/api_types.py) tracks attempts before invoking IDA and reads back each operand after rollback. A rejected write identifies its row. Aborted peers report `blocked_by` and a short error. A failed restoration reports `status="rollback_failed"`, `rollback_verified=false`, addresses in `rollback_errors` and a null `applied` for uncertain operands. Recheck these before retrying. [Live tests](../../../tests/test_log_scenarios_live.py) include a reported write failure after mutation and a false successful deletion.
 
 The [type editor](../../../src/ida_auto_mcp/ida_mcp/api_types.py) uses `name` from `stack_frame` for `kind="stack"`. A preview reports current and requested types and sizes without calling the frame setter. Function signature preview requests reject the batch before writes. An omitted `expected_type` for an existing field returns the current declaration and does not change it.
 

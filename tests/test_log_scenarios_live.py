@@ -76,3 +76,46 @@ def test_compact_identity_and_repeated_python_output(build):
         assert len(data["result"]) == 4000 and data["digest"] == large["digest"]
         c.call("py_eval", code="assert False", json_result=True, if_digest=cap["digest"])
         assert rows(c.server)[-1]["failed"]
+
+
+def test_callsite_rollback_reads_back_every_site(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("typedef unsigned (__cdecl *RollbackUnary)(int);")
+        entry = c.exports["grouped_calls"]
+        sites = c.python(f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e)=='call'))").split()
+        assert len(sites) == 2
+        edits = [dict(kind="callsite", addr=site, ty="RollbackUnary") for site in sites]
+        for site in sites:
+            target = c.python(f"import idautils\nprint(hex(next(idautils.CodeRefsFrom({site}, False))))")
+            c.edit("set_type", edits=dict(kind="function", addr=target, signature="int __cdecl f(int x)"))
+
+        def present():
+            return c.python("import ida_nalt as n,ida_typeinf as t\nprint([n.get_op_tinfo(t.tinfo_t(),e,0) for e in "
+                            + str([int(s, 16) for s in sites]) + "])")
+
+        assert present() == "[False, False]"
+        try:
+            # Change the second site, then report a write failure. Both writes must roll back.
+            c.python(f"""import ida_nalt as n
+n._rc_set = n.set_op_tinfo
+n._rc_del = n.del_op_tinfo
+n.set_op_tinfo = lambda ea, op, ty: n._rc_set(ea, op, ty) and ea != {sites[1]}""")
+            rows = c.call("set_type", edits=edits, atomic_calls=True)
+            assert [r["status"] for r in rows] == ["aborted", "failed"]
+            assert rows[0]["blocked_by"] == [1] and "rejected" in rows[0]["error"]
+            assert present() == "[False, False]"
+            # The SDK claims to delete the second type. Readback must catch the lie.
+            c.python(f"""import ida_nalt as n
+n.del_op_tinfo = lambda ea, op: True if ea == {sites[1]} else n._rc_del(ea, op)""")
+            rows = c.call("set_type", edits=edits, atomic_calls=True)
+            assert all(not r["ok"] and r["status"] == "rollback_failed" and not r["rollback_verified"] for r in rows)
+            assert rows[0]["applied"] is False and rows[1]["applied"] is None
+            assert list(rows[0]["rollback_errors"]) == [sites[1]]
+            assert present() == "[False, True]"
+        finally:
+            c.python(f"""import ida_nalt as n
+n.set_op_tinfo = n._rc_set
+n.del_op_tinfo = n._rc_del
+n.del_op_tinfo({sites[1]},0)
+del n._rc_del, n._rc_set""")
+        assert present() == "[False, False]"

@@ -1152,16 +1152,17 @@ def _set_callsite_group(edits):
         raise ValueError("Set the same preview value on every call-site edit")
     changed = []
     verified = False
+    results = []
     try:
         for ea, entry, pointer, previous, _ in specs:
+            # Even a failed SDK call may have modified its operand.
+            changed.append((ea, entry, previous))
             if pointer is None:
                 if previous is not None:
                     ida_nalt.del_op_tinfo(ea, 0)
             elif not ida_nalt.set_op_tinfo(ea, 0, pointer):
                 raise ValueError(f"IDA rejected the operand type at {ea:#x}")
-            changed.append((ea, entry, previous))
         trees = {}
-        results = []
         for edit, (ea, entry, pointer, _, stack_delta) in zip(edits, specs):
             if entry not in trees:
                 ida_hexrays.mark_cfunc_dirty(entry)
@@ -1242,19 +1243,36 @@ def _set_callsite_group(edits):
             if ea == failed_ea:
                 row.update(status="failed", error=str(exc))
             else:
-                row.update(status="aborted", blocked_by=[first[failed_ea]])
+                row.update(status="aborted", blocked_by=[first[failed_ea]],
+                           error=f"Group rejected at {failed_ea:#x}. See row {first[failed_ea]}")
             if stack_delta is not None:
                 row["ida_sp_delta"] = stack_delta
             results.append(row)
         return results
     finally:
         if not verified:
+            rollback_errors = {}
             for ea, entry, previous in reversed(changed):
-                if previous is None:
-                    ida_nalt.del_op_tinfo(ea, 0)
-                else:
-                    ida_nalt.set_op_tinfo(ea, 0, previous)
-                ida_hexrays.mark_cfunc_dirty(entry)
+                try:
+                    if previous is None:
+                        ida_nalt.del_op_tinfo(ea, 0)
+                    else:
+                        ida_nalt.set_op_tinfo(ea, 0, previous)
+                    ida_hexrays.mark_cfunc_dirty(entry)
+                    actual = ida_typeinf.tinfo_t()
+                    present = bool(ida_nalt.get_op_tinfo(actual, ea, 0))
+                    if present != (previous is not None) or (present and not actual.equals_to(previous)):
+                        rollback_errors[ea] = "Previous operand type was not restored"
+                except Exception as exc:
+                    rollback_errors[ea] = str(exc)
+            if rollback_errors:
+                for index, row in enumerate(results):
+                    site = specs[index][0]
+                    if "error" in row:
+                        row["original_error"] = row["error"]
+                    row.update(ok=False, status="rollback_failed", applied=None if site in rollback_errors else False,
+                               rollback_verified=False, error="Incomplete call-site rollback. Recheck affected operands.",
+                               rollback_errors={hex(k): v for k, v in rollback_errors.items()})
 
 
 def _union_accesses(cf, ea):
