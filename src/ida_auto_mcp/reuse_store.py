@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 
 
-def root():
+def root(*, create=True):
     from .registry import get_default_registry_path
 
     folder = Path(
@@ -16,7 +16,8 @@ def root():
     )
     if not folder.is_absolute() or folder.is_symlink() or folder.as_posix().startswith("//"):
         raise ValueError("Expected a local absolute reuse directory")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
 
 

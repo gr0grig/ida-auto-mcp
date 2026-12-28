@@ -14,6 +14,7 @@ import json
 import inspect
 import threading
 import queue
+import socket
 from concurrent.futures import Future
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer, HTTPServer
@@ -294,6 +295,9 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
         extensions = self._parse_extensions(self.path)
         setattr(self.mcp_server._enabled_extensions, "data", extensions)
 
+        # Idle timeout applies to the next request, never to SDK execution or output.
+        if self.mcp_server._foreground is not None:
+            self.connection.settimeout(None)
         # Dispatch to MCP registry
         setattr(self.mcp_server._protocol_version, "data", "2025-06-18")
         try:
@@ -303,13 +307,35 @@ class McpHttpRequestHandler(BaseHTTPRequestHandler):
             self.mcp_server._enabled_extensions.data = set()
             self.mcp_server._protocol_version.data = None
 
+        # HTTP/1.0 closes by default. Opt in separately for each fully framed
+        # IDALib list request. No persistent GUI, SSE or control connections.
+        keep = (self.mcp_server._foreground is not None
+                and self.headers.get("X-IDA-MCP-Reuse") == "list_funcs"
+                and self.headers.get("Connection", "").lower() == "keep-alive"
+                and not self.headers.get_all("Transfer-Encoding")
+                and self.headers.get_all("Content-Length") == [str(len(body))])
+        if keep:
+            try:
+                request = json.loads(body)
+            except (ValueError, RecursionError):
+                request = None
+            keep = (isinstance(request, dict) and request.get("method") == "tools/call"
+                    and isinstance(request.get("params"), dict)
+                    and request["params"].get("name") == "list_funcs")
+
         def send_response(status: int, body: bytes):
             self.send_response(status)
+            if keep and status == 200:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-IDA-MCP-Reuse", "list_funcs")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_cors_headers()
             self.end_headers()
             self.wfile.write(body)
+            if keep and status == 200:
+                self.connection.settimeout(15)
 
         # Check if notification (returns None)
         if response is None:

@@ -6,6 +6,7 @@ Routes MCP requests to the appropriate IDA instance with fallback verification.
 import json
 import http.client
 import os
+import select
 import threading
 import time
 import uuid
@@ -44,6 +45,8 @@ class InstanceRouter:
         self._binary_path_cache: dict[str, tuple[tuple, dict, float]] = {}
         self._cache_lock = threading.Lock()
         self._cache_timeout = 5.0  # seconds
+        self._idle_list = None  # one negotiated HTTP connection, never a response
+        self._list_reaper = False
 
     def route_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Route a tool request to the appropriate IDA instance.
@@ -273,7 +276,61 @@ class InstanceRouter:
         request_id, cancel_event = protected or ("ida-auto-" + uuid.uuid4().hex, get_current_cancel_event())
         if cancel_event is not None and cancel_event.is_set():
             raise RequestCancelledError("Request was cancelled before forwarding")
-        return self._exchange(host, port, method, params, request_id, cancel_event)
+        reuse = None
+        if (method == "tools/call" and params.get("name") == "list_funcs"
+                and instance_info.get("type") == "idalib" and instance_info.get("idb_path")
+                and instance_info.get("pid") and instance_info.get("registered_at")):
+            fp = normalize_fingerprint(instance_info.get("input_fingerprint"))
+            if fp:
+                reuse = (host, port, instance_info["pid"], instance_info["registered_at"],
+                         instance_info["idb_path"], instance_info.get("binary_name"),
+                         fp["algorithm"], fp["digest"])
+        return self._exchange(host, port, method, params, request_id, cancel_event, reuse)
+
+    def _take_list_connection(self, key):
+        # Exclusive checkout. Never retry a request after starting transmission.
+        with self._cache_lock:
+            idle, self._idle_list = self._idle_list, None
+        if idle:
+            previous, deadline, conn = idle
+            if previous == key and time.monotonic() < deadline and conn.sock is not None:
+                try:
+                    # An idle socket must have neither EOF nor unsolicited data.
+                    if not any(select.select([conn.sock], [], [conn.sock], 0)):
+                        return conn
+                except (OSError, ValueError):
+                    pass
+            conn.close()
+
+    def _park_list_connection(self, key, conn):
+        with self._cache_lock:
+            if not self._list_reaper:
+                try:
+                    threading.Thread(target=self._expire_list_connection, daemon=True,
+                                     name="ida-list-idle").start()
+                except RuntimeError:
+                    conn.close()
+                    return
+                self._list_reaper = True
+            old = self._idle_list
+            self._idle_list = (key, time.monotonic() + 4, conn)
+        if old:
+            old[2].close()
+
+    def _expire_list_connection(self):
+        # One sleeper per active router, not one timer per request. Never close
+        # a checked-out socket, even if a long-running request crosses the TTL.
+        while True:
+            with self._cache_lock:
+                idle = self._idle_list
+                remaining = idle[1] - time.monotonic() if idle else 0
+                if remaining <= 0:
+                    self._idle_list = None
+                    self._list_reaper = False
+                    break
+            time.sleep(remaining)
+        if idle:
+            idle[2].close()
 
     def _protected_request(self, method, params, deadline, total):
         # The worker may hold the GIL inside a native SDK call. Bound the
@@ -325,7 +382,7 @@ class InstanceRouter:
             result.update(operation_id=key, total=total, applied_count=0)
         return result
 
-    def _exchange(self, host, port, method, params, downstream_id, cancel_event):
+    def _exchange(self, host, port, method, params, downstream_id, cancel_event, reuse=None):
         finished = threading.Event()
         watcher = None
 
@@ -357,8 +414,13 @@ class InstanceRouter:
             seconds = params.get("arguments", {}).get("timeout_sec")
             maximum = 86400 if params.get("name") == "idb_save" else 900
             transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= maximum else 300
-            conn = http.client.HTTPConnection(host, port, timeout=transport)
-            conn.connect()
+            if reuse:
+                conn = self._take_list_connection(reuse)
+            if conn is None:
+                conn = http.client.HTTPConnection(host, port, timeout=transport)
+                conn.connect()
+            else:
+                conn.sock.settimeout(transport)
             if cancel_event is not None:
                 if cancel_event.is_set():
                     raise RequestCancelledError("Request was cancelled before transmission")
@@ -367,6 +429,9 @@ class InstanceRouter:
                                 timed_out=True, pending=False, applied=False, ok=False)
             phase = "send"
             headers = {"Content-Type": "application/json"}
+            if reuse:
+                headers["X-IDA-MCP-Reuse"] = "list_funcs"
+                headers["Connection"] = "keep-alive"
             if self.central_logging:
                 # The central policy covers the entire request, including
                 # excluded multi-database calls and their nested operations.
@@ -377,6 +442,15 @@ class InstanceRouter:
             response_data = json.loads(response.read().decode())
             if cancel_event is not None and cancel_event.is_set():
                 raise RequestCancelledError("Request was cancelled")
+
+            if reuse and response_data.get("id") != downstream_id:
+                raise ValueError("Unexpected JSON-RPC response ID")
+            if (reuse and response.status == 200 and not response.will_close
+                    and response.getheader("X-IDA-MCP-Reuse") == "list_funcs"
+                    and "result" in response_data and "error" not in response_data
+                    and conn.sock is not None):
+                self._park_list_connection(reuse, conn)
+                conn = None
 
             # Return result or error
             if "result" in response_data:
@@ -409,7 +483,7 @@ class InstanceRouter:
             if watcher is not None:
                 watcher.join(timeout=1.1)
             if conn is not None:
-                conn.close()  # always release the socket, even on error
+                conn.close()
 
     @staticmethod
     def _send_cancellation(host: str, port: int, request_id: str) -> None:

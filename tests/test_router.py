@@ -170,6 +170,7 @@ class TestSendRequest:
                     "arguments": {"instance_id": iid, "addr": "0x1000"}
                 })
 
+        assert resp == {"data": "ok"}
         # Verify instance_id was stripped from the forwarded request
         call_args = mock_conn.request.call_args
         body = json.loads(call_args[0][2])
@@ -304,3 +305,80 @@ def test_protected_native_deadline_does_not_replay(router_env,stage):
             if stage!="identity":
                 assert closed.wait(2)
         assert conn.request.call_count==int(stage=="response")
+
+
+def test_idle_list_socket_exclusive_and_bounded(router_env):
+    import socket
+
+    _, router, _ = router_env
+    left, right = socket.socketpair()
+    with left, right:
+        conn = MagicMock(sock=left)
+        router._park_list_connection("worker", conn)
+        assert router._take_list_connection("worker") is conn
+        assert router._take_list_connection("worker") is None
+        router._park_list_connection("worker", conn)
+        assert router._take_list_connection("other") is None
+        conn.close.assert_called_once()
+        replacement = MagicMock(sock=left)
+        router._park_list_connection("worker", replacement)
+        right.close()
+        assert router._take_list_connection("worker") is None
+        replacement.close.assert_called_once()
+
+
+def test_list_transport_registration_and_scope(router_env):
+    reg, router, iid = router_env
+    info = dict(reg.get_instance(iid), type="idalib")
+
+    def key(method="tools/call", name="list_funcs", **changes):
+        with patch.object(router, "_exchange") as exchange:
+            router._send_request(dict(info, **changes), method, {"name": name})
+            return exchange.call_args.args[-1]
+
+    original = key()
+    assert original and original == key()
+    for change in (dict(pid=43), dict(port=7002), dict(registered_at="new"),
+                   dict(idb_path="/other.i64"), dict(input_fingerprint=dict(FP, digest="b"*64))):
+        assert key(**change) != original
+    assert key(type="gui") is None and key(input_fingerprint=None) is None
+    assert key(method="resources/read") is None
+    for name in ("idb_save", "pseudocode_check", "decomp_scan", "rename", "cancel_operation"):
+        assert key(name=name) is None
+
+
+@pytest.mark.parametrize("failure", ["wrong_id", "disconnect", "legacy", "cancelled"])
+def test_list_transport_never_replays_or_keeps_failed_connections(router_env, failure):
+    from ida_auto_mcp.router import RequestCancelledError
+    import threading
+
+    reg, router, iid = router_env
+    info = dict(reg.get_instance(iid), type="idalib")
+    conn = MagicMock()
+    reply = conn.getresponse.return_value
+    reply.status = 200
+    reply.will_close = False
+    reply.getheader.return_value = None if failure == "legacy" else "list_funcs"
+    event = threading.Event()
+
+    def respond():
+        if failure == "disconnect":
+            raise ConnectionResetError()
+        if failure == "cancelled":
+            event.set()
+        return json.dumps({"id": "wrong" if failure == "wrong_id" else "abc", "result": {"ok": True}}).encode()
+
+    reply.read.side_effect = respond
+    with patch.object(router, "_take_list_connection", return_value=conn):
+        def send():
+            return router._send_request(info, "tools/call", {"name": "list_funcs"}, ("abc", event))
+        if failure == "cancelled":
+            with pytest.raises(RequestCancelledError):
+                send()
+        elif failure == "legacy":
+            assert send() == {"ok": True}
+        else:
+            assert send()["phase"] == "response"
+    conn.request.assert_called_once()
+    conn.close.assert_called_once()
+    assert router._idle_list is None

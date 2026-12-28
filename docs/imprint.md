@@ -94,3 +94,18 @@ Cold capture took 344.73 / 973.17 ms with 1.52 and 87.14 / 112.37 ms with IMPRIN
 With optional token measurement enabled, initial list cache fills took 82.34 / 70.51 ms, with 62 subsequent RAM hits per SDK in this workload. A single query may be cheaper live. A warm full response saves time but carries the same payload. An unchanged digest saves about 90% of tokens if the caller already has that payload. Cache-off medians increased on both versions in this run. They varied substantially across runs (13.19 / 3.26 ms in an earlier run), so the cause and size of the slowdown remain uncertain.
 
 [Additional synthetic tests](../tests/test_knowledge_live.py) recovered 512 of 512 labels from the larger pair on each SDK, with no matches among 12 unrelated entries. The two-page survey including repeated scope checks took about 157 / 216 ms. On eight changed routines both the old sketch ranking and the new structural and semantic ranking placed the correct candidate first and in the top five in 8/8 cases. This small corpus does not establish a general accuracy improvement. The tests also exercise a modified constant, a relocated call, a changed reference, conflicting names, revocation, rollback and strict save and reopen of restored types.
+
+## Live list_funcs follow-up in 1.61
+
+The [benchmark](../tests/test_list_funcs_transport.py) uses the same Windows host, headless workers, MSVC /Od and one additional export per DLL. Run with IDA_HEADLESS=1 and IDA_LIST_BENCH=1, with a private empty reuse directory for each fixture. For each archived runtime, check 160 sequential tools/call results against the initial response with count=100. Each cell shows median / p95 milliseconds, excluding the first call. Both result hashes matched across all versions and SDKs.
+
+| IDA | Functions / returned | 1.52 | 1.60 | 1.61 |
+| --- | ---: | ---: | ---: | ---: |
+| 9.2 | 49 / 49 | 2.68 / 26.09 | 13.38 / 25.74 | 1.47 / 1.74 |
+| 9.2 | 513 / 100 | 13.66 / 26.03 | 12.46 / 27.49 | 2.03 / 2.57 |
+| 9.5 | 49 / 49 | 13.27 / 26.72 | 14.90 / 27.51 | 1.25 / 1.48 |
+| 9.5 | 513 / 100 | 8.36 / 27.27 | 14.86 / 27.37 | 1.72 / 2.08 |
+
+The original connection setup cost varied sharply even on 1.52. In these runs, opening 160 loopback connections consumed 1.19 to 1.57 seconds per series. The [router](../src/ida_auto_mcp/router.py) and [worker](../src/ida_auto_mcp/ida_mcp/zeromcp/mcp.py) now negotiate one reusable connection for list_funcs. The result cache remained off. All 160 requests reached the worker over that connection, without another connect. After four idle seconds, a new connection is required. Initial 1.61 calls still took 6.73 to 46.33 ms. The improvement applies to repeated calls.
+
+With IDA_LIST_EXPLICIT=1 the test writes an explicit disabled policy. The 1.61 medians were 1.60 and 1.53 ms on 9.2, 1.45 and 1.54 ms on 9.5 in ascending fixture size. Neither mode skips checking for a policy change. The live test also checks a rename, a changed filter and a closed socket.

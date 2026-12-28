@@ -144,7 +144,7 @@ class ReadCache:
     def _policy(self, scope):
         # The settings generation is an inter-process fence. Unreadable state is never a hit.
         try:
-            epoch = (root() / "policy.epoch").read_bytes()
+            epoch = (root(create=False) / "policy.epoch").read_bytes()
         except FileNotFoundError:
             return dict(DEFAULT), None
         if len(epoch) != 32:
@@ -371,20 +371,19 @@ class ReadCache:
 
     def read(self, info, params, event, send, shared_send=None):
         name = params["name"]
-        generation = read_generation.current(info, name)
-        if not generation:
-            self._count("unavailable")
-            return send()
         scope = _scope(info)
         try:
             cfg, fence = self._policy(scope)
-            if cfg["enabled"]:
+            generation = read_generation.current(info, name) if cfg["enabled"] else None
+            if generation:
                 key = digest([scope, generation, info["pid"], info["port"], params, fence])
                 tier, cached = self._get(key, cfg)
         except (OSError, ValueError, TypeError, sqlite3.Error):
             self._count("storage_error")
             return send()
-        if not cfg["enabled"]:
+        if not generation:
+            if cfg["enabled"]:
+                self._count("unavailable")
             return send()
         _cancel(event)
         if cached is not None and not cfg["verify"]:

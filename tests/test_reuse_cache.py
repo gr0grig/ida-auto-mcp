@@ -163,3 +163,33 @@ def test_reconstruct_delta():
     for path, value in patch["replace"]:
         parent(path)[path[-1]] = value
     assert old == new
+
+
+def test_disabled_policy_has_no_storage_or_generation_side_effects(tmp_path, monkeypatch):
+    folder = tmp_path / "reuse"
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(folder))
+    calls = []
+    markers = []
+    monkeypatch.setattr(rc.read_generation, "current", lambda *_: markers.append(1) or "live")
+    server = rc.ReadCache()
+    other = rc.ReadCache()
+
+    def read():
+        return server.read(
+            dict(idb_path=str(tmp_path / "a.i64"), pid=11, port=99),
+            dict(name="list_funcs", arguments={}),
+            None,
+            lambda: calls.append(1) or {"structuredContent": {"n": len(calls)}},
+        )["structuredContent"]["n"]
+
+    assert (read(), read()) == (1, 2)
+    assert not markers and not folder.exists()
+    other.control(None, dict(action="configure", enabled=False))
+    assert read() == 3 and not markers
+    other.control(None, dict(action="configure", enabled=True))
+    assert (read(), read()) == (4, 4)
+    previous = len(markers)
+    assert previous > 0
+    other.control(None, dict(action="stop"))
+    assert (read(), read()) == (5, 6)
+    assert len(markers) == previous

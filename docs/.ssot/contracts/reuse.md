@@ -32,3 +32,7 @@ The [publisher](../../../src/ida_auto_mcp/read_generation.py) is limited to Wind
 ## Coalescing and projections
 
 Only eligible reads may share a cache fill. A local flight has one cancellation vote per subscriber. SQLite leases fence foreign writers and expire on crash. Requests arriving at an already busy worker still respect the router's busy response. [cache_read](../../../src/ida_auto_mcp/read_cache.py) supports explicit projections, caller-held digests and private historical views. The [single-pass observation](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) is distinct from paired verification. Validate both with [cache regressions](../../../tests/test_reuse_cache.py).
+
+## Live transport in 1.61
+
+A disabled policy skips generation mapping and creates no storage on an ordinary read. The policy marker is checked on every eligible request. The [router](../../../src/ida_auto_mcp/router.py) can retain one idle connection negotiated with the [headless HTTP handler](../../../src/ida_auto_mcp/ida_mcp/zeromcp/mcp.py) for list_funcs only, independently of response caching. Each request still goes through routing, identity, busy and cancellation checks. A socket is checked out exclusively for a matching registration for up to four idle seconds. No retry after transmission. Older workers retain per-request connections. See [live checks](../../../tests/test_list_funcs_transport.py).
