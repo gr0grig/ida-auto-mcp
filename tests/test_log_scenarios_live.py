@@ -184,3 +184,50 @@ def test_atomic_declaration_checks_and_rollback(build):
                           expected_layouts=layouts, atomic=True)
         assert all(not row["ok"] and row["rolled_back"] for row in reverted)
         assert c.python("import ida_typeinf as ti\nt=ti.tinfo_t()\nassert t.get_named_type(None,'BatchPoint')\nprint(t.get_size())").strip() == "8"
+
+
+def test_manager_crash_worker_lifetime(build):
+    import json
+    import os
+    import subprocess
+    import sys
+    import pytest
+    if sys.platform != "win32":
+        pytest.skip("Windows close notifications")
+    import _winapi
+    from ida_auto_mcp.idalib_win_close import OWNER_PID, request_close
+
+    code = """
+import json, os, sys
+from ida_auto_mcp.idalib_manager import IdalibManager
+from ida_auto_mcp.registry import InstanceRegistry
+manager = IdalibManager(InstanceRegistry())
+session = manager.spawn_session(sys.argv[1], unsafe=False, persistent=sys.argv[2] == 'True')
+print(json.dumps([session['pid'], manager._close_namespace]), flush=True)
+sys.stdin.readline()
+os._exit(0)
+"""
+    for persistent in (False, True):
+        sample = build("decomp_callsite")
+        with subprocess.Popen(
+            [sys.executable, "-B", "-c", code, str(sample), str(persistent)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env={**os.environ, OWNER_PID: "4294967294"},
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as manager:
+            pid, namespace = json.loads(manager.stdout.readline())
+            handle = _winapi.OpenProcess(0x00101000, False, pid)
+            try:
+                manager.communicate(input="\n", timeout=10)
+                assert manager.returncode == 0
+                wait = _winapi.WaitForSingleObject
+                if persistent:
+                    assert wait(handle, 1000) == _winapi.WAIT_TIMEOUT
+                    assert request_close(namespace, pid)
+                assert wait(handle, 20000) == 0
+                assert _winapi.GetExitCodeProcess(handle) == 0
+            finally:
+                if _winapi.WaitForSingleObject(handle, 0) != 0:
+                    request_close(namespace, pid)
+                    _winapi.WaitForSingleObject(handle, 20000)
+                _winapi.CloseHandle(handle)

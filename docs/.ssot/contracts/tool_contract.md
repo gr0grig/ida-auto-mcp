@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.86
+Version: v1.87
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -236,3 +236,7 @@ The [verifier](../../../src/ida_auto_mcp/tools/database.py) uses the source prof
 ### Truncated diagnostic replies
 
 [The router](../../../src/ida_auto_mcp/server.py) preserves nonempty error and instability counts in compact diagnostic summaries. Check `errors_total`, `unstable_functions_total`, `imprint_errors_total` and `timed_out` before reading the complete response at offset zero. Unlimited output avoids a redundant size calculation. See [integration tests](../../../tests/test_server_integration.py).
+
+### Windows worker lifetime
+
+A [temporary worker](../../../src/ida_auto_mcp/idalib_win_close.py) observes the lifetime of its launching manager process on Windows. If that process exits unexpectedly, the worker follows its normal verified close path. Persistent workers remain available until explicitly closed. See [process tests](../../../tests/test_log_scenarios_live.py).

@@ -5,6 +5,7 @@ import threading
 import time
 
 ENV_NAME = "IDA_AUTO_MCP_CLOSE_NAMESPACE"
+OWNER_PID = "IDA_AUTO_MCP_WORKER_OWNER_PID"
 
 
 def _event_name(namespace, pid):
@@ -44,14 +45,33 @@ def watch_for_close(server):
         None, True, False, _event_name(namespace, os.getpid())
     )
 
+    # The manager normally closes these workers in its atexit handler.
+    # An interrupted test runner or service crash bypasses that handler.
+    # Persistent sessions do not inherit an owner and wait only for close.
+    owner = os.environ.get(OWNER_PID)
+    process = None
+    if owner:
+        try:
+            process = _winapi.OpenProcess(0x00100000, False, int(owner))  # SYNCHRONIZE
+        except OSError as exc:
+            if exc.winerror != 87:  # ERROR_INVALID_PARAMETER: parent already gone
+                _winapi.CloseHandle(handle)
+                raise
+            _overlapped.SetEvent(handle)
+
     def wait():
         try:
-            _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+            if process is not None:
+                _winapi.WaitForMultipleObjects([handle, process], False, _winapi.INFINITE)
+            else:
+                _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
             # A startup timeout can arrive before serve() has bound its socket.
             while not server._running:
                 time.sleep(0.05)
             server.stop()
         finally:
+            if process is not None:
+                _winapi.CloseHandle(process)
             _winapi.CloseHandle(handle)
 
     threading.Thread(target=wait, name="idalib-close", daemon=True).start()

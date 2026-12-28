@@ -272,8 +272,12 @@ class IdalibManager:
         worker_env["IDA_AUTO_MCP_REGISTRY_PATH"] = os.path.abspath(self.registry.registry_path)
         creation_flags = 0
         if sys.platform == "win32":
-            from .idalib_win_close import ENV_NAME
+            from .idalib_win_close import ENV_NAME, OWNER_PID
             worker_env[ENV_NAME] = self._close_namespace
+            if persistent:
+                worker_env.pop(OWNER_PID, None)
+            else:
+                worker_env[OWNER_PID] = str(os.getpid())
             # Keep CTRL_BREAK as a fallback for older worker interpreters.
             creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
 
