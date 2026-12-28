@@ -1002,7 +1002,8 @@ def _suggestions(cf):
 @tool
 @idasync
 def auto_rename_locals(
-    addrs: str | list[str], preview: bool = True, offset: int = 0, count: int = 10
+    addrs: str | list[str], preview: bool = True, offset: int = 0, count: int = 10,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Suggest names for generated locals from call results, parameter copies, members and incremented integers. Skip library routines and existing user names. Apply via verified local rename."""
     entries, following = _entries(addrs, offset, min(count, 100))
@@ -1299,6 +1300,7 @@ def merge_stack_locals(
     ty: str,
     preview: bool = True,
     clear_saved: Annotated[bool, "Allow clearing saved local overrides within the exact range"] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Merge a complete range of stack members into a fixed record or array. Protect argument, special and partially overlapping members. Preview tries the same edit, verifies it and undoes it. Check verified and rolled_back. Writes require undo support. Confirm the new frame and decompiled variable, otherwise attempt rollback."""
     import ida_frame
@@ -1426,7 +1428,8 @@ def merge_stack_locals(
 @tool
 @idasync
 def split_register_local(
-    addr: str, local: str, at: str, preview: bool = True, new_type: str = "", name: str = ""
+    addr: str, local: str, at: str, preview: bool = True, new_type: str = "", name: str = "",
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Request distinct register lifetimes at a machine definition. local is a current local_id. A preview or unsupported split restores saved settings. Success requires two distinct visible bindings at the register. For an automatically merged pointer reported by type_conflict, pass new_type and name to recover a distinct typed branch lifetime, retaining a copy at the join."""
     if new_type or name:
@@ -2407,7 +2410,8 @@ def constant_stores(
 @tool
 @idasync
 def reconstruct_stack_store(
-    addr: str, sites: list[str] | None = None, preview: bool = True, insert: bool = False
+    addr: str, sites: list[str] | None = None, preview: bool = True, insert: bool = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Compare x86/x64 stack stores with ctree assignments. Preview little-endian immediate MOVs covering complete integer fields of nested records or arrays. To annotate, select exact instruction sites and set preview=false. Persist verified disassembly and pseudocode comments next to a following assignment in the same basic block. Set insert=true instead to persist actual ctree field assignments for a verified struct store. Requires the plugin on reopen. Never changes machine code."""
     from .recovery_evidence import store_plan

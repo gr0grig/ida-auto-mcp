@@ -546,7 +546,11 @@ print((cf.get_lvars()[pair[0][1]].name, hex(pair[1][0]), hex(next(a for a, i in 
         assert typed["name_after"] == next(v["name"] for v in locals_now() if v["local_id"] == typed["local_id"])
         args = {"addr": ea, "local": old["local_id"], "at": site}
         before = locals_now()
-        preview = c.call("split_stack_local", **args, preview=True)
+        for seconds in (0, 901):
+            with pytest.raises(AssertionError, match="timeout_sec"):
+                c.call("split_stack_local", **args, timeout_sec=seconds)
+            assert locals_now() == before
+        preview = c.call("split_stack_local", **args, preview=True, timeout_sec=600)
         assert preview["preview"] and preview["original"]["local_id"] == old["local_id"]
         assert preview["new"]["split_at"] == site and preview["new"]["local_id"] != old["local_id"]
         usage = preview["uses_after"]

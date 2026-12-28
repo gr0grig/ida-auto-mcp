@@ -920,6 +920,10 @@
         },
         "count": {
           "type": "integer"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [
@@ -4712,6 +4716,14 @@
         },
         "count": {
           "type": "integer"
+        },
+        "include_summary": {
+          "type": "boolean",
+          "description": "Return bindings and lifetime counts. Disable on later pages to retain the same uses and blocks without repeating the summary."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [
@@ -4787,6 +4799,10 @@
         "clear_saved": {
           "type": "boolean",
           "description": "Allow clearing saved local overrides within the exact range"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [
@@ -5756,6 +5772,10 @@
         },
         "insert": {
           "type": "boolean"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [
@@ -7351,6 +7371,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [
@@ -7400,6 +7424,10 @@
         "new_type": {
           "type": "string",
           "description": "Second type for argument_home or constructor. Required aggregate type for first_store."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
         }
       },
       "required": [

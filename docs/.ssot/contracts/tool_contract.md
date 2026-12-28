@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.99
+Version: v1.100
 
 ## Union expressions at indirect calls
 
@@ -35,6 +35,8 @@ This contract defines the central MCP server's tool schema federation and large-
 When a local rename conflicts with a name in the same function, the rejected row reports `conflict_source` (`existing` or `batch`) and `conflict_local_id` (null if the owner is ambiguous). The ID describes ownership during binding. Check the owning row's outcome before retrying. With `suffix_conflicts=true`, suffix selection starts at 2, takes the first free name, and reconsiders names freed during the batch.
 
 ## Call operand verification
+
+[local_usage](../../../src/ida_auto_mcp/ida_mcp/api_recovery.py) accepts `include_summary=false` to skip bindings and lifetime counts on later pages. It still refreshes the tree and returns identical occurrences, argument details, block context, totals and offsets for an unchanged function. The default includes both summaries. The same 1–900 second `timeout_sec` (default 120) applies to that request, [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_types.py) and the [workflow commands](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) `split_register_local`, `merge_stack_locals`, `auto_rename_locals` and `reconstruct_stack_store`.
 
 `apply_call_types` accepts an explicit `timeout_sec` of 1 through 900 seconds, default 120. `operation_status` identifies the function during inference and reports the number of matches before preview or application. Grouped call operands are checked against every corresponding call expression in a fresh tree per function, including duplicate renderings. Preview restores and verifies the previous operands.
 

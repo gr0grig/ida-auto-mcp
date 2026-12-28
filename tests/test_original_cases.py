@@ -23,6 +23,9 @@ def test_locals(build):
         pages = []
         while True:
             page = c.call("local_usage", addr=addr, offset=len(pages), count=2)
+            reduced = c.call("local_usage", addr=addr, offset=len(pages), count=2,
+                             include_summary=False, timeout_sec=600)
+            assert reduced == {k:v for k,v in page.items() if k not in ("lifetimes", "bindings")}
             pages.extend(page["uses"])
             if page["next_offset"] is None:
                 break
@@ -34,6 +37,12 @@ def test_locals(build):
             for row in pages
         ), pages
         assert int(expected) == len(pages) == page["total"]
+        for offset in (0, len(pages)):
+            arg = dict(addr=addr, local=pages[0]["local_id"], offset=offset)
+            full = c.call("local_usage", **arg)
+            assert c.call("local_usage", **arg, include_summary=False) == {
+                k:v for k,v in full.items() if k not in ("lifetimes", "bindings")}
+
         assert {r["local_id"] for r in page["bindings"]} == {
             r["local_id"] for r in c.call("list_locals", addr=addr)["locals"]
         }
@@ -729,7 +738,7 @@ getinfo endp
         c.declare("struct Info { int kind; unsigned priority; unsigned record_count; int limit; };")
         c.types(consume="int __fastcall consume(Info *obj)")
         ea = a["getinfo"]
-        assert c.call("merge_stack_locals", addr=ea, offset=32, ty="Info", name="info", preview=False)[
+        assert c.call("merge_stack_locals", addr=ea, offset=32, ty="Info", name="info", preview=False, timeout_sec=600)[
             "applied"
         ]
         assert "info.priority = 1" not in c.code("getinfo")
@@ -845,7 +854,7 @@ ctor endp
         assert c.call("analysis_wait")["finished"]
         (old,) = bindings(c)
         args = dict(addr=ea, local=old["local_id"], at=hex(int(ea, 0) + delta), boundary=mode, new_type=ty)
-        assert c.call("split_stack_local", **args, preview=True)["ok"]
+        assert c.call("split_stack_local", **args, preview=True, timeout_sec=600)["ok"]
         assert bindings(c) == [old]
         r = c.call("split_stack_local", **args, preview=False)
         assert r["ok"], r
@@ -909,7 +918,7 @@ dual endp
         ]
         assert issue["subject"] == old["local_id"] and "[8, 12]" in issue["evidence"]
         kw = dict(addr=ea, at=issue["ea"], local=old["local_id"], name="second", new_type=second + " *")
-        assert c.call("split_register_local", **kw)["ok"]
+        assert c.call("split_register_local", **kw, timeout_sec=600)["ok"]
         assert bindings(c) == [old]
         r = c.call("split_register_local", preview=False, **kw)
         assert r["ok"] and r["applied"], r
@@ -1239,7 +1248,7 @@ def test_local_copy(build):
         c.types(
             argument_copy="int __cdecl argument_copy(int base)", touch_size="void __cdecl touch_size(int *)"
         )
-        r = c.call("auto_rename_locals", addrs=c.exports["argument_copy"], preview=False)
+        r = c.call("auto_rename_locals", addrs=c.exports["argument_copy"], preview=False, timeout_sec=600)
         assert "baseCopy" in c.code("argument_copy"), r
 
 

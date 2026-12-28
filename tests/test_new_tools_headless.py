@@ -172,7 +172,7 @@ def test_stack_store_batch_is_atomic(build):
         assert c.call("merge_stack_locals", addr=addr, offset=0, ty="Pair", name="pair", preview=False)[
             "applied"
         ]
-        preview = c.call("reconstruct_stack_store", addr=addr)
+        preview = c.call("reconstruct_stack_store", addr=addr, timeout_sec=600)
         row = preview["rows"][0]
         before = c.code("recover_store")
         assert not row["already_visible"] and not preview["applied"]

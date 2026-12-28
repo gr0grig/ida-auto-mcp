@@ -613,7 +613,7 @@ def list_locals(
             "next_offset": end if end < len(vars_) else None}
 
 
-def _stack_use_page(cf, location, offset, limit, summarize=False):
+def _stack_use_page(cf, location, offset, limit, summarize=False, *, detailed=False):
     """Report the ctree's binding at each occurrence and its native control-flow context."""
     from bisect import bisect_right
     import ida_gdl
@@ -680,7 +680,7 @@ def _stack_use_page(cf, location, offset, limit, summarize=False):
                     return 0
             row = {"local_id": local, "name": name, "access": role, "ea": hex(addr) if addr is not None else None,
                    "expression": compat.pseudocode_text((owner.cexpr if owner else e).print1(cf))}
-            if summarize:
+            if detailed:
                 child=e
                 for p in parents:
                     if not p.is_expr():
@@ -742,6 +742,7 @@ def split_stack_local(
     use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
     boundary: Annotated[str, "assignment, constructor, first_store or argument_home"] = "assignment",
     new_type: Annotated[str,"Second type for argument_home or constructor. Required aggregate type for first_store."] = "",
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 

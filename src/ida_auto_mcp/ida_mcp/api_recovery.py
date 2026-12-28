@@ -431,15 +431,21 @@ def read_table(addr: str, struct: str, count: int = 10, stride: int = 0, offset:
 
 @tool
 @idasync
-def local_usage(addr: str, local: Annotated[str, "Exact local_id, unique name or * for all bindings"] = "*",
-                offset: int = 0, count: int = 50) -> dict:
+def local_usage(
+    addr: str, local: Annotated[str, "Exact local_id, unique name or * for all bindings"] = "*",
+    offset: int = 0, count: int = 50,
+    include_summary: Annotated[bool, "Return bindings and lifetime counts. Disable on later pages to retain the same uses and blocks without repeating the summary."] = True,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+) -> dict:
     """Inspect every local in one ctree traversal or select one storage location, including split lifetimes. Returns definitions, read/write/address uses, basic blocks, predecessors and cycle membership. Ranges are observed uses, not proof of liveness."""
     if offset < 0 or not 1 <= count <= 200:
         raise IDAError("Expected offset >= 0 and count 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
     if local=="*":
-        page=api_types._stack_use_page(cf,None,offset,count,summarize=True)
+        page = api_types._stack_use_page(cf, None, offset, count, summarize=include_summary, detailed=True)
+        if not include_summary:
+            return dict(page, selected="*")
         page.update(selected="*",bindings=[dict(api_types._local_row(cf.entry_ea,v),position=i)
                                           for i,v in enumerate(cf.get_lvars())])
         return page
@@ -447,7 +453,9 @@ def local_usage(addr: str, local: Annotated[str, "Exact local_id, unique name or
     if not local or len(matches) != 1:
         raise IDAError("Select one current local_id from list_locals")
     var = matches[0]
-    page = api_types._stack_use_page(cf, var.location, offset, count, summarize=True)
+    page = api_types._stack_use_page(cf, var.location, offset, count, summarize=include_summary, detailed=True)
+    if not include_summary:
+        return dict(page, selected=local_id(cf.entry_ea, var))
     page.update(selected=local_id(cf.entry_ea, var), bindings=[
         dict(api_types._local_row(cf.entry_ea, v), definition=hex(v.defea) if v.defea != ida_idaapi.BADADDR else None)
         for v in cf.get_lvars() if v.location.compare(var.location) == 0])
