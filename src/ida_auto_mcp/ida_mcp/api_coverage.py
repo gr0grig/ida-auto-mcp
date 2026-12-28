@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 import re
-from typing import Annotated
+from typing import Annotated, NotRequired, TypedDict
 
 import ida_bytes
 import ida_funcs
@@ -377,10 +377,15 @@ def matcher(fields):
     return size, row
 
 
+class ArgumentRemoval(TypedDict):
+    addr: Annotated[str, "Function entry with a reviewed signature"]
+    indices: Annotated[list[int], "Nonempty list of zero-based argument indices"]
+
+
 @tool
 @idasync
 def remove_unused_arguments(
-    items: Annotated[list[dict], "List of addr and explicit zero-based indices for each reviewed signature"],
+    items: Annotated[list[ArgumentRemoval], "List of addr and explicit zero-based indices for each reviewed signature"],
     preview: bool = True,
     trust_callee_types: Annotated[bool, "On x64 follow explicit fixed callee and call operand prototypes. Unresolved calls remain uncertain."] = False,
     interprocedural: Annotated[bool, "Trace x64 RCX/RDX/R8/R9 through direct calls and tail jumps. An explicit fixed prototype at a verified import slot can exclude an input. Other indirect calls stop the proof."] = False,
@@ -393,6 +398,12 @@ def remove_unused_arguments(
 
     if not 1 <= len(items) <= 100:
         raise IDAError("Expected 1..100 functions")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or type(item.get("addr")) not in (str, int) or not str(item["addr"]).strip():
+            raise IDAError(f"items[{index}].addr must identify a function entry")
+        indices = item.get("indices")
+        if not isinstance(indices, list) or not indices or any(type(i) is not int or i < 0 for i in indices):
+            raise IDAError(f"items[{index}].indices must be a nonempty array of zero-based integers")
     plan = {}
     rows = []
     tracer = None
@@ -560,11 +571,18 @@ def _method_name(name):
     return pretty.partition("(")[0].split("::")[-1].strip().split(" ")[-1]
 
 
+class VtableAudit(TypedDict):
+    name: Annotated[str, "Existing table structure type name"]
+    base: NotRequired[str]
+    addr: NotRequired[str]
+    expected: NotRequired[dict[str, str]]
+
+
 @tool
 @idasync
 def audit_vtables(
     tables: Annotated[
-        list[dict],
+        list[VtableAudit],
         "Rows with name (table type), optional base (reference table type), addr (first slot) and expected (byte offset to method name)",
     ],
 ) -> dict:
@@ -576,13 +594,34 @@ def audit_vtables(
     if not 1 <= len(tables) <= 100:
         raise IDAError("Select 1..100 table types")
     rows = []
-    for spec in tables:
-        typ = get_type_by_name(spec["name"])
+    for index, spec in enumerate(tables):
+        prefix = f"tables[{index}]"
+        if not isinstance(spec, dict) or not isinstance(spec.get("name"), str) or not spec["name"].strip():
+            raise IDAError(f"{prefix}.name must be a table structure type name")
+        if "base" in spec and not isinstance(spec["base"], str):
+            raise IDAError(f"{prefix}.base must be a structure type name")
+        if "addr" in spec and type(spec["addr"]) not in (str, int):
+            raise IDAError(f"{prefix}.addr must be a first slot address")
+        hints_by_offset = spec.get("expected", {})
+        if not isinstance(hints_by_offset, dict):
+            raise IDAError(f"{prefix}.expected must map byte offsets to method names")
+        expected = {}
+        for key, value in hints_by_offset.items():
+            try:
+                offset = int(key, 0)
+            except (TypeError, ValueError):
+                raise IDAError(f"{prefix}.expected contains an invalid byte offset") from None
+            if offset < 0 or offset in expected or not isinstance(value, str) or not value.strip():
+                raise IDAError(f"{prefix}.expected requires distinct nonnegative offsets and method names")
+            expected[offset] = value
+        try:
+            typ = get_type_by_name(spec["name"])
+            base = get_type_by_name(spec["base"]) if spec.get("base") else None
+            address = parse_address(spec["addr"]) if "addr" in spec else None
+        except ValueError as exc:
+            raise IDAError(f"{prefix}: {exc}") from exc
         if not typ.is_udt() or typ.is_union():
             raise IDAError("Expected a table structure")
-        expected = {int(k, 0): v for k, v in spec.get("expected", {}).items()}
-        base = get_type_by_name(spec["base"]) if spec.get("base") else None
-        address = parse_address(spec["addr"]) if spec.get("addr") else None
         for member in typ.iter_udt():
             if not member.type.is_funcptr() or member.offset % 8:
                 continue

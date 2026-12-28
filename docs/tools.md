@@ -674,6 +674,8 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 ## Local variables
 
+For frame members, use `set_type(edits={"kind":"stack","addr":"0x401000","name":"var_4","ty":"float","preview":true})`. Copy the exact name from `stack_frame`. Check the reported current type and byte size before applying. Optional `expected_type` and `expected_size` guard the existing member. Use `kind="local"` for Hex-Rays selectors. See [Tool Federation v1.67](.ssot/contracts/tool_contract.md#type-previews-and-input-errors).
+
 A local rename batch resolves starting names against their original definition and storage. For example, a batch can rename both loop indices `i` and `j` even if Hex-Rays temporarily displays the inner index as `i` after the first edit. A later item can also use a name assigned explicitly by an earlier item.
 
 A successful local `set_type` edit returns `name_before` and `name_after` alongside the verified `local_id`. Hex-Rays can change an inferred name when a new type is applied. Use the returned ID for subsequent edits. If verification fails, the error reports the requested type and the locals found at the saved location before rollback, including their types and widths.

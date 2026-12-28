@@ -1386,7 +1386,49 @@ def _member_layout(tif):
     return {m.name: (m.offset, m.size, str(m.type)) for m in tif.iter_udt()}
 
 
+def _set_stack_type(edit):
+    """Frame members have their own names and offsets, distinct from Hex-Rays locals."""
+    result = dict(edit=edit, ok=False, applied=False)
+    name = edit.get("name")
+    if not isinstance(name, str) or not name:
+        return dict(result, error="kind=stack requires name from stack_frame. Use kind=local for variable or stack_offset")
+    if not edit.get("addr") or not edit.get("ty"):
+        return dict(result, error="kind=stack requires addr, name and ty")
+    if {"variable", "local_id", "position", "register", "stack_offset", "definition"}.intersection(edit):
+        return dict(result, error="Do not mix frame member name with kind=local selectors")
+    func = idaapi.get_func(parse_address(edit["addr"]))
+    if not func:
+        return dict(result, error="No function found")
+    frame = ida_typeinf.tinfo_t()
+    if not ida_frame.get_func_frame(frame, func):
+        return dict(result, error="No frame")
+    idx, member = compat.tinfo_get_udm(frame, name)
+    if idx < 0 or not member:
+        return dict(result, error=f"{name} not found in stack_frame")
+    if ida_frame.is_special_frame_member(frame.get_udm_tid(idx)) or member.is_gap():
+        return dict(result, error="Protected frame member")
+    offset = member.offset // 8
+    width = member.size // 8
+    result.update(current_type=str(member.type), current_size=width, frame_offset=offset)
+    if "expected_type" in edit and edit["expected_type"] != result["current_type"]:
+        return dict(result, error="Stale expected_type. Refresh stack_frame")
+    if "expected_size" in edit and edit["expected_size"] != width:
+        return dict(result, error="Stale expected_size. Refresh stack_frame")
+    tif = get_type_by_name(edit["ty"])
+    size = tif.get_size()
+    if tif.is_func() or not 0 < size < 0x40000000:
+        return dict(result, error="Expected a fixed-size frame member type")
+    result.update(requested_type=str(tif), requested_size=size, resize=size != width)
+    if edit.get("preview"):
+        return dict(result, ok=True, preview=True)
+    if not ida_frame.set_frame_member_type(func, offset, tif):
+        return dict(result, error="Failed to set type")
+    return dict(result, ok=True, applied=True, error=None)
+
+
 def _set_field_type(edit):
+    if not all(edit.get(key) for key in ("struct", "field", "ty")):
+        return dict(edit=edit, ok=False, applied=False, error="kind=field requires struct, field, ty and expected_type")
     owner = ida_typeinf.tinfo_t()
     name = edit["struct"]
     field = edit["field"]
@@ -1395,8 +1437,12 @@ def _set_field_type(edit):
     index, member = compat.tinfo_get_udm(owner, field)
     if index < 0:
         raise ValueError(f"Unknown field: {field}")
+    if "expected_type" not in edit:
+        return dict(edit=edit, ok=False, applied=False, current_type=str(member.type),
+                    error=f"kind=field requires expected_type. Current type is {member.type}")
     if str(member.type) != edit["expected_type"]:
-        raise ValueError(f"Expected type is stale; current type is {member.type}")
+        return dict(edit=edit, ok=False, applied=False, current_type=str(member.type),
+                    error=f"Expected type is stale; current type is {member.type}")
     new_type = ida_typeinf.tinfo_t()
     if not new_type.get_named_type(None, edit["ty"]):
         new_type = compat.SDK.type_info(edit["ty"])
@@ -1777,6 +1823,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
              timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.
 
+    Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
+    Use kind=local for Hex-Rays selectors. Function signature preview is unsupported.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
@@ -1803,6 +1851,12 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         return {"ty": s.strip()}
 
     edits = normalize_dict_list(edits, parse_addr_type)
+    if any(type(e.get("preview", False)) is not bool for e in edits):
+        return [dict(edit=e, ok=False, applied=False, error="preview must be boolean") for e in edits]
+    if any(e.get("preview") and (e.get("kind") == "function" or
+           (not e.get("kind") and "signature" in e)) for e in edits):
+        return [dict(edit=e, ok=False, applied=False, error="Function signature preview is unsupported. No edits applied")
+                for e in edits]
     if atomic_calls:
         try:
             return _set_callsite_group(edits)
@@ -2153,35 +2207,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 results.append(dict(result, edit=edit))
 
             elif kind == "stack":
-                func = idaapi.get_func(parse_address(edit["addr"]))
-                if not func:
-                    results.append({"edit": edit, "error": "No function found"})
-                    continue
-
-                frame_tif = ida_typeinf.tinfo_t()
-                if not ida_frame.get_func_frame(frame_tif, func):
-                    results.append({"edit": edit, "error": "No frame"})
-                    continue
-
-                idx, udm = compat.tinfo_get_udm(frame_tif, edit["name"])
-                if not udm:
-                    results.append({"edit": edit, "error": f"{edit['name']} not found"})
-                    continue
-
-                tid = frame_tif.get_udm_tid(idx)
-                udm = ida_typeinf.udm_t()
-                frame_tif.get_udm_by_tid(udm, tid)
-                offset = udm.offset // 8
-
-                tif = get_type_by_name(edit["ty"])
-                success = ida_frame.set_frame_member_type(func, offset, tif)
-                results.append(
-                    {
-                        "edit": edit,
-                        "ok": success,
-                        "error": None if success else "Failed to set type",
-                    }
-                )
+                results.append(_set_stack_type(edit))
 
             else:
                 results.append({"edit": edit, "error": f"Unknown kind: {kind}"})

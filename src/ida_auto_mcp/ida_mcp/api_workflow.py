@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-from typing import Annotated
+from typing import Annotated, TypedDict
 
 import ida_bytes
 import ida_funcs
@@ -42,7 +42,14 @@ def _entries(addrs, offset, count):
     if addrs is not None:
         items = [addrs] if isinstance(addrs, str) else addrs
         total = len(items)
-        entries = [api_recovery._entry(parse_address(a)).start_ea for a in items[offset : offset + count]]
+        entries = []
+        for index, value in enumerate(items[offset : offset + count], offset):
+            if type(value) not in (str, int):
+                raise IDAError(f"addrs[{index}] must identify a function entry")
+            try:
+                entries.append(api_recovery._entry(parse_address(value)).start_ea)
+            except (ValueError, IDAError) as exc:
+                raise IDAError(f"addrs[{index}]: {exc}") from exc
     else:
         total = ida_funcs.get_func_qty()
         entries = [ida_funcs.getn_func(i).start_ea for i in range(offset, min(offset + count, total))]
@@ -529,18 +536,35 @@ def _identifier(name):
     return name
 
 
+class PackedField(TypedDict):
+    offset: Annotated[int, "Byte offset from the structure start"]
+    name: Annotated[str, "Unique member name"]
+    ty: Annotated[str, "Fixed-size member type"]
+
+
 @tool
 @idasync
 def build_struct(
     name: str,
-    fields: Annotated[list[dict], "Direct members with byte offset, name and ty"],
+    fields: Annotated[list[PackedField], "Direct members with byte offset, name and ty"],
     size: int = 0,
     preview: bool = True,
 ) -> dict:
     """Build a new packed record from reviewed offsets. Fill gaps with byte arrays. Verify the detached layout before saving. Existing named types are protected."""
-    _identifier(name)
     if not 1 <= len(fields) <= 2000 or not 0 <= size <= 0x40000000:
         raise IDAError("Expected 1..2000 members and a valid byte size")
+    try:
+        _identifier(name)
+        for index, entry in enumerate(fields):
+            if not isinstance(entry, dict) or type(entry.get("offset")) is not int:
+                raise IDAError(f"fields[{index}].offset must be a byte offset")
+            if not entry.get("name"):
+                raise IDAError(f"fields[{index}].name is required")
+            _identifier(entry["name"])
+            if not isinstance(entry.get("ty"), str) or not entry["ty"].strip():
+                raise IDAError(f"fields[{index}].ty must be a fixed-size member type")
+    except ValueError as exc:
+        raise IDAError(str(exc)) from exc
     cursor, members, offsets = 0, [], {}
     for entry in sorted(fields, key=lambda x: x["offset"]):
         start, field = entry["offset"], _identifier(entry["name"])

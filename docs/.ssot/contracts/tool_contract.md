@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-28
-Version: v1.65
+Version: v1.67
 
 ## Authority
 This contract defines the central MCP server's tool schema federation and large-response handling rules.
@@ -13,6 +13,12 @@ This contract defines the central MCP server's tool schema federation and large-
 - The [loader](../../../src/ida_auto_mcp/central_runtime.py) verifies the package digest, syntax, catalogue and central ABI before switching dispatch. A changed pointer during preparation rejects the candidate. A running dispatch, background similarity build or detached type request defers replacement. Queued work executes under the generation selected at dispatch.
 - The [server](../../../src/ida_auto_mcp/server.py) retains its registry, manager, connection identity, cancellation state, read views and cached output handles. Workers keep their own code, open databases and Python contexts. The stable update controller, process manager and [transport](../../../src/ida_auto_mcp/vendor/zeromcp/mcp.py) require a planned reconnect for incompatible changes. Existing initialized clients receive a tool list change notification on their next response.
 - [Offline regressions](../../../tests/test_central_update.py) and [shared-client checks](../../../tests/test_central_live.py) exercise failure isolation, deferred execution, notifications, cancellation and headless continuity.
+
+## Type previews and input errors
+
+The [type editor](../../../src/ida_auto_mcp/ida_mcp/api_types.py) uses `name` from `stack_frame` for `kind="stack"`. A preview reports current and requested types and sizes without calling the frame setter. Function signature preview requests reject the batch before writes. An omitted `expected_type` for an existing field returns the current declaration and does not change it.
+
+The [coverage tools](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) and [workflow tools](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) report the failing row and required input for malformed argument selections, table specifications, structure fields and function entry lists. See [live regressions](../../../tests/test_log_regressions_live.py).
 
 ## Local reuse
 
