@@ -646,6 +646,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     functions, mapped = {}, set()
     scanned, global_targets = {}, {}
     required_entry = None
+    expected_ids = dict(expected_ids or {})
     resolved = {}
 
     def address(value, index, field):
@@ -670,6 +671,12 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         ea = address(item.get("ea", item.get("addr")), i, "evidence")
         if "ea" in item and "addr" in item and address(item["addr"], i, "addr") != ea:
             raise IDAError(f"Item {i} has conflicting ea and addr")
+        if item.get("review_id") is not None:
+            supplied = item["review_id"]
+            if not isinstance(supplied, str) or not supplied.strip():
+                raise IDAError(f"Item {i} requires a nonempty review ID")
+            if expected_ids.setdefault(i, supplied) != supplied:
+                raise IDAError(f"Item {i} has conflicting review IDs")
         if item.get("global_ea") is not None:
             global_targets[i] = hex(address(item["global_ea"], i, "global_ea"))
         function = item.get("function")
@@ -777,8 +784,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             matches = _saved_matches(candidates, item, site, indexes)
         else:
             matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
-            if expected_ids and i in expected_ids:
-                matches = [r for r in matches if _key(r) == expected_ids[i]]
+        if i in expected_ids:
+            matches = [r for r in matches if _key(r) == expected_ids[i]]
         if global_targets and i in global_targets:
             matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:

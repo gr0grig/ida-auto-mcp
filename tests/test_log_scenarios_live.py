@@ -2095,3 +2095,26 @@ assert xr.add_dref(ea+2048, ea+16, xr.dr_O | xr.XREF_USER)
                     assert "comments" not in row and row["incoming"][0]["from"] == "0x30000800"
                 else:
                     assert row["comments"] == [f"комментарий {delta}", f"repeat {delta}"]
+
+
+def test_review_batch_supplied_id_cannot_follow_another_site(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_segment, ida_bytes
+assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "review_ids", "DATA")
+for ea in (0x30000000, 0x30000004):
+    assert ida_bytes.create_dword(ea, 4)
+""")
+        item = dict(rule="global_name", ea="0x30000000", note="first")
+        key = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        wrong = dict(item, review_id=key, ea="0x30000004")
+        correct = dict(item, review_id=key, note="updated")
+        response = c.server.router.route_request("tools/call", {"name":"review_batch", "arguments":{
+            "instance_id": c.instance, "items":[correct, wrong]}})
+        assert response.get("isError"), response
+        saved, = c.call("review_finding", action="list")["reviews"]
+        assert saved["note"] == "first"
+        result = c.call("review_batch", items=[wrong, correct], partial=True, summary_only=True)
+        assert result == dict(saved=1, skipped=1, total=2, skipped_indices={"stale":[0]})
+        saved, = c.call("review_finding", action="list")["reviews"]
+        assert saved["note"] == "updated" and saved["review_id"] == key
