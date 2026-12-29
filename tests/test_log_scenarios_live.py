@@ -2310,6 +2310,11 @@ def test_review_id_same_site(build, tmp_path):
         saved = c.call("review_batch", function_items=selected, max_output_chars=0)
         requests = [dict(ea=site, function=addr, rule="argument_name", review_id=r["review_id"],
                          note="fixture") for r in saved["reviews"]]
+        stale = dict(requests[-1], evidence="obsolete")
+        suggestions = c.call("review_batch", function_items=[stale], partial=True, max_output_chars=0)
+        assert suggestions["saved"] == 0
+        row, = suggestions["reviews"]
+        assert row["status"] == "stale" and row["current"][0]["subject"] == selected[-1]["subject"]
         items = [requests[i % len(requests)] for i in range(500)]
         items[497] = dict(items[497], review_id="missing")
         items[498] = dict(items[498], subject="missing")

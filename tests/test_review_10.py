@@ -1698,5 +1698,12 @@ def test_review_id_lookup_respects_filters_duplicates_and_revisions(monkeypatch,
     assert rows[0]["status"] == "ambiguous" and rows[0]["current_total"] == size
     assert [rows[i]["status"] for i in (1, 2, 3, 6)] == ["stale", "stale", "stale", "duplicate"]
     assert rows[4]["finding"] == data[-1] and rows[5]["finding"] == data[1]
+    assert rows[2]["current"][0] == data[-1]
+    stale = dict(items[-2], evidence="obsolete")
+    preview, = run([stale])
+    assert preview["status"] == "stale" and preview["current"][0] == data[-2]
+    by_global = dict(ea="0x10", rule="fixture", global_ea="0x27", note="note")
+    assert run([by_global])[0]["finding"] == data[-1]
+    assert run([dict(by_global, evidence="obsolete")])[0]["current"][0] == data[-1]
     with pytest.raises(ValueError, match="Matched 2"):
         env["_record_many"](req, {}, persist=False)

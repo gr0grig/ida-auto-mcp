@@ -595,8 +595,30 @@ def _review_matches(candidates, item, site, indexes, *, exact_subject=False):
     return indexes[key].get((subject or None, evidence or None), ())
 
 
-def _review_preview(candidates, matches, item, site, indexes):
+def _review_preview(candidates, matches, item, site, indexes, *, expected=None, global_target=None):
     preferred = matches
+    # Evidence may have changed while the ID or target still identifies
+    # the row. Use these hints only for display after strict matching failed.
+    if not preferred and candidates and (expected or global_target):
+        if expected:
+            key = ("review_id", site, None, None, False)
+            if key not in indexes:
+                by_id = {}
+                for row in candidates:
+                    by_id.setdefault(_key(row), []).append(row)
+                indexes[key] = by_id
+            preferred = indexes[key].get(expected, ())
+        if global_target:
+            if preferred:
+                preferred = [r for r in preferred if r.get("global_ea") == global_target]
+            if not preferred:
+                key = ("preview_global", site)
+                if key not in indexes:
+                    targets = {}
+                    for row in candidates:
+                        targets.setdefault(row.get("global_ea"), []).append(row)
+                    indexes[key] = targets
+                preferred = indexes[key].get(global_target, ())
     if not preferred and item.get("subject"):
         preferred = _review_matches(candidates, {"subject": item["subject"]}, site, indexes)
     if not preferred:
@@ -794,7 +816,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             # Keep all collisions so ambiguous IDs cannot select a winner.
             expected = expected_ids[i]
             if site is not None and len(matches) >= 8 and not reconfirm_ids:
-                lookup = ("review_id", site, item.get("subject") or None, item.get("evidence") or None)
+                lookup = ("review_id", site, item.get("subject") or None, item.get("evidence") or None, exact_entries)
                 if lookup not in indexes:
                     by_id = {}
                     for candidate in matches:
@@ -815,7 +837,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             if summary_only:
                 result.append(dict(index=i, status="stale" if not matches else "ambiguous"))
                 continue
-            current = _review_preview(candidates, matches, item, site, indexes)
+            current = _review_preview(candidates, matches, item, site, indexes,
+                                      expected=expected_ids.get(i), global_target=global_targets.get(i))
             result.append(dict(index=i, status="stale" if not matches else "ambiguous",
                                ea=hex(ea), rule=rule, function=item.get("function"),
                                current=current, current_total=len(candidates)))
