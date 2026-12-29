@@ -168,7 +168,8 @@ def local_evidence(
     context_lines: Annotated[int, "First 0..10 body lines mentioning each name. Falls back to a header line for names without a body match. Text matches can be ambiguous."] = 2,
     offset: int = 0, count: int = 10, timeout_sec: int = 120,
     include_placeholders: Annotated[bool, "Also inspect saved aN/vN names and numbered arguments. protected_ids lists these saved or argument IDs for manual review."] = False,
-    detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit source lines."] = "full",
+    detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."] = "full",
+    include_code: Annotated[bool, "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."] = False,
 ) -> dict:
     """Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]
     and one-based line references for local naming. Function warnings and colored spans are unfiltered.
@@ -178,7 +179,10 @@ def local_evidence(
     if not 0 <= context_lines <= 10:
         raise IDAError("context_lines must be 0..10")
     def project(check, cf, plain):
-        return _local_rows(check, cf, plain, all_locals, context_lines, include_placeholders)
+        fields = _local_rows(check, cf, plain, all_locals, context_lines, include_placeholders)
+        if include_code:
+            fields["code"] = "\n".join(plain)
+        return fields
     page, observations = _paired(_entries(addrs), offset, count, project)
     functions = {}
     columns = ["local_id", "name", "type", "assignments", "calls", "fields", "lines"]
@@ -186,6 +190,8 @@ def local_evidence(
         columns = columns[:3 if detail == "bindings" else 4]
     for address, obs in observations.items():
         fields = obs.pop("projection")
+        if include_code:
+            fields.update(text_sha256=obs["text"], tree_digest=obs["tree"])
         # Compare complete observations before reducing the wire response.
         if detail != "full":
             fields["rows"] = [row[:len(columns)] for row in fields["rows"]]

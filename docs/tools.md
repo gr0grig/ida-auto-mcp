@@ -72,6 +72,8 @@ Use `detail="bindings"` to check IDs, names and types after edits or `detail="as
 
 Use `local_evidence(addrs=[...], context_lines=2)` to collect naming evidence. The returned columns describe each row. Line numbers index the function’s `lines` map. Use `include_placeholders=true` to include numbered arguments and saved placeholder names. Check `protected_ids` before renaming. Body references take priority over declarations. Set `all_locals=true` for arguments and named locals. Resolve ambiguous text matches against `local_id` and `local_usage` before edits.
 
+When you also need pseudocode, set `include_code=true`. Each stable function includes `code` (untagged lines joined with LF), `text_sha256` and `tree_digest` from the same two fresh passes. Use `detail="bindings", context_lines=0` to avoid duplicate context. This does not publish IMPRINT signatures or replace the input guards in `pseudocode_check`.
+
 ### metadata_snapshot
 
 Create a `py_context` and pass its ID to `metadata_snapshot(action="capture", context_id=...)`. Use `compare` after edits. `details` adds old and new values to each change. Follow `next_offset` with the returned `digest` as `expected_digest`. Capture again to advance the baseline. Reset the context to release it.

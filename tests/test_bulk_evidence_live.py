@@ -507,6 +507,15 @@ def test_compact_local_evidence_compares_hidden_fields(build):
             del reduced["lines"]
             assert page["columns"] == full["columns"][:size]
             assert page["functions"][addr] == reduced
+        import hashlib
+        combined = c.call("local_evidence", detail="bindings", include_code=True, **opts)
+        assert not combined["partial"]
+        result = combined["functions"][addr].copy()
+        code = result.pop("code")
+        assert code and hashlib.sha256(code.encode()).hexdigest() == result["text_sha256"]
+        diagnostics = c.call("pseudocode_check", addrs=addr, include_digests=True)
+        assert diagnostics["digests"] == [[addr, result.pop("text_sha256"), result.pop("tree_digest")]]
+        assert result == reduced
         reject(c, "local_evidence", addrs=addr, detail="invalid")
         c.python("""
 from ida_auto_mcp.ida_mcp import api_bulk as m

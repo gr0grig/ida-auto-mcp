@@ -4691,7 +4691,11 @@
             "assignments",
             "bindings"
           ],
-          "description": "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit source lines."
+          "description": "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."
+        },
+        "include_code": {
+          "type": "boolean",
+          "description": "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."
         }
       },
       "required": [
