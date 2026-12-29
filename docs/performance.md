@@ -35,3 +35,9 @@ instance B while instance A was busy for ~3.7 s:
 | Response time for the call to instance B | 3.41 s | **0.01 s** |
 
 [Full benchmark report with per-tool detail &rarr;](benchmark-report.md)
+
+## Review fingerprints in 1.162
+
+[Review storage](../src/ida_auto_mcp/ida_mcp/api_reviews.py) now collects the local variables used for review diagnostics during the [snapshot traversal](../src/ida_auto_mcp/ida_mcp/api_analysis.py). For name findings, that traversal also collects referenced object addresses. Each review still checks the current database, object types, references and layouts. This change introduces no persistent cache.
+
+In a headless IDA 9.5 comparison on private copies, a two-function batch of 132 local-name findings took a median 468 ms before and 453 ms after the change (12 calls per build, reversed run order). The serialized review records matched byte for byte before the version bump. A separate 17-item batch of warnings and return casts showed no speedup. Timing depends on the function mix and decompiler cost.

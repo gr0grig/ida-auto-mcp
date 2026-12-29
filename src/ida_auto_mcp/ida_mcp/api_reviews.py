@@ -84,15 +84,13 @@ def _range_digest(start, end):
     return [start, end, digest.hexdigest()]
 
 
-def _review_diagnostic(cf, state):
+def _review_diagnostic(locals_, state):
     """Distinguish changes in inferred locals without weakening review invalidation."""
-    from .utils import local_id
     bindings, guesses = [], []
-    for var in cf.get_lvars():
-        key = local_id(cf.entry_ea, var)
-        bindings.append((key, var.name, str(var.type()) if var.has_user_type else ""))
-        if not var.has_user_type:
-            guesses.append((key, str(var.type())))
+    for key, name, typ, explicit, _, _ in locals_:
+        bindings.append((key, name, typ if explicit else ""))
+        if not explicit:
+            guesses.append((key, typ))
 
     def digest(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
@@ -100,24 +98,17 @@ def _review_diagnostic(cf, state):
     return dict(explicit=digest([state, sorted(bindings)]), inferred=digest(sorted(guesses)))
 
 
-def _name_bindings(cf, state):
+def _name_bindings(locals_, object_eas, state):
     """Match only inferred-type changes, preserving storage and all other sections."""
-    from .utils import local_id
     bindings = []
     subjects = {}
-    for index, var in enumerate(cf.get_lvars()):
-        key = local_id(cf.entry_ea, var)
-        typ = str(var.type())
-        inferred = not var.has_user_type and var.width > 0
-        bindings.append((key, var.name, var.width, bool(var.is_arg_var), None if inferred else typ))
+    for index, (key, name, typ, explicit, width, argument) in enumerate(locals_):
+        inferred = not explicit and width > 0
+        bindings.append((key, name, width, argument, None if inferred else typ))
         if inferred:
-            subjects[f"lvar {index}"] = (var.name or "(unnamed)") + ": " + typ
-    objects = {}
-    for item in cf.treeitems:
-        if item.is_expr() and item.cexpr.op == hx.cot_obj:
-            ea = item.cexpr.obj_ea
-            if ea not in objects and ida_nalt.is_userti(ea):
-                objects[ea] = [ida_name.get_ea_name(ea), idc.get_type(ea)]
+            subjects[f"lvar {index}"] = (name or "(unnamed)") + ": " + typ
+    objects = {ea: [ida_name.get_ea_name(ea), idc.get_type(ea)]
+               for ea in object_eas if ida_nalt.is_userti(ea)}
     sections = dict(state[-1], locals=bindings, explicit_objects=objects)
     stable = hashlib.sha256(json.dumps(state[:-1] + [sections], sort_keys=True).encode()).hexdigest()
     return stable, subjects
@@ -285,14 +276,17 @@ def _entity(ea, detailed, cache, legacy=False):
             cf = None
         if cf:
             cf.get_pseudocode()
+            locals_ = None if legacy else []
+            need_names = not legacy and ("name_entries" not in cache or start in cache["name_entries"])
+            objects = {} if need_names else None
+            sections = _snapshot_function(cf, {}, explicit_callees=not legacy,
+                                          review_locals=locals_, review_objects=objects)
             if not legacy:
-                cache[("diagnostic", start)] = _review_diagnostic(cf, state)
-            sections = _snapshot_function(cf, {}, explicit_callees=not legacy)
+                cache["diagnostic", start] = _review_diagnostic(locals_, state)
             state.append({k: hashlib.sha256(v).hexdigest() for k, v in sections.items()
                           if legacy or k != "pseudocode"})
-            if not legacy:
-                if "name_entries" not in cache or start in cache["name_entries"]:
-                    cache["bindings", start] = _name_bindings(cf, state)
+            if need_names:
+                cache["bindings", start] = _name_bindings(locals_, objects, state)
             prior = cache.get(("prior_arrays", start))
             if prior and not legacy:
                 variant = _previous_array_view(cf, sections["locals"], state, prior)

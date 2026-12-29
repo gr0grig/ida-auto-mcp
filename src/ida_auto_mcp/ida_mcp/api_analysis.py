@@ -1687,23 +1687,32 @@ def _referenced_layout(tif, cache):
     return name, cache[name]
 
 
-def _snapshot_function(cf, layout_cache, *, explicit_callees=False):
+def _snapshot_function(cf, layout_cache, *, explicit_callees=False, review_locals=None, review_objects=None):
     from .utils import local_id
 
     layouts = {}
     locals_ = {}
     calls = {}
     for var in cf.get_lvars():
-        locals_.setdefault(local_id(cf.entry_ea, var), []).append({
-            "name": var.name, "type": str(var.type()), "definition": hex(var.defea),
-            "user_type": var.has_user_type})
-        layout = _referenced_layout(var.type(), layout_cache)
+        key = local_id(cf.entry_ea, var)
+        tif = var.type()
+        name, typ, explicit = var.name, str(tif), var.has_user_type
+        locals_.setdefault(key, []).append({
+            "name": name, "type": typ, "definition": hex(var.defea),
+            "user_type": explicit})
+        # Keep ctree order and duplicate storage IDs. Never retain SDK wrappers.
+        if review_locals is not None:
+            width, argument = (var.width, bool(var.is_arg_var)) if review_objects is not None else (None, None)
+            review_locals.append((key, name, typ, explicit, width, argument))
+        layout = _referenced_layout(tif, layout_cache)
         if layout:
             layouts[layout[0]] = layout[1]
     for item in cf.treeitems:
         if not item.is_expr():
             continue
         expr = item.cexpr
+        if review_objects is not None and expr.op == ida_hexrays.cot_obj:
+            review_objects.setdefault(expr.obj_ea, None)
         # The GUI gives a literal zero the contextual pointer type. IDA
         # Library can leave it as int. A null literal alone does not use a
         # pointee layout. Keep real casts, variables and all other accesses.

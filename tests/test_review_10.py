@@ -675,21 +675,29 @@ def test_new_name_signatures_bind_storage_and_explicit_dependencies(monkeypatch)
     pkg = "ida_auto_mcp.ida_mcp"
     monkeypatch.setitem(sys.modules, pkg + ".utils", Obj(local_id=lambda ea, v: v.slot))
     env = dict(__package__=pkg, hashlib=hashlib, json=json)
+    hx = Obj(cot_obj=1, cot_num=2, cot_ptr=3, cot_idx=4, cot_memptr=5, cot_call=6)
+    env.update(ida_hexrays=hx, _pack_snapshot=lambda value: value,
+               _function_warnings=lambda cf: [], _referenced_layout=lambda typ, _: None)
+    snapshot = _worker_function("api_analysis.py", "_snapshot_function", env)
     bind = _worker_function("api_reviews.py", "_name_bindings", env)
     sign = _worker_function("api_reviews.py", "_name_signature", env)
     def signature(typ, *, explicit=False, width=8, slot=2, name="v6", calls="c",
                   layout="l", refs="r", source="bytes", status="defect", warning="w", arg=False, global_type="void *"):
         var = Obj(slot=slot, name=name, type=lambda: typ, has_user_type=explicit, width=width, is_arg_var=False)
         param = Obj(slot=1, name="a1", type=lambda: "int", has_user_type=True, width=4, is_arg_var=True)
-        cf = Obj(entry_ea=16, get_lvars=lambda: [param, var],
-                 treeitems=[Obj(is_expr=lambda: True, cexpr=Obj(op=1, obj_ea=0x4000))])
+        param.defea = var.defea = 16
+        cf = Obj(entry_ea=16, type="void ()", get_lvars=lambda: [param, var],
+                 treeitems=[Obj(is_expr=lambda: True, cexpr=Obj(op=1, type="int", obj_ea=0x4000))])
+        locals_, objects = [], {}
+        snapshot(cf, {}, explicit_callees=True, review_locals=locals_, review_objects=objects)
+        assert list(objects) == [0x4000]
         env.update(hx=Obj(cot_obj=1), ida_nalt=Obj(is_userti=lambda ea: True),
                    ida_name=Obj(get_ea_name=lambda ea: "g"), idc=Obj(get_type=lambda ea: global_type))
         state = [source, dict(locals=typ, calls=calls, layouts=layout, warnings=warning, prototype="sig")]
         row = dict(function="0x10", ea="0x12", rule="argument_name" if arg else "local_name",
                    status=status, subject="lvar 0" if arg else "lvar 1", evidence="a1: int" if arg else name + ": " + typ)
         parts = {"entity:0x10": typ, "entity:0x12": typ, "evidence": [row["evidence"], status], "references:0x10": refs}
-        return sign(row, parts, {("bindings", 16): bind(cf, state)})
+        return sign(row, parts, {("bindings", 16): bind(locals_, objects, state)})
     for arg in (True, False):
         before = signature("void *", arg=arg)
         assert before and before == signature("__int64", arg=arg)
@@ -1209,3 +1217,37 @@ def test_mixed_register_plan_rejects_overlapping_and_split_stack_slots():
     variables.pop()
     variables[-1].is_split_var = lambda: True
     assert bind(10, cf, keys) == ({}, None)
+
+
+def test_review_single_pass_preserves_order_duplicate_slots_and_diagnostics(monkeypatch):
+    import hashlib
+    import json
+    import sys
+    from types import SimpleNamespace as Obj
+    from unittest.mock import Mock
+    pkg = "ida_auto_mcp.ida_mcp"
+    local_id = Mock(return_value="same")
+    monkeypatch.setitem(sys.modules, pkg + ".utils", Obj(local_id=local_id))
+    hx = Obj(cot_obj=1, cot_num=2, cot_ptr=3, cot_idx=4, cot_memptr=5, cot_call=6)
+    env = dict(__package__=pkg, ida_hexrays=hx, hashlib=hashlib, json=json,
+               _pack_snapshot=lambda value: value, _function_warnings=lambda cf: [],
+               _referenced_layout=lambda typ, _: None)
+    snapshot = _worker_function("api_analysis.py", "_snapshot_function", env)
+    diagnostic = _worker_function("api_reviews.py", "_review_diagnostic", env)
+    a = Obj(name="arg", type=Mock(return_value="int"), defea=10, has_user_type=True, width=4, is_arg_var=True)
+    b = Obj(name="", type=Mock(return_value="char"), defea=11, has_user_type=False, width=1, is_arg_var=False)
+    obj = Obj(is_expr=Mock(return_value=True), cexpr=Obj(op=1, obj_ea=32, type="int"))
+    cf = Obj(type="void ()", entry_ea=8, treeitems=[obj, obj], get_lvars=Mock(return_value=[a, b]))
+    rows, objects = [], {}
+    sections = snapshot(cf, {}, explicit_callees=True, review_locals=rows, review_objects=objects)
+    assert rows == [("same", "arg", "int", True, 4, True), ("same", "", "char", False, 1, False)]
+    assert list(objects) == [32]
+    assert [v["definition"] for v in sections["locals"]["same"]] == ["0xa", "0xb"]
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
+    assert diagnostic(rows, ["state"]) == {
+        "explicit": digest([["state"], [("same", "", ""), ("same", "arg", "int")]]),
+        "inferred": digest([("same", "char")])}
+    assert local_id.call_count == obj.is_expr.call_count == 2
+    for func in (cf.get_lvars, a.type, b.type):
+        func.assert_called_once_with()
