@@ -113,12 +113,13 @@ def _local_rows(check, cf, plain, all_locals, context_lines, include_placeholder
                 todo.extend(_children(node))
         return found
 
+    updates = (hx.cot_preinc, hx.cot_predec, hx.cot_postinc, hx.cot_postdec)
     for item in cf.treeitems:
         check()
         if not item.is_expr():
             continue
         expr = item.cexpr
-        if hx.cot_asg <= item.op <= hx.cot_asgumod and expr.x.op == hx.cot_var:
+        if (hx.cot_asg <= item.op <= hx.cot_asgumod or item.op in updates) and expr.x.op == hx.cot_var:
             row = variables.get(expr.x.v.idx)
             if row:
                 row[3].append(render(expr.y if item.op == hx.cot_asg else expr))

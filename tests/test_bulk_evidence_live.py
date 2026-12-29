@@ -57,7 +57,8 @@ def test_local_evidence(build, tmp_path):
         script = PAIRED.replace("return text,warnings,red,overlaps,tree,locals_", """
     assignments={}
     for item in cf.treeitems:
-        if h.cot_asg <= item.op <= h.cot_asgumod and item.cexpr.x.op==h.cot_var:
+        if (h.cot_asg <= item.op <= h.cot_asgumod or item.op in (
+                h.cot_preinc,h.cot_predec,h.cot_postinc,h.cot_postdec)) and item.cexpr.x.op==h.cot_var:
             e=item.cexpr
             expr=e.y if item.op==h.cot_asg else e
             assignments.setdefault(locals_[e.x.v.idx][2],[]).append(l.tag_remove(expr.print1(cf)))
@@ -641,3 +642,30 @@ h.mark_cfunc_dirty({ea})
         assert c.call("idb_save", path=str(saved), verify_decompilation="sample", timeout_sec=120)["ok"]
     with live_session(saved, load_exports=False) as copy:
         assert audit(copy) == (proto, local)
+
+
+def test_local_evidence_increment_decrement(build, tmp_path):
+    source = tmp_path / "counters.c"
+    source.write_text(
+        "__declspec(dllexport) int counters(int *p, int n) { int sum=0; "
+        "while (n>0) { sum += *p++; --n; } return sum; }", encoding="ascii")
+    with live_session(build(str(source), optimization="/Od")) as c:
+        addr = c.exports["counters"]
+        observed = json.loads(c.python(f"""
+import ida_hexrays as h, ida_lines, json
+cf=h.decompile({addr}, flags=h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+out=[]
+for it in cf.treeitems:
+    if it.op in (h.cot_preinc,h.cot_predec,h.cot_postinc,h.cot_postdec) and it.cexpr.x.op==h.cot_var:
+        e=it.cexpr
+        out.append([cf.get_lvars()[e.x.v.idx].name,ida_lines.tag_remove(e.print1(cf))])
+print(json.dumps(out))
+"""))
+        assert any("++" in op for _, op in observed) and any("--" in op for _, op in observed)
+        for detail in ("full", "assignments"):
+            page = c.call("local_evidence", addrs=addr, all_locals=True, detail=detail, max_output_chars=0)
+            assert not page["partial"]
+            rows = page["functions"][addr]["rows"]
+            for name, operation in observed:
+                assert sum(r[3].count(operation) for r in rows if r[1] == name) == 1, observed
