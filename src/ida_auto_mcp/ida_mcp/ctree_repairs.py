@@ -40,6 +40,7 @@ def _storage(ea, create=False):
 _RECORD_FIELDS = {
     "indexes": {"local": str, "width": int, "count": int},
     "movd_zext": {},
+    "register_copy": {},
     "stream64": {},
     "low_byte": {},
     "separate": {"load": str, "second": str, "width": int},
@@ -567,6 +568,43 @@ def _extend_movd(ins):
     ins.iprops |= h.IPROP_DONT_PROP
 
 
+def register_copy(site):
+    """Only plain x64 register copies. Preserve native zero-extension."""
+    import ida_ida
+    import ida_idp
+
+    ins = ida_ua.insn_t()
+    if (ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_64bit()
+            or not ida_bytes.is_code(ida_bytes.get_flags(site))
+            or not ida_ua.decode_insn(ins, site) or ins.get_canon_mnem() != "mov"):
+        return False
+    dst, src = ins.ops[0], ins.ops[1]
+    allowed = {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp",
+               "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"}
+    return dst.reg != src.reg and all(
+        op.type == ida_ua.o_reg and ida_ua.get_dtype_size(op.dtype) == 4
+        and (ida_idp.get_reg_name(op.reg, 4) or "").lower() in allowed for op in (dst, src)
+    )
+
+
+def copy_assignment(cf, record):
+    ea = int(record["site"], 0)
+    if not register_copy(ea):
+        return
+    assignments = [x.cexpr for x in cf.treeitems if x.ea == ea and x.op == h.cot_asg]
+    if len(assignments) == 1:
+        expr = assignments[0]
+        if expr.x.op != h.cot_var or expr.x.type.get_size() not in (4, 8):
+            return
+        var = cf.get_lvars()[expr.x.v.idx]
+        ins = ida_ua.insn_t()
+        if (ida_ua.decode_insn(ins, ea) and var.is_reg_var()
+                and var.location.reg1() == h.reg2mreg(ins.ops[0].reg)
+                and any(i.op == h.cot_var and i.cexpr.v.idx == expr.x.v.idx
+                        and i.index > expr.x.index and i.ea != ea for i in cf.treeitems)):
+            return [expr.dstr()]
+
+
 def _separate_loads(mba):
     entry = mba.entry_ea
     edits = _read(entry)
@@ -574,16 +612,18 @@ def _separate_loads(mba):
     streams = edits.get("stream64", {})
     tails = set(edits.get("low_byte", {}))
     extensions = {int(key, 0) for key in edits.get("movd_zext", {})}
-    if (records or streams or tails or extensions) and edits["digest"] != _digest(entry):
-        records, streams, tails, extensions = {}, {}, set(), set()
+    copies = {int(key, 0) for key in edits.get("register_copy", {})}
+    if (records or streams or tails or extensions or copies) and edits["digest"] != _digest(entry):
+        records, streams, tails, extensions, copies = {}, {}, set(), set(), set()
     preview = _store_preview.get(entry)
-    if not records and not streams and not tails and not extensions and not preview:
+    if not records and not streams and not tails and not extensions and not copies and not preview:
         return
     loads = {int(r["load"], 0): r for r in records.values()}
     stream_sites = {int(key, 0) for key in streams}
     if preview:
         loads.update({int(r["load"], 0): r for r in preview if "load" in r})
-        stream_sites.update(int(r["site"], 0) for r in preview if "load" not in r and not r.get("low_byte") and not r.get("movd_zext"))
+        stream_sites.update(int(r["site"], 0) for r in preview if "load" not in r and not r.get("low_byte") and not r.get("movd_zext") and not r.get("register_copy"))
+        copies.update(int(r["site"], 0) for r in preview if r.get("register_copy"))
         extensions.update(int(r["site"], 0) for r in preview if r.get("movd_zext"))
         tails.update(r["site"] for r in preview if r.get("low_byte"))
     if len(tails) == 1:
@@ -591,6 +631,9 @@ def _separate_loads(mba):
     for i in range(mba.qty):
         ins = mba.get_mblock(i).head
         while ins:
+            if (ins.ea in copies and ins.opcode == h.m_xdu
+                    and ins.d.size == 8 and ins.l.size == 4 and register_copy(ins.ea)):
+                ins.iprops |= h.IPROP_DONT_PROP
             if ins.ea in extensions:
                 _extend_movd(ins)
             if ins.ea in stream_sites:
@@ -650,6 +693,9 @@ def status(ea):
             for key, record in edits.get("low_byte", {}).items():
                 if byte_assignment(cf, record):
                     seen.add(("low_byte", key))
+            for key, record in edits.get("register_copy", {}).items():
+                if copy_assignment(cf, record):
+                    seen.add(("register_copy", key))
             for key, record in edits.get("movd_zext", {}).items():
                 if movd_assignment(cf, record):
                     seen.add(("movd_zext", key))

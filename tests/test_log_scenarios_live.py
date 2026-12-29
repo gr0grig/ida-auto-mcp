@@ -1533,3 +1533,50 @@ data = json.loads(node.getblob(0, "R"))
 assert data.pop({key!r})["note"] == {note!r}
 assert data == {{f"{{i:032x}}": {{"note": "Сохранить", "related": [i]}} for i in range(769)}}
 """)
+
+
+
+def test_separate_register_copy_preview_persistence_and_undo(build, tmp_path):
+    source = tmp_path / "copy.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 4096, "regcopy", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Save requested byte count across a callback, then compare it to the result.
+code = bytes.fromhex("53 48 83 ec 20 4c 89 c0 41 89 d0 8b 11 41 29 d0 44 8b 49 04 41 01 d1 "
+                     "44 89 c3 48 01 ca ff d0 48 39 d8 0f 94 c0 48 83 c4 20 5b c3")
+ida_bytes.put_bytes(start, code)
+pos = start
+while pos < start + len(code):
+    size = ida_ua.create_insn(pos)
+    assert size > 0
+    pos += size
+assert ida_funcs.add_func(start, pos) and idc.SetType(start, "bool readSpan(unsigned int *p, unsigned int size, unsigned __int64 (*cb)(void *, void *, unsigned __int64, unsigned int));")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, sites=["0x30000017"], mode="register_copy")
+        original = c.call("decompile", addr=addr)["code"]
+        assert "== (unsigned int)cb" in original
+        for sites in (["0x3000000d"], ["0x30000017"] * 2, ["0x30000018"]):
+            bad = c.server.router.route_request("tools/call", {"name": "separate_stores",
+                "arguments": dict(opts, sites=sites, instance_id=c.instance, preview=False)})
+            assert bad["isError"] and "Internal Error" not in str(bad)
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and c.call("decompile", addr=addr)["code"] == original
+        saved = c.call("separate_stores", **opts, preview=False)
+        assert saved["applied"] and saved["rows"] == preview["rows"]
+        assert c.call("separate_stores", **opts)["unchanged"]
+        updated = c.call("decompile", addr=addr)["code"]
+        binding = saved["rows"][0]["assignments"][0].split(" = ")[0]
+        assert "== " + binding + ";" in updated and "size -" in updated
+        assert "(unsigned int)cb" not in updated and "LODWORD" not in updated
+        assert not c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == original

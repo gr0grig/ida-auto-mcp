@@ -2700,9 +2700,9 @@ def repair_pointer_index(
 def separate_stores(
     addr: str, sites: list[str], preview: bool = True,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
-    mode: Annotated[str, "pairs, stream64, low_byte or movd_zext"] = "pairs",
+    mode: Annotated[str, "pairs, stream64, low_byte, register_copy or movd_zext"] = "pairs",
 ) -> dict:
-    """Preview or persist x86/x64 store corrections. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
+    """Preview or persist x86/x64 store corrections. Use mode=register_copy on an x64 MOV between distinct 32-bit general registers to keep a folded copy as a local assignment. Check the preview and rescan for uninitialized locals. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
     from . import ctree_repairs as repairs
     from .api_formats import _undoable
 
@@ -2715,6 +2715,14 @@ def separate_stores(
     if mode == "pairs":
         records = [_store_pair(func, parse_address(s)) for s in sites]
         check = repairs.separated
+    elif mode == "register_copy":
+        records = []
+        for s in sites:
+            site = parse_address(s)
+            if not ida_funcs.func_contains(func, site) or not repairs.register_copy(site):
+                raise IDAError(f"Expected an x64 register-to-register MOV of distinct 32-bit registers at {s}")
+            records.append(dict(site=hex(site), register_copy=True))
+        check = repairs.copy_assignment
     elif mode == "movd_zext":
         records = []
         for s in sites:
@@ -2741,13 +2749,16 @@ def separate_stores(
         records = [dict(site=hex(site), low_byte=True)]
         check = repairs.byte_assignment
     else:
-        raise IDAError("Expected pairs, stream64, low_byte or movd_zext")
+        raise IDAError("Expected pairs, stream64, low_byte, register_copy or movd_zext")
     if len({r["site"] for r in records}) != len(records):
         raise IDAError("Duplicate store site")
     before = _tree(ea)
     pending = []
     for row in records:
         if check(before, row):
+            continue
+        if mode == "register_copy":
+            pending.append(row)
             continue
         if mode == "movd_zext":
             if not any(x.op == hx.cot_asg and x.ea == int(row["site"], 0)

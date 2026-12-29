@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.189
+Version: v1.190
 
 ## Store width and byte lifetimes
 
@@ -26,6 +26,8 @@ When a local no longer matches `expected_type`, `set_type` rejects the edit and 
 When Hex-Rays extends a byte array into unused frame space, `set_type` accepts a local edit with `expected_type` and `stack_tail_gap` equal to the exact number of unused trailing bytes. Verify all indexed accesses and lengths passed to callees before declaring a gap. This check can reject direct references but cannot infer dynamic bounds. Preview first. The operation checks the fresh local, the physical frame member and the gap. It rejects overlapping bindings and mismatched sizes. See the [stack array test](../../../tests/test_recovery_gaps.py).
 
 For x86 low-bit AND masks, `register_evidence(conditions=[...])` reports `bounded_mask` when every known incoming edge directly checks an unsigned bound on the same register at the same or greater width. Unmatched edges remain unresolved. `decomp_scan` includes the comparisons and branches in optimized-away warnings, which still require review. See the [join and bypass tests](../../../tests/test_recovery_gaps.py).
+
+Use `separate_stores(mode="register_copy")` at an x64 MOV between distinct 32-bit general registers when a folded copy loses the value saved across a call. Preview checks for a local assignment at the exact site and another reference to the destination register's local. Verify the expression against the machine code and rescan for uninitialized locals. The [repair hook](../../../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) prevents propagation of the zero extension without replacing the instruction. Apply with `preview=false` and keep the plugin installed on reopen. [Live tests](../../../tests/test_log_scenarios_live.py) cover an indirect call, invalid sites, preview, status and undo.
 
 Use `separate_stores(mode="movd_zext")` at a reported x64 MOVD/VMOVD register transfer or MOVMSKPS/VMOVMSKPS mask extraction when Hex-Rays leaves the upper half of the destination live in a LODWORD assignment. The plugin checks for an unsigned 32-bit source assigned to a separate 64-bit local. A mask extraction also requires a matching movemask helper before and after the change. An inline assembly instruction without that lifted assignment (observed on 9.2) is rejected. Preview before applying and keep the plugin installed on reopen.
 
