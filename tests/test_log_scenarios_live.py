@@ -247,6 +247,11 @@ for i in range(170):
         reject(function_items=stale)
         reject(function_items=items, verbose=True, failures_only=True)
         reject(function_items=stale, failures_only=True)
+        reject(function_items=stale, summary_only=True)
+        reject(function_items=items, summary_only=True, verbose=True)
+        reject(function_items=items, summary_only=True, failures_only=True)
+        reject(function_items=[items[0], dict(items[1], related_addrs=[1, True])],
+               partial=True, summary_only=True)
         reject(function_items=items + items[:1])
         assert not any(row.get("review_state") == "reviewed" for row in scan())
         partial = c.call("review_batch", function_items=stale, partial=True, max_output_chars=0)
@@ -254,6 +259,8 @@ for i in range(170):
         compact = c.call("review_batch", function_items=stale, partial=True, failures_only=True, max_output_chars=0)
         assert compact == dict(saved=169, skipped=1, total=170, reviews=[partial["reviews"][-1]])
         assert compact["reviews"][0]["index"] == 169
+        brief = c.call("review_batch", groups=groups(stale), partial=True, summary_only=True)
+        assert brief == dict(saved=169, skipped=1, total=170, skipped_indices={"stale": [169]})
         assert c.call("review_batch", groups=groups(stale), partial=True, failures_only=True) == compact
         ok = c.call("review_batch", function_items=items, failures_only=True)
         assert ok == dict(saved=170, skipped=0, total=170, reviews=[])
@@ -1864,11 +1871,16 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
                        failures_only=True, max_output_chars=256)
         assert dense["saved"] == 0 and dense["skipped"] == 500 and dense["cache_id"]
         assert dense["skipped_ranges"] == {"stale": [[0, 499]]}
+        brief = c.call("review_batch", function_items=stale * 50, partial=True,
+                       summary_only=True, max_output_chars=256)
+        assert brief["skipped_ranges"] == dense["skipped_ranges"] and brief["cache_id"]
         valid = [dict(r, note="Checked argument") for r in rows[:8]]
         short = c.call("review_batch", items=[*valid, valid[0], stale[9]], partial=True,
                        verbose=True, max_output_chars=512)
         assert short["truncated"] and short["cache_id"] and short["saved"] == 8
         assert short["skipped_indices"] == {"duplicate": [8], "stale": [9]}
+        brief = c.call("review_batch", items=[*valid, valid[0], stale[9]], partial=True, summary_only=True)
+        assert brief == dict(saved=8, skipped=2, total=10, skipped_indices=short["skipped_indices"])
         assert len(c.scan(addrs=addr, kinds="argument_name")["findings"]) == 2
 
 

@@ -6575,7 +6575,7 @@
   },
   {
     "name": "review_batch",
-    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing.",
+    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Invalid requests abort before writing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6678,6 +6678,10 @@
           "minItems": 1,
           "maxItems": 100,
           "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For repeated evidence use {function,rule,match:[subject,evidence],rows} with [ea,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Each row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."
+        },
+        "summary_only": {
+          "type": "boolean",
+          "description": "Return totals and skipped_indices grouped by reason instead of reviews. No IDs or evidence. Validation is unchanged. Incompatible with verbose and failures_only."
         }
       },
       "required": []

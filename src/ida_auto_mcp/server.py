@@ -269,6 +269,19 @@ def _index_ranges(indices):
     return ranges
 
 
+def _add_skipped_summary(summary, skipped, limit):
+    if skipped:
+        summary["skipped_indices"] = skipped
+        if len(_json_text(summary)) > limit:
+            del summary["skipped_indices"]
+            summary["skipped_ranges"] = {s: _index_ranges(ii) for s, ii in skipped.items()}
+            if len(_json_text(summary)) > limit:
+                del summary["skipped_ranges"]
+                summary["skipped_counts"] = {s: len(ii) for s, ii in skipped.items()}
+                if len(_json_text(summary)) > limit:
+                    del summary["skipped_counts"]
+
+
 def _write_summary(name, value, limit, cache_id):
     """Keep write outcomes parseable even when a single detail exceeds the budget."""
     rows = value.get("result") if isinstance(value, dict) else value
@@ -383,6 +396,8 @@ def _write_summary(name, value, limit, cache_id):
         return None
     summary = {k: v for k, v in value.items() if isinstance(v, (bool, int)) or k in ("status", "undo_token")}
     summary.update(meta)
+    if name == "review_batch" and isinstance(value.get("skipped_indices"), dict):
+        _add_skipped_summary(summary, value["skipped_indices"], limit)
     for k, rows in value.items():
         if isinstance(rows, list):
             summary[k + "_total"] = len(rows)
@@ -394,16 +409,7 @@ def _write_summary(name, value, limit, cache_id):
                     if (isinstance(row, dict) and isinstance(row.get("index"), int)
                             and row.get("status") in ("stale", "ambiguous", "duplicate")):
                         skipped.setdefault(row["status"], []).append(row["index"])
-                if skipped:
-                    summary["skipped_indices"] = skipped
-                    if len(_json_text(summary)) > limit:
-                        del summary["skipped_indices"]
-                        summary["skipped_ranges"] = {s: _index_ranges(ii) for s, ii in skipped.items()}
-                        if len(_json_text(summary)) > limit:
-                            del summary["skipped_ranges"]
-                            summary["skipped_counts"] = {s: len(ii) for s, ii in skipped.items()}
-                            if len(_json_text(summary)) > limit:
-                                del summary["skipped_counts"]
+                _add_skipped_summary(summary, skipped, limit)
             if k == "local":
                 summary["unsynced"] = sum(isinstance(r, dict) and r.get("prototype_synced") is False for r in rows)
             budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
