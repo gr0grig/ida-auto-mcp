@@ -7223,8 +7223,18 @@
       "type": "object",
       "properties": {
         "addr": {
-          "type": "string",
-          "description": "Instruction address of the ctree literal"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "One instruction address. For inspect only, pass 1..128 distinct addresses in one function for a single fresh decompilation. Returns function and ordered results with addr and literals."
         },
         "operand": {
           "type": "integer",

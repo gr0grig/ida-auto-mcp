@@ -635,6 +635,16 @@ def test_shared_literal_reports_distinct_uses(build):
         assert len({r["call_addr"] for r in calls}) == 1
         assert any("comparison" in r and "statement_addr" in r for r in before)
         assert {r["value"] for r in before} == {"0x100"}
+        batch = c.call("set_pseudocode_constant", addr=[site, addr], operand=1)
+        assert batch["function"] == addr
+        assert batch["results"] == [dict(addr=site, literals=before), dict(addr=addr, literals=[])]
+        for sites, action in (([], "inspect"), ([addr, site] * 65, "inspect"),
+                              ([site, site], "inspect"), ([site], "apply"),
+                              ([site], "clear"), ([site], "preview")):
+            reply = c.server.router.route_request("tools/call", {"name": "set_pseudocode_constant",
+                "arguments": dict(args, addr=sites, action=action, instance_id=c.instance)})
+            assert reply["isError"], reply
+        assert c.call("set_pseudocode_constant", **args)["literals"] == before
         preview = c.call("set_pseudocode_constant", action="preview", **args)
         assert len(preview["literals"]) == len(before)
         assert c.call("set_pseudocode_constant", action="inspect", **args)["literals"] == before
@@ -1030,3 +1040,11 @@ print(hex(sw.ea))
         result = c.call("preview_switch_enum", addr=site, enum_name="WideCodes")
         cases = {int(row["value"], 16): row for row in result["cases"] if "value" in row}
         assert cases[0x280000003]["residual_bits"] == "0x280000003"
+
+
+def test_constant_inspect_rejects_mixed_function_entries(build):
+    with live_session(build("decomp_callsite")) as c:
+        sites = [c.exports[name] for name in ("one_value", "three_values")]
+        reply = c.server.router.route_request("tools/call", {"name": "set_pseudocode_constant",
+            "arguments": dict(addr=sites, action="inspect", instance_id=c.instance)})
+        assert reply["isError"] and "one function" in str(reply), reply

@@ -414,16 +414,26 @@ def _switch_result(ea, enum_name, before, cases, compact):
 
 
 def _literals(cf, ea, operand):
+    return _literal_sites(cf, [ea], operand)[ea]
+
+
+def _literal_sites(cf, sites, operand):
+    indices = {ea: [] for ea in sites}
+    for item in cf.treeitems:
+        if item.op == hx.cot_num and item.ea in indices:
+            indices[item.ea].append(item.index)
+    return {ea: _render_literals(cf, positions, operand) for ea, positions in indices.items()}
+
+
+def _render_literals(cf, positions, operand):
     result = []
     items = []
-    for item in cf.treeitems:
-        if item.op != hx.cot_num or item.ea != ea:
-            continue
-        expr = item.cexpr
+    for index in positions:
+        expr = cf.treeitems[index].cexpr
         number = expr.n
         op = ord(number.nf.opnum)
         if operand < 0 or operand == op:
-            items.append(item.index)
+            items.append(index)
             result.append({"operand": op, "value": hex(expr.numval()),
                            "label": ida_lines.tag_remove(number._print(expr.type))})
     uses = Counter(row["operand"] for row in result)
@@ -471,7 +481,7 @@ def _saved_number_format(formats, key):
 @tool
 @idasync
 def set_pseudocode_constant(
-    addr: Annotated[str, "Instruction address of the ctree literal"],
+    addr: Annotated[str | list[str], "One instruction address. For inspect only, pass 1..128 distinct addresses in one function for a single fresh decompilation. Returns function and ordered results with addr and literals."],
     operand: Annotated[int, "Hex-Rays operand number; inspect lists available operands"] = -1,
     enum_name: Annotated[str, "Name of the IDB enum"] = "",
     member: Annotated[str, "Exact enum member or | separated bitmask members to display"] = "",
@@ -479,6 +489,20 @@ def set_pseudocode_constant(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
     """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. For multiple uses of one operand, including equal values, inspect reports the enclosing comparison, statement_addr, call_addr and zero-based call_argument_index where available. One number format applies to every use. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. The changed flag reports changes to the saved format even when the displayed text stays the same. Preview shows the diff and restores the previous format."""
+    if isinstance(addr, list):
+        if action != "inspect" or not 1 <= len(addr) <= 128:
+            raise IDAError("Address lists require inspect and 1..128 instructions")
+        if any(not isinstance(value, str) or not value.strip() for value in addr):
+            raise IDAError("Expected instruction address strings")
+        instructions = [_instruction(value) for value in addr]
+        entry = instructions[0][1]
+        sites = [ea for ea, _, _ in instructions]
+        if len(set(sites)) != len(sites) or any(owner != entry for _, owner, _ in instructions):
+            raise IDAError("Expected distinct instructions in one function")
+        rows = _literal_sites(_fresh(entry), sites, operand)
+        return {"function": hex(entry), "results": [
+            {"addr": hex(ea), "literals": rows[ea]} for ea in sites
+        ]}
     ea, entry, _ = _instruction(addr)
     cf = _fresh(entry)
     before = _literals(cf, ea, operand)
