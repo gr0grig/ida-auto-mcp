@@ -772,7 +772,7 @@ def split_stack_local(
     cf.get_pseudocode()
     ea, site = cf.entry_ea, parse_address(at)
     func = ida_funcs.get_func(ea)
-    if not func or not ida_funcs.func_contains(func, site) or not ida_bytes.is_code(ida_bytes.get_flags(site)):
+    if not func or not compat.function_contains(func, site) or not ida_bytes.is_code(ida_bytes.get_flags(site)):
         raise IDAError("Expected an instruction head in the selected function")
     locations = {local_id(ea, v): v for v in cf.get_lvars()}
     var = locations.get(local)
@@ -784,7 +784,7 @@ def split_stack_local(
     anchor = None
     if original_at:
         anchor = parse_address(original_at)
-        if anchor == site or not ida_funcs.func_contains(func, anchor) or not ida_bytes.is_code(ida_bytes.get_flags(anchor)):
+        if anchor == site or not compat.function_contains(func, anchor) or not ida_bytes.is_code(ida_bytes.get_flags(anchor)):
             raise IDAError("original_at must be a distinct instruction head in this function")
         first, _ = _assigned_stack_local(cf, anchor)
         if local_id(ea, first) != local:
@@ -1314,7 +1314,7 @@ def _shared_call_site(func, jump):
         return None
     pc = jump.ops[0].addr
     insn = ida_ua.insn_t()
-    while ida_funcs.func_contains(func, pc) and ida_bytes.is_code(ida_bytes.get_flags(pc)):
+    while compat.function_contains(func, pc) and ida_bytes.is_code(ida_bytes.get_flags(pc)):
         size = ida_ua.decode_insn(insn, pc)
         if not size:
             return None

@@ -203,7 +203,7 @@ class TestGetFunction:
         fn.end_ea = 0x401080
         fn.get_name.return_value = "sub_401000"
         utils.idaapi.get_func.return_value = fn
-        utils.ida_funcs.calc_func_size.return_value = 0xA0
+        utils.compat.function_size.return_value = 0xA0
 
         result = get_function(0x401034)  # address inside the function body
 

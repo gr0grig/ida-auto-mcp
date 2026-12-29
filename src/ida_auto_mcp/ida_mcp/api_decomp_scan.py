@@ -628,7 +628,7 @@ def _zero_byte_store_source(func, ea, var):
     after_jnz = False
     for _ in range(12):
         prev = ida_bytes.prev_head(ea, func.start_ea)
-        if (prev == BAD or not ida_funcs.func_contains(func, prev)
+        if (prev == BAD or not compat.function_contains(func, prev)
                 or list(idautils.CodeRefsTo(ea, True)) != [prev]
                 or ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHLPAD)
                 or not ida_ua.decode_insn(insn, prev) or prev + insn.size != ea):
@@ -698,7 +698,7 @@ def _popped_x87_control_word(func, cf, warning, locals_):
     for _ in range(2):
         prev = ida_bytes.prev_head(ea, func.start_ea)
         insn = ida_ua.insn_t()
-        if (prev == BAD or not ida_funcs.func_contains(func, prev)
+        if (prev == BAD or not compat.function_contains(func, prev)
                 or not ida_ua.decode_insn(insn, prev) or prev + insn.size != ea
                 or list(idautils.CodeRefsTo(ea, True)) != [prev]
                 or ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHLPAD)):
@@ -745,7 +745,7 @@ def _isolated_epilogue_after_noreturn(block, func):
         return False
     call_ea = ida_bytes.prev_head(start, 0)
     insn = ida_ua.insn_t()
-    if (call_ea == BAD or not ida_funcs.func_contains(func, call_ea)
+    if (call_ea == BAD or not compat.function_contains(func, call_ea)
             or not ida_ua.decode_insn(insn, call_ea) or call_ea + insn.size != start
             or not ida_idp.is_call_insn(insn) or insn.ops[0].type != ida_ua.o_near):
         return False
@@ -914,7 +914,7 @@ def _array_end_reference(cast, parent, func, cf, endpoint=None):
             "jz", "jnz", "je", "jne", "ja", "jae", "jb", "jbe", "jg", "jge", "jl", "jle",
         }:
             pred = ida_bytes.prev_head(ea, 0)
-            if (pred == BAD or not ida_funcs.func_contains(func, pred)
+            if (pred == BAD or not compat.function_contains(func, pred)
                     or set(idautils.CodeRefsTo(ea, True)) != {pred}
                     or not ida_ua.decode_insn(insn, pred) or pred + insn.size != ea
                     or insn.get_canon_mnem() != "cmp"):
@@ -1739,7 +1739,7 @@ class Inspection:
             if site == BAD:
                 # Hex-Rays can anchor only the floating operand of a locationless cast.
                 src = expr.x.ea
-                if src == BAD or not ida_funcs.func_contains(self.func, src) or not ida_ua.decode_insn(insn, src):
+                if src == BAD or not compat.function_contains(self.func, src) or not ida_ua.decode_insn(insn, src):
                     continue
                 op = insn.get_canon_mnem()
                 if op not in X87_PUSH and not op.startswith(("fadd", "fsub", "fmul", "fdiv")):
@@ -1747,7 +1747,7 @@ class Inspection:
                 site = src + insn.size
                 if list(idautils.CodeRefsTo(site, True)) != [src]:
                     continue
-            if not ida_funcs.func_contains(self.func, site) or not ida_ua.decode_insn(insn, site):
+            if not compat.function_contains(self.func, site) or not ida_ua.decode_insn(insn, site):
                 continue
             op = insn.get_canon_mnem()
             if op not in ("fist", "fistp"):
@@ -1856,7 +1856,7 @@ class Inspection:
         def previous():
             nonlocal pc
             prev = ida_bytes.prev_head(pc, self.func.start_ea)
-            if (prev == BAD or not ida_funcs.func_contains(self.func, prev)
+            if (prev == BAD or not compat.function_contains(self.func, prev)
                     or not ida_ua.decode_insn(insn, prev) or prev + insn.size != pc):
                 return ""
             pc = prev
@@ -3180,7 +3180,7 @@ def _neighbors(entries, excluded, deadline):
     scope = entries.copy()
     for addr in sorted(related - entries - excluded.keys())[:256]:
         fn = ida_funcs.get_func(addr)
-        size = ida_funcs.calc_func_size(fn) if fn else 0
+        size = compat.function_size(fn) if fn else 0
         if 0 < size <= min(budget, 16384):
             scope.add(addr)
             budget -= size

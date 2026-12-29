@@ -373,3 +373,25 @@ def test_ida90_enum_errors_and_indexed_rollback(load):
     with pytest.raises(ValueError, match="Cannot roll back"):
         sdk.remove_enum_member(typ, "Missing")
     typ.del_edm.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize("new_size", [False, True])
+@pytest.mark.parametrize("new_contains", [False, True])
+def test_function_queries_choose_each_api_independently(new_size, new_contains):
+    from ida_auto_mcp.ida_sdk import SdkAdapter
+
+    legacy_size, legacy_contains = MagicMock(return_value=37), MagicMock(return_value=True)
+    by_address, includes = MagicMock(return_value=37), MagicMock(return_value=True)
+    funcs = types.SimpleNamespace(calc_func_size=legacy_size, func_contains=legacy_contains)
+    if new_size:
+        funcs.calc_func_size_ea = by_address
+    if new_contains:
+        funcs.function_contains = includes
+    size, contains = SdkAdapter.function_queries(funcs)
+    fn = types.SimpleNamespace(start_ea=0x1000)
+    assert size(fn) == 37 and contains(fn, 0x2100)
+    (by_address if new_size else legacy_size).assert_called_once_with(fn.start_ea if new_size else fn)
+    (includes if new_contains else legacy_contains).assert_called_once_with(
+        fn.start_ea if new_contains else fn, 0x2100)
+    (legacy_size if new_size else by_address).assert_not_called()
+    (legacy_contains if new_contains else includes).assert_not_called()

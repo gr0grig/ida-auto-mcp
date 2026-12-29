@@ -2118,3 +2118,30 @@ for ea in (0x30000000, 0x30000004):
         assert result == dict(saved=1, skipped=1, total=2, skipped_indices={"stale":[0]})
         saved, = c.call("review_finding", action="list")["reviews"]
         assert saved["note"] == "updated" and saved["review_id"] == key
+
+
+def test_function_queries_live_entry_tail_and_gap(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_segment, ida_bytes, ida_ua, ida_funcs, ida_auto
+base = 0x30000000
+assert ida_segment.add_segm(0, base, base+256, "query_code", "CODE")
+for off in (0, 32, 64):
+    ida_bytes.put_bytes(base+off, bytes([144, 195]))
+    assert ida_ua.create_insn(base+off) == 1
+    assert ida_ua.create_insn(base+off+1) == 1
+assert ida_funcs.add_func(base, base+2)
+assert ida_funcs.add_func(base+32, base+34)
+assert ida_funcs.append_func_tail(ida_funcs.get_func(base), base+64, base+66)
+ida_auto.auto_wait()
+""")
+        result = c.call("list_funcs", queries={"filter":"*","offset":0,"count":1000})
+        fn, = [f for f in result[0]["data"] if int(f["addr"],16)==0x30000000]
+        assert int(fn["size"], 16) == 4
+        entry = "0x30000000"
+        tail = c.call("set_instruction_intrinsic", addr="0x30000040", function_addr=entry)
+        assert tail["function"] == entry
+        gap = c.server.router.route_request("tools/call", {
+            "name": "set_instruction_intrinsic", "arguments": {
+                "instance_id": c.instance, "addr": "0x30000020", "function_addr": entry}})
+        assert gap.get("isError") and "outside this function" in str(gap), gap

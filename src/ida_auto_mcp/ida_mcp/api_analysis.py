@@ -1277,7 +1277,7 @@ def export_funcs(
                 "addr": addr,
                 "name": ida_funcs.get_func_name(func.start_ea),
                 "prototype": get_prototype(func),
-                "size": hex(ida_funcs.calc_func_size(func)),
+                "size": hex(compat.function_size(func)),
                 "comments": get_all_comments(ea),
             }
 
@@ -1867,7 +1867,7 @@ def classify_functions(
         classified.append({
             "addr": hex(ea),
             "name": idaapi.get_func_name(ea) or "",
-            "size": ida_funcs.calc_func_size(func),
+            "size": compat.function_size(func),
             "type": _classify_func(func, callee_count),
         })
 
@@ -1934,7 +1934,7 @@ def func_profile(
         profiles.append({
             "addr": hex(ea),
             "name": idaapi.get_func_name(ea) or "",
-            "size": ida_funcs.calc_func_size(func),
+            "size": compat.function_size(func),
             "basic_blocks": bb_count,
             "complexity": complexity,
             "xref_count": xref_count,

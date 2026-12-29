@@ -360,7 +360,7 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                 # if Python has not yet reached the watchdog deadline.
                 import ida_funcs
                 func = ida_funcs.get_func(entry)
-                size = ida_funcs.calc_func_size(func) if func else 0
+                size = compat.function_size(func) if func else 0
                 if size >= 4096 and remaining < min(120, size / 1024):
                     raise IDASyncError(
                         f"Tool timed out before {role} {entry:#x} ({size} bytes). "

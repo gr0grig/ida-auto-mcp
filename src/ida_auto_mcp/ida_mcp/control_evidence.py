@@ -2,6 +2,7 @@
 
 import ida_bytes
 import ida_funcs
+from . import compat
 import ida_ida
 import ida_idp
 import ida_segment
@@ -42,7 +43,7 @@ def _mask_guards(func, ins, result, depth):
     for edge in incoming:
         branch = ida_ua.insn_t()
         cmp = ida_ua.insn_t()
-        if (not ida_funcs.func_contains(func, edge) or edge == func.start_ea
+        if (not compat.function_contains(func, edge) or edge == func.start_ea
                 or not ida_ua.decode_insn(branch, edge) or branch.ops[0].type != ida_ua.o_near):
             result["unresolved"].append(hex(edge))
             continue
@@ -52,7 +53,7 @@ def _mask_guards(func, ins, result, depth):
                  or (op in ("jnb", "jae", "jnc") and fall == site))
         refs = list(idautils.CodeRefsTo(edge, True))
         if (not below or taken == fall or len(refs) != 1
-                or not ida_funcs.func_contains(func, refs[0])
+                or not compat.function_contains(func, refs[0])
                 or not ida_ua.decode_insn(cmp, refs[0]) or cmp.ea + cmp.size != edge
                 or cmp.get_canon_mnem() != "cmp" or cmp.ops[0].type != ida_ua.o_reg
                 or cmp.ops[0].reg != dst.reg or ida_ua.get_dtype_size(cmp.ops[0].dtype) < width
@@ -74,7 +75,7 @@ def _bounded_cmov(func, move, result, depth):
             return None
         edges = list(idautils.CodeRefsTo(ins.ea, True))
         prev = ida_ua.insn_t()
-        if (len(edges) != 1 or not ida_funcs.func_contains(func, edges[0])
+        if (len(edges) != 1 or not compat.function_contains(func, edges[0])
                 or not ida_ua.decode_insn(prev, edges[0])):
             return None
         if branch:
@@ -150,7 +151,7 @@ def condition(ea, depth=64):
         refs = list(idautils.CodeRefsTo(ea, True))
         if (
             len(refs) != 1
-            or not ida_funcs.func_contains(func, refs[0])
+            or not compat.function_contains(func, refs[0])
             or not ida_ua.decode_insn(ins, refs[0])
         ):
             return result
@@ -170,7 +171,7 @@ def condition(ea, depth=64):
     facts = {}
 
     def classify(prev):
-        if (not ida_funcs.func_contains(func, prev)
+        if (not compat.function_contains(func, prev)
                 or not ida_ua.decode_insn(ins, prev)
                 or ida_idp.is_call_insn(ins) or prev == ea):
             return "unresolved", hex(prev)
@@ -251,7 +252,7 @@ def slot_for_call(call):
     ins = ida_ua.insn_t()
     for _ in range(32):
         refs = list(idautils.CodeRefsTo(site, True))
-        if len(refs) != 1 or not func or site == func.start_ea or not ida_funcs.func_contains(func, refs[0]):
+        if len(refs) != 1 or not func or site == func.start_ea or not compat.function_contains(func, refs[0]):
             break
         site = refs[0]
         if not ida_ua.decode_insn(ins, site) or ida_idp.is_call_insn(ins):
@@ -300,7 +301,7 @@ def zero_paths(ea, depth=320):
     def decode(site):
         if site not in decoded:
             ins = ida_ua.insn_t()
-            if (len(decoded) >= depth or not ida_funcs.func_contains(func, site)
+            if (len(decoded) >= depth or not compat.function_contains(func, site)
                     or not ida_ua.decode_insn(ins, site)):
                 return None
             decoded[site] = ins

@@ -3,6 +3,7 @@ from itertools import islice
 
 import ida_bytes
 import ida_funcs
+from . import compat
 import ida_gdl
 import ida_idp
 import ida_ua
@@ -112,7 +113,7 @@ def _consumers(entry, registers, limit=64, stats=None):
             state = (ea, frozenset(pending))
             if not pending or state in visited:
                 continue
-            if not ida_funcs.func_contains(caller, ea):
+            if not compat.function_contains(caller, ea):
                 if stats is not None:
                     stats.setdefault("unresolved",[]).append(hex(ea))
                 continue

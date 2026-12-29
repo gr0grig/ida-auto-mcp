@@ -517,7 +517,7 @@ def find_tables(
                             True
                             for site in idautils.FuncItems(candidate)
                             for src in idautils.CodeRefsTo(site, False)
-                            if not ida_funcs.func_contains(ida_funcs.get_func(candidate), src)
+                            if not compat.function_contains(ida_funcs.get_func(candidate), src)
                         )
                     ):
                         continue
@@ -1563,7 +1563,7 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         return dict(ok=False, reason="This register binding has no visible ctree uses")
     if not var or (mode == "register" and not var.is_reg1()) or (mode != "register" and not var.is_stk_var()):
         raise IDAError("Select the correct current local_id and storage class")
-    if not ida_funcs.func_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(
+    if not compat.function_contains(ida_funcs.get_func(ea), site) or not ida_bytes.is_code(
         ida_bytes.get_flags(site)
     ):
         raise IDAError("Expected an instruction in the selected function")
@@ -2049,7 +2049,7 @@ def set_switch(
         raise IDAError("Expected 1..16384 cases, 1/2/4/8 byte entries and signed 32-bit case values")
 
     def check_target(target):
-        if not ida_funcs.func_contains(f, target) or not ida_bytes.is_code(ida_bytes.get_flags(target)):
+        if not compat.function_contains(f, target) or not ida_bytes.is_code(ida_bytes.get_flags(target)):
             raise IDAError(f"Expected an instruction in the selected function at {target:#x}")
         return target
 
@@ -2331,7 +2331,7 @@ def register_evidence(
             from .control_evidence import condition, zero_paths
             row["conditions"] = []
             for site in condition_sites:
-                if ida_funcs.func_contains(f, site):
+                if compat.function_contains(f, site):
                     evidence = condition(site)
                     # Compact only the response. Persisted warning evidence
                     # retains its original path order and multiplicity.
@@ -2700,7 +2700,7 @@ def _store_pair(func, site):
     for _ in range(3):
         ins = ida_ua.insn_t()
         if (not ida_bytes.is_code(ida_bytes.get_flags(pos))
-                or not ida_funcs.func_contains(func, pos) or not ida_ua.decode_insn(ins, pos)
+                or not compat.function_contains(func, pos) or not ida_ua.decode_insn(ins, pos)
                 or ins.get_canon_mnem() != "mov"
                 or (insns and (not ida_bytes.is_flow(ida_bytes.get_flags(pos))
                                or any(True for _ in idautils.CodeRefsTo(pos, False))))):
@@ -2744,7 +2744,7 @@ def repair_pointer_index(
     fn = api_recovery._entry(parse_address(addr))
     ea = fn.start_ea
     addresses = [parse_address(s) for s in sites]
-    if len(set(addresses)) != len(addresses) or not all(ida_funcs.func_contains(fn, s) for s in addresses):
+    if len(set(addresses)) != len(addresses) or not all(compat.function_contains(fn, s) for s in addresses):
         raise IDAError("Expected distinct sites inside the selected function")
     if base_lea or target_array:
         if not base_lea or not target_array or not hasattr(fixes, "array_preview"):
@@ -2804,7 +2804,7 @@ def separate_stores(
         records = []
         for s in sites:
             site = parse_address(s)
-            if not ida_funcs.func_contains(func, site) or not repairs.register_copy(site):
+            if not compat.function_contains(func, site) or not repairs.register_copy(site):
                 raise IDAError(f"Expected an x64 register-to-register MOV of distinct 32-bit registers at {s}")
             records.append(dict(site=hex(site), register_copy=True))
         check = repairs.copy_assignment
@@ -2812,7 +2812,7 @@ def separate_stores(
         records = []
         for s in sites:
             site = parse_address(s)
-            if not ida_funcs.func_contains(func, site) or repairs.movd_dest(site) is None:
+            if not compat.function_contains(func, site) or repairs.movd_dest(site) is None:
                 raise IDAError(f"Expected x64 MOVD/VMOVD or MOVMSKPS/VMOVMSKPS to a 32-bit general register at {s}")
             records.append(dict(site=hex(site), movd_zext=True))
         check = repairs.movd_assignment
@@ -2820,13 +2820,13 @@ def separate_stores(
         records = []
         for s in sites:
             site = parse_address(s)
-            if not ida_funcs.func_contains(func, site) or not repairs.is_stream64(site):
+            if not compat.function_contains(func, site) or not repairs.is_stream64(site):
                 raise IDAError(f"Expected a 64-bit MOVNTI in this function at {s}")
             records.append(dict(site=hex(site)))
         check = repairs.stream_assignment
     elif mode == "low_byte":
         site = parse_address(sites[0])
-        if len(sites) != 1 or not ida_funcs.func_contains(func, site) or repairs.byte_source(site) is None:
+        if len(sites) != 1 or not compat.function_contains(func, site) or repairs.byte_source(site) is None:
             raise IDAError("Expected one x64 MOV store from a byte register")
         existing = repairs._read(ea, strict=True).get("low_byte", {})
         if existing and hex(site) not in existing:

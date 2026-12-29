@@ -234,7 +234,7 @@ def _build_interesting_strings() -> list[SurveyInterestingString]:
 def _classify_func(func, callee_count: int) -> str:
     """thunk / wrapper / leaf / dispatcher / complex."""
     flags = func.flags
-    size = ida_funcs.calc_func_size(func)
+    size = compat.function_size(func)
     if flags & idaapi.FUNC_THUNK or size <= 8:
         return "thunk"
     if callee_count == 1 and size < 100:
@@ -258,7 +258,7 @@ def _build_interesting_functions(func_eas: list[int]) -> list[SurveyInterestingF
             continue
         name = idc.get_name(ea, 0) or ""
         xref_count = sum(1 for _ in idautils.XrefsTo(ea, 0))
-        candidates.append((xref_count, ea, name, ida_funcs.calc_func_size(func)))
+        candidates.append((xref_count, ea, name, compat.function_size(func)))
 
     candidates.sort(key=lambda t: t[0], reverse=True)
     top = candidates[:15]

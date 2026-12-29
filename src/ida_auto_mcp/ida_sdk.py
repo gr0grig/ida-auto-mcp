@@ -28,6 +28,17 @@ class SdkAdapter:
         bitoff = getattr(expr, "memref_bitoff", None)
         return bitoff() if callable(bitoff) else expr.m * 8
 
+    @staticmethod
+    def function_queries(funcs):
+        """Bind each SDK operation once. Do not retain IDB objects across calls."""
+        size = vars(funcs).get("calc_func_size_ea")
+        contains = vars(funcs).get("function_contains")
+        return (
+            (lambda fn: size(fn.start_ea)) if callable(size) else (lambda fn: funcs.calc_func_size(fn)),
+            (lambda fn, ea: contains(fn.start_ea, ea)) if callable(contains)
+            else (lambda fn, ea: funcs.func_contains(fn, ea)),
+        )
+
     def install_helpers(self, funcs, nalt):
         """Newer SDKs provide their own convenience methods."""
 

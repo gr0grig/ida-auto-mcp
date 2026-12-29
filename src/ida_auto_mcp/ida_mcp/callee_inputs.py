@@ -1,6 +1,7 @@
 """Bounded x64 register live-in proofs for explicitly requested parameters."""
 import ida_bytes
 import ida_funcs
+from . import compat
 import ida_ida
 import ida_idp
 import ida_nalt
@@ -68,7 +69,7 @@ class InputTrace:
             visited.add((entry, ea))
             owner = ida_funcs.get_func(entry)
             ins = ida_ua.insn_t()
-            if (not owner or owner.start_ea != entry or not ida_funcs.func_contains(owner, ea)
+            if (not owner or owner.start_ea != entry or not compat.function_contains(owner, ea)
                     or not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(ins, ea)):
                 unknown[ea] = "unresolved function boundary"
                 continue
@@ -89,7 +90,7 @@ class InputTrace:
                 unknown[ea] = "unmodeled control transfer"
                 continue
             call = ida_idp.is_call_insn(ins)
-            if mnemonic == "jmp" and direct and ida_funcs.func_contains(owner, op.addr):
+            if mnemonic == "jmp" and direct and compat.function_contains(owner, op.addr):
                 todo.append((entry, op.addr))
                 continue
             if call or mnemonic == "jmp":

@@ -2,6 +2,7 @@
 
 import ida_bytes
 import ida_funcs
+from . import compat
 import ida_hexrays as hx
 import ida_ida
 import ida_idaapi
@@ -312,7 +313,7 @@ def _verified_writes(ea, cache, path=()):
         elif (
             ins.get_canon_feature() & ida_idp.CF_JUMP
             or ins.get_canon_mnem().startswith("j")
-            and (ins.ops[0].type != ida_ua.o_near or not ida_funcs.func_contains(func, ins.ops[0].addr))
+            and (ins.ops[0].type != ida_ua.o_near or not compat.function_contains(func, ins.ops[0].addr))
         ):
             raise IDAError("Unresolved branch or tail transfer")
         # Refuse SIMD, x87 and other non-GP writes instead of claiming they are preserved.

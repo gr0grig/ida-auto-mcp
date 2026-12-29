@@ -6,6 +6,7 @@ from typing import Annotated
 
 import ida_bytes
 import ida_funcs
+from . import compat
 import ida_ida
 import ida_idaapi
 import ida_idp
@@ -38,7 +39,7 @@ def _address_only_argument(func, expr):
     if not expr.type.is_ptr() or expr.refwidth != -1:
         return False
     refs = {x.type for x in idautils.XrefsTo(expr.obj_ea)
-            if not x.iscode and ida_funcs.func_contains(func, x.frm)}
+            if not x.iscode and compat.function_contains(func, x.frm)}
     return refs == {ida_xref.dr_O}
 
 

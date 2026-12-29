@@ -795,7 +795,7 @@ def get_function(addr, *, raise_error=True):
 
     # Always report the canonical entry point: callers pass arbitrary
     # addresses inside the function (e.g. xref sources).
-    return Function(addr=hex(fn.start_ea), name=name, size=hex(ida_funcs.calc_func_size(fn)))
+    return Function(addr=hex(fn.start_ea), name=name, size=hex(compat.function_size(fn)))
 
 
 def get_prototype(fn: ida_funcs.func_t) -> Optional[str]:
@@ -1168,7 +1168,7 @@ def decompile_checked(addr: int, *, fresh: bool = False):
             message += f" (address: {hex(hf.errea)})"
         if hf.code == ida_hexrays.MERR_FUNCSIZE:
             func = ida_funcs.get_func(addr)
-            kib = (ida_funcs.calc_func_size(func) + 1023) // 1024 if func else None
+            kib = (compat.function_size(func) + 1023) // 1024 if func else None
             message += ". Raise MAX_FUNCSIZE in this instance with ida_settings(action='set') and retry."
             if kib:
                 message += f" The function occupies {kib} KiB rounded up."

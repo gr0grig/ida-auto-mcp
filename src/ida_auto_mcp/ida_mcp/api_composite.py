@@ -239,7 +239,7 @@ def _analyze_function_internal(
 
         result["name"] = idaapi.get_func_name(ea) or ""
         result["prototype"] = get_prototype(func)
-        result["size"] = ida_funcs.calc_func_size(func)
+        result["size"] = compat.function_size(func)
 
         try:
             raw_code = decompile_function_safe(ea)
@@ -336,7 +336,7 @@ def analyze_component(
             "addr": hex(ea),
             "name": name,
             "prototype": get_prototype(func),
-            "size": ida_funcs.calc_func_size(func),
+            "size": compat.function_size(func),
             "callees": callee_list,
             "strings": top_strings,
             "basic_blocks": bb["count"],

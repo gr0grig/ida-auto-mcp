@@ -276,7 +276,7 @@ def test_cpp_address_only_argument_rejects_global_pointer_load(monkeypatch):
     refs = []
     check = _worker_function("api_cpp.py", "_address_only_argument", dict(
         idautils=SimpleNamespace(XrefsTo=lambda ea: refs),
-        ida_funcs=SimpleNamespace(func_contains=lambda func, ea: ea in func)))
+        compat=SimpleNamespace(function_contains=lambda func, ea: ea in func)))
     caller = {0x100, 0x104}
     expr = Mock(refwidth=-1, obj_ea=0x200)
     expr.type.is_ptr.return_value = True
@@ -548,7 +548,7 @@ def test_direct_input_trace_stops_on_uses_or_uncertain_edges(mnemonic, expected)
              is_call_insn=lambda i: i.get_canon_mnem() in ("call", "indirect"))
     trace = _worker_function("callee_inputs.py", "InputTrace", dict(
         ida_ida=NS(inf_is_64bit=lambda: True, inf_get_procname=lambda: "metapc"), ti=NS(FAI_HIDDEN=1, FAI_RETPTR=2),
-        ida_ua=NS(o_near=1, o_mem=4, insn_t=NS, decode_insn=decode), ida_idp=idp, ida_funcs=funcs, ida_bytes=Mock(),
+        ida_ua=NS(o_near=1, o_mem=4, insn_t=NS, decode_insn=decode), ida_idp=idp, ida_funcs=funcs, compat=NS(function_contains=funcs.func_contains), ida_bytes=Mock(),
         _accesses=accesses, operation_progress=Mock(), idc=Mock()))()
     class Args(list):
         rettype = NS(is_void=lambda: True)
@@ -632,7 +632,7 @@ def test_warm_scope_never_publishes_deadline_prefix(monkeypatch):
     hx = Mock(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4)
     monkeypatch.setitem(sys.modules, "ida_auto", Obj(auto_is_ok=lambda: True))
     env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: 10), _page_revision=lambda: None,
-               ida_funcs=funcs, hx=hx, operation_progress=Mock(), parse_address=int,
+               ida_funcs=funcs, compat=Obj(function_size=funcs.calc_func_size), hx=hx, operation_progress=Mock(), parse_address=int,
                idautils=Obj(FuncItems=lambda ea: [ea], XrefsTo=lambda ea: [],
                             DataRefsFrom=lambda ea: [], CodeRefsFrom=lambda ea, _: [2]))
     _worker_function("api_decomp_scan.py", "_neighbors", env)
