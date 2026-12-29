@@ -1129,3 +1129,34 @@ import ida_bytes
 ida_bytes.get_item_head = ida_bytes._original_global
 del ida_bytes._original_global, ida_bytes._reads
 """)
+
+
+def test_review_batch_shared_site(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        site = [row["ea"], row.get("subject", ""), row["evidence"]]
+        group = dict(site=site, rule=row["rule"], note_prefix="Проверено ",
+                     rows=[[addr, "вручную", [addr]]])
+
+        def reject(groups, partial=True):
+            result = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+                "instance_id": c.instance, "groups": groups, "partial": partial}})
+            assert result["isError"], result
+
+        for bad in (dict(function=addr), dict(site=site[:2]), dict(site=[addr, "", " "]),
+                    dict(site=[False, "", "x"]), dict(rows=[[None, "x"]]), dict(rows=[[addr, " "]]),
+                    dict(rows=[[addr]]), dict(rows=[[addr, "x", False]]), dict(rows=group["rows"] * 500)):
+            reject([group, dict(group, **bad)])
+        stale = dict(group, site=[*site[:2], "stale"])
+        reject([group, stale], partial=False)
+        assert not c.call("review_finding", action="list")["total"]
+        normal = dict(function=addr, rule=row["rule"], rows=[[*site, "duplicate"]])
+        result = c.call("review_batch", groups=[stale, group, normal], partial=True, verbose=True,
+                        max_output_chars=0)
+        assert result["saved"] == 1 and result["skipped"] == 2
+        assert [(r["index"], r["status"]) for r in result["reviews"]] == [
+            (0, "stale"), (1, "recorded"), (2, "duplicate")]
+        record, = c.call("review_finding", action="list")["reviews"]
+        assert record["note"] == "Проверено вручную" and record["related_addrs"] == [row["function"]]

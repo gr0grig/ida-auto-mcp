@@ -6579,7 +6579,7 @@
           ],
           "minItems": 1,
           "maxItems": 100,
-          "description": "Use alone for 1..100 groups {function, rule, rows}. Optional note_prefix (up to 1024 characters) prepended literally to each required individual note. Include any separator. Exact function entry. Each row is [ea, subject, evidence, note] with optional fifth related_addrs list. Use empty subject if absent. Up to 500 rows total. Flat indexes in input order."
+          "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. 500 rows total, flat indexes."
         }
       },
       "required": []

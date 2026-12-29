@@ -211,6 +211,24 @@ When reading further findings from a function page, pass its `page_digest` back 
 | `data_audit` | Pages defined item heads across segments. Use `alignment_content` to inspect unexpected bytes in alignment items. Select `item_size_mismatch` or `global_auto_name` separately to inspect size differences or referenced generated names including string labels. |
 | `hidden_function` | Pages 1 KiB executable windows. Looks for referenced data heads and selected x86 frame or x64 leaf patterns and short x86-family return sequences after padding. Complements `unowned_code`. Does not define instructions. |
 
+When multiple functions report the same site, rule, subject and evidence, send one shared site in `review_batch(groups=...)`. Each row supplies the exact function entry, an individual note and optionally a list of related addresses. Copy the site from the scan, using an empty string for a missing subject. The server checks every function and matches its current evidence independently.
+
+```json
+{
+  "groups": [{
+    "rule": "warning",
+    "site": ["0x1000", "", "exact warning text from decomp_scan"],
+    "rows": [
+      ["0x2000", "Verified the receiver and return type at the first call."],
+      ["0x3000", "Verified both arguments against the second caller.", ["0x3010"]]
+    ]
+  }],
+  "failures_only": true
+}
+```
+
+For multiple sites inside one function, use `{function, rule, rows}` with rows `[ea, subject, evidence, note]` and an optional final related-address list. Both forms can share one request of up to 100 groups and 500 rows. Use either `site` or `function` per group. The optional `note_prefix` is prepended literally to each note. Indexes follow the flattened input order. By default any stale row aborts the write. Use `partial=true` to skip stale or duplicate decisions.
+
 Treat extra checks as review candidates. A hit can be intentional, and a clean scan cannot establish full recovery. `review_batch(items)` accepts 1–100 current findings with a `note` on each. When more than 100 findings belong to one function, send `review_batch(function_items=[...])` with up to 500 rows. Repeat the same function entry in each row. Omit `items` and `reconfirm`. The tool rechecks each function once and writes all decisions together. Each write verifies the exact UTF-8 bytes read back from the database before confirming migration. A readback error means the write is unverified. Inspect the stored reviews before retrying. New reviews ignore changes to pseudocode formatting alone. Guessed prototypes produced by the first decompilation are separated from explicit declarations. Effective types, references and bytes remain part of the evidence. Reopened findings identify changed evidence, entity or reference hashes in `changed_components`. Existing reviews retain their original comparison method.
 
 See the [original scenarios and headless tool coverage](original-scenarios.md) for per-release results and GUI limitations. The [scanner unit tests](../tests/test_recovery_scan_rules.py) exercise timeout continuation and opt-in audit rules with controlled evidence. The [dialog unit test](../tests/test_lazy_cache_init.py) uses simulated Qt controls for dismissal and refusal. Live tests verify dialog listing and silent rename failures.
