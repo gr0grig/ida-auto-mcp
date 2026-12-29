@@ -630,7 +630,8 @@ def test_warm_scope_never_publishes_deadline_prefix(monkeypatch):
     funcs.calc_func_size.return_value = 10
     funcs.get_func_qty.return_value = 2
     hx = Mock(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4)
-    env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: 10),
+    monkeypatch.setitem(sys.modules, "ida_auto", Obj(auto_is_ok=lambda: True))
+    env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: 10), _page_revision=lambda: None,
                ida_funcs=funcs, hx=hx, operation_progress=Mock(), parse_address=int,
                idautils=Obj(FuncItems=lambda ea: [ea], XrefsTo=lambda ea: [],
                             DataRefsFrom=lambda ea: [], CodeRefsFrom=lambda ea, _: [2]))
@@ -979,8 +980,9 @@ def test_page_guard_invalidates_on_native_view_edits(monkeypatch):
     for event in ("lvar_name_changed", "lvar_type_changed", "lvar_cmt_changed",
                   "lvar_mapping_changed", "cmt_changed"):
         state["page"] = object()
+        state["selection"] = {"covered": frozenset({1, 2})}
         getattr(views, event)()
-        assert "page" not in state
+        assert "page" not in state and "selection" not in state
         assert original == revision() and metadata.views is views
     worker._scan_epoch += 1
     assert revision() != original
@@ -1287,3 +1289,38 @@ def test_structure_guard_does_not_trust_dref_write(failure):
         restore(16, refs)
     if failure in ("conflict", "unmapped"):
         xr.add_dref.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["stable", "revision", "unmonitored", "failed", "busy",
+                                   "partial", "new_neighbor", "during", "excluded"])
+def test_subset_reuses_only_complete_monitored_neighborhoods(monkeypatch, event):
+    import sys
+    from types import SimpleNamespace as Obj
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, "ida_loader", Obj(get_path=lambda _: "test.i64", PATH_TYPE_IDB=1))
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Mock())
+    monkeypatch.setitem(sys.modules, "ida_auto", Obj(auto_is_ok=lambda: event != "busy"))
+    rev = [None if event == "unmonitored" else 1]
+    visits = []
+    def visit(ea, *args):
+        visits.append(ea)
+        if event == "during":
+            rev[0] += 1
+        return None if event == "failed" and ea == 1 else Mock()
+    hx = Obj(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4, decompile=visit)
+    funcs = Obj(get_func=lambda ea: Obj(start_ea=ea), get_func_qty=lambda: 10)
+    env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: len(visits)),
+               _page_revision=lambda: rev[0], ida_funcs=funcs, hx=hx,
+               operation_progress=Mock(), parse_address=int,
+               _neighbors=lambda entries, *_: sorted(entries | ({3} if event == "new_neighbor"
+                                                                  and len(entries) == 1 else set())))
+    prime = _worker_function("api_decomp_scan.py", "_prime_selection", env)
+    partial = event == "partial"
+    assert prime([1, 2], 1 if partial else 10, {}) == ((1, False) if partial else (2, True))
+    if event == "revision":
+        rev[0] += 1
+    visits.clear()
+    assert prime([1], 10, {9: "old"} if event == "excluded" else {}) == (
+        2 if event == "new_neighbor" else 1, True)
+    assert visits == ([] if event == "stable" else [1, 3] if event == "new_neighbor" else [1])

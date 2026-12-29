@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.180
+Version: v1.181
 
 ## Store width and byte lifetimes
 

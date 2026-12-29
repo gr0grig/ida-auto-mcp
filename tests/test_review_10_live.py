@@ -293,3 +293,25 @@ finally:
     ida_nalt.get_root_filename=old_root
     ida_loader.save_database=old_save""")
         assert c.call("idb_save")["ok"]
+
+
+def test_overlapping_selected_scans_keep_fresh_findings(build):
+    with live_session(build("decomp_callsite")) as c:
+        a, b = c.exports["three_values"], c.exports["one_value"]
+        def scan(addrs):
+            page = c.scan(addrs=addrs, verify_stability=True, include_reviewed=True, limit=500)
+            assert not page["partial"] and not page["unstable_functions"]
+            assert set(page["ctree_digests"]) == set(addrs)
+            return page
+        first = scan([a, b])
+        small = scan([a])
+        again = scan([a, b])
+        assert first["findings"] == again["findings"]
+        assert first["ctree_digests"] == again["ctree_digests"]
+        assert small["findings"] == [r for r in first["findings"] if r["function"] == a]
+        assert any(r["rule"] == "argument_name" for r in small["findings"])
+        c.edit("set_type", edits=dict(kind="function", addr=a,
+               signature="int __fastcall f(int firstValue, int secondValue, int thirdValue)"))
+        changed = scan([a])
+        assert not any(r["rule"] == "argument_name" for r in changed["findings"])
+        assert changed["ctree_digests"][a] != small["ctree_digests"][a]
