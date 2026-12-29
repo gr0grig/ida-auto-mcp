@@ -382,3 +382,74 @@ def test_list_transport_never_replays_or_keeps_failed_connections(router_env, fa
     conn.request.assert_called_once()
     conn.close.assert_called_once()
     assert router._idle_list is None
+
+
+@pytest.mark.parametrize("seconds", [1, 120, 900])
+def test_py_eval_explicit_timeout_cancels_only_sent_request(router_env, seconds):
+    _, router, _ = router_env
+    conn = MagicMock()
+    conn.getresponse.side_effect = TimeoutError("private endpoint")
+    params = {"name": "py_eval", "arguments": {"timeout_sec": seconds, "code": "print(1)"}}
+    with patch("http.client.HTTPConnection", return_value=conn) as create, \
+            patch.object(router, "_send_cancellation") as cancel:
+        result = router._send_request({"port": 7000}, "tools/call", params)
+    assert create.call_args.kwargs["timeout"] == seconds + 5
+    conn.request.assert_called_once()
+    request_id = json.loads(conn.request.call_args.args[2])["id"]
+    cancel.assert_called_once_with("127.0.0.1", 7000, request_id, reason="py_eval transport timeout")
+    assert result["operation_id"] == request_id.removeprefix("ida-auto-")
+    assert result["timed_out"] and result["applied"] is None
+    assert "operation_status" in result["hint"] and "private" not in str(result)
+    conn.close.assert_called_once()
+
+
+@pytest.mark.parametrize("name,seconds,expected", [
+    ("idb_save", 10, 300), ("idb_save", 3600, 3660), ("set_type", 1, 300),
+    ("py_eval", None, 300), ("py_eval", True, 300), ("py_eval", 901, 300),
+])
+def test_py_eval_timeout_excludes_other_calls(router_env, name, seconds, expected):
+    _, router, _ = router_env
+    conn = MagicMock()
+    conn.getresponse.side_effect = TimeoutError()
+    args = {} if seconds is None else {"timeout_sec": seconds}
+    with patch("http.client.HTTPConnection", return_value=conn) as create, \
+            patch.object(router, "_send_cancellation") as cancel:
+        router._send_request({"port": 7000}, "tools/call", {"name": name, "arguments": args})
+    assert create.call_args.kwargs["timeout"] == expected
+    cancel.assert_not_called()
+
+
+def test_py_eval_silent_worker_receives_exact_cancellation(router_env):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    _, router, _ = router_env
+    received = []
+    release = threading.Event()
+
+    class Worker(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append(payload)
+            if payload["method"] == "tools/call":
+                release.wait(12)
+                return
+            self.send_response(204)
+            self.end_headers()
+            release.set()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Worker) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = router._send_request({"port": httpd.server_port}, "tools/call",
+                                          {"name": "py_eval", "arguments": {"timeout_sec": 1, "code": "pass"}})
+            assert result["timed_out"] and result["phase"] == "response"
+            request, cancel = received
+            assert cancel["method"] == "notifications/cancelled"
+            assert cancel["params"]["requestId"] == request["id"] == result["request_id"]
+            assert cancel["params"]["reason"] == "py_eval transport timeout"
+        finally:
+            release.set()
+            httpd.shutdown()
+            thread.join(2)

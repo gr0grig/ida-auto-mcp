@@ -429,6 +429,8 @@ See [Tool Federation v1.60](.ssot/contracts/tool_contract.md#diagnostics-for-rec
 
 ### py_eval(instance_id, code, context_id="", save_as="", data=None, checkpoint="", checkpoint_action="resume", batch_size=100, timeout_sec=120, json_result=false, if_digest="", compact=false)
 
+With an explicit valid `timeout_sec`, the router allows five additional seconds of socket inactivity beyond the Python budget for a timeout response. On a send or response timeout it attempts cancellation of that request only. Use `operation_status` on the same instance and match `operation_id`. Native calls may still be running. Verify any writes before retrying. Without an explicit budget the transport retains its 300-second timeout.
+
 [Compact output in Tool Federation v1.60](.ssot/contracts/tool_contract.md#compact-python-output) is opt-in. For a quick input check use `server_health(instance_id=..., identity_only=true)`. Check the algorithm before comparing a stored fingerprint. For a table, use `compact=true, json_result=true` with a final list of dictionaries using consistent keys. Existing scripts printing one JSON document can request `compact=true` alone. Check `stdout_format` and `result_format` before decoding. For repeated reads, start with a request like this one.
 
 ```json

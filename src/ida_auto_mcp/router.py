@@ -407,6 +407,7 @@ class InstanceRouter:
 
         conn = None
         phase = "prepare"
+        explicit_python = False
         try:
             if cancel_event is not None and method == "tools/call":
                 watcher = threading.Thread(target=forward_cancellation, daemon=True,
@@ -421,7 +422,13 @@ class InstanceRouter:
             phase = "connect"
             seconds = params.get("arguments", {}).get("timeout_sec")
             maximum = 86400 if params.get("name") == "idb_save" else 900
-            transport = max(300, seconds + 60) if type(seconds) is int and 1 <= seconds <= maximum else 300
+            valid_budget = type(seconds) is int and 1 <= seconds <= maximum
+            explicit_python = method == "tools/call" and params.get("name") == "py_eval" and valid_budget
+            # A native SDK call or modal dialog may outlive Python's watchdog.
+            # Allow the normal timeout reply to arrive before giving up on I/O.
+            transport = max(300, seconds + 60) if valid_budget else 300
+            if explicit_python:
+                transport = seconds + 5
             if reuse:
                 conn = self._take_list_connection(reuse)
             if conn is None:
@@ -485,6 +492,11 @@ class InstanceRouter:
                 result["request_id"] = downstream_id
                 result["operation_id"] = downstream_id.removeprefix("ida-auto-").split("-", 1)[0]
                 result["hint"] = "The operation may have taken effect. Verify its result before retrying."
+                if explicit_python and isinstance(e, TimeoutError):
+                    self._send_cancellation(host, port, downstream_id, reason="py_eval transport timeout")
+                    result.update(timed_out=True, applied=None, cancellation_attempted=True,
+                                  hint="Match this operation_id in operation_status. Cancellation is best effort. "
+                                       "Verify changes before retrying. No rollback is implied.")
             return result
         finally:
             finished.set()
@@ -494,12 +506,12 @@ class InstanceRouter:
                 conn.close()
 
     @staticmethod
-    def _send_cancellation(host: str, port: int, request_id: str) -> None:
+    def _send_cancellation(host: str, port: int, request_id: str, *, reason="MCP client cancelled") -> None:
         """Send a standard MCP cancellation on an independent HTTP connection."""
         conn = http.client.HTTPConnection(host, port, timeout=1.0)
         try:
             payload = {"jsonrpc": "2.0", "method": "notifications/cancelled",
-                       "params": {"requestId": request_id, "reason": "MCP client cancelled"}}
+                       "params": {"requestId": request_id, "reason": reason}}
             conn.request("POST", "/mcp", json.dumps(payload), {"Content-Type": "application/json"})
             conn.getresponse().read()
         except (OSError, http.client.HTTPException):
