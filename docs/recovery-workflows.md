@@ -55,6 +55,8 @@ For a sequential transfer, export pages with `name_library(action="export", libr
 
 ## Types, calls and local storage
 
+When `set_type` rejects a `stack_tail_gap` because of a frame reference, inspect the reported half-open gap and operand. The frame offset precedes any runtime indexing. For example, `neighbor-0x4` with an index register can refer to the neighboring buffer. Check the index source and bounds in the instructions. The diagnostic never authorizes shrinking a referenced slot.
+
 In `py_eval`, use `mcp_cc(details)` to read a function's calling convention on IDA 9.0–9.5. The helper uses the selected SDK adapter and removes memory model bits on older versions. It works in isolated calls and persistent Python contexts.
 
 ```python

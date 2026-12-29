@@ -752,7 +752,10 @@ tableLookup proc frame
 tableLookup endp
 """
     used = body.replace("tableLookup", "tailRead").replace("[rsp+20h]\n  add", "[rsp+130h]\n  add")
-    dll = assemble(tmp_path, ".code" + body + used, "tableLookup tailRead")
+    indexed = body.replace("tableLookup", "indexedRead").replace(
+        "movzx eax, byte ptr [rsp+20h]",
+        "mov [rsp+140h], rcx\n  cmp rcx, 4\n  jb short noIndex\n  movzx eax, byte ptr [rsp+rcx+13Ch]\nnoIndex:\n  add rax, [rsp+140h]")
+    dll = assemble(tmp_path, ".code" + body + used + indexed, "tableLookup tailRead indexedRead")
     with database(dll, create=True) as (c, _):
         names = exports(c)
         addr = names["tableLookup"]
@@ -805,6 +808,27 @@ print([(m.offset//8,m.size//8,m.name,m.is_gap()) for m in t.iter_udt() if m.offs
                                                    expected_type=old["type"])])
         assert not rejected["ok"] and "overlaps the requested gap" in rejected["error"], rejected
         assert frame() == before and binding()["width"] == 288
+        assert "[0x120, 0x140)" in rejected["error"] and "neighbor-0x10" in rejected["error"]
+        addr = names["indexedRead"]
+        prepare(addr)
+        c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({addr},None,h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+v=next(v for v in cf.get_lvars() if v.is_stk_var() and v.get_stkoff()-cf.get_stkoff_delta()==320)
+assert h.rename_lvar({addr},v.name,'neighborAlias')
+""")
+        old = binding()
+        before = frame()
+        for preview in (True, False):
+            rejected, = c.call("set_type", edits=[dict(edit, addr=addr, local_id=old["local_id"],
+                                                       expected_type=old["type"], preview=preview)])
+            assert not rejected["ok"], rejected
+            message = rejected["error"]
+            assert "neighbor-0x4" in message and "rcx" in message.lower(), message
+            assert "0x13c" in message and "[0x120, 0x140)" in message
+            assert "neighborAlias-0x4" in message, message
+            assert frame() == before and binding()["width"] == 288
 
 
 def test_guarded_unsigned_cmov(build, tmp_path):

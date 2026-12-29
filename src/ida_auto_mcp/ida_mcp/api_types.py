@@ -1149,7 +1149,23 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
                 pos = ida_frame.calc_stkvar_struc_offset(func, ins, op.n)
                 span = max(1, ida_ua.get_dtype_size(op.dtype))
                 if pos < resize + var.width and pos + span > resize + tif.get_size():
-                    raise ValueError(f"Frame reference at {site:#x} overlaps the requested gap")
+                    # An indexed displacement can point just before a neighboring
+                    # array. Show the encoded base, never infer a runtime bound.
+                    end = resize + var.width
+                    neighbor = next((m.name for m in frame.iter_udt()
+                                     if m.offset == end * 8 and not m.is_gap()), None)
+                    relative = f" ({neighbor[:80]}-{end - pos:#x})" if neighbor else ""
+                    aliases = {v.name for v in cf.get_lvars() if v.is_stk_var() and v.name
+                               and v.get_stkoff() - cf.get_stkoff_delta() == end}
+                    if len(aliases) == 1 and neighbor not in aliases:
+                        relative += f" (pseudocode: {aliases.pop()[:80]}-{end - pos:#x})"
+                    operand = (idc.print_operand(site, op.n) or "")[:160]
+                    raise ValueError(
+                        f"Frame reference at {site:#x} overlaps the requested gap "
+                        f"[{resize + tif.get_size():#x}, {end:#x}). "
+                        f"Frame offset {pos:#x}{relative} before indexing, "
+                        f"operand {op.n}: {operand}. Verify any index against the adjacent locals."
+                    )
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     try:
