@@ -334,6 +334,8 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 
 A `type_conflict` cast review checks whether one record contains the other at offset zero. Members of anonymous or named unions and the first element of an embedded array participate. A pointer field or a member starting at a nonzero offset does not establish that relationship.
 
+For indirect calls through typed members, `call_signature` reports a review candidate when the member and expression agree on a pointer result but the effective call prototype still returns an integer. This check covers matching argument counts without an explicit operand override. Verify the callback declaration before setting a callsite type. Recheck the effective return after reopening the database.
+
 For a variadic prototype, `call_signature` checks the minimum number of visible fixed parameters. Hidden ABI arguments do not raise that minimum. Additional arguments are valid. A missing optional argument requires independent evidence, such as a known operation-specific signature. Check the registers on every incoming path before applying a call-site type. `set_type` rejects a variadic operand override if the freshly rendered call lacks required visible arguments.
 
 On 32-bit x86, the `noreturn` and `call_signature` checks inspect the predecessors of a return block. An isolated epilogue directly after a call to a known nonreturning function can remain in the IDB. A branch, independent code or data reference, user label or recorded exception range keeps the return eligible for review. Native Hex-Rays prototype warnings remain visible.

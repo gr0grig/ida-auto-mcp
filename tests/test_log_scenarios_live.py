@@ -2524,3 +2524,34 @@ __declspec(dllexport) int shortRead(Transfer cb) {
         c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
                                       variable=local["name"], ty="unsigned __int8[256]"))
         assert not hits()
+
+
+def test_member_pointer_return_call_signature(build):
+    """Replay the stale integer call type while retaining the typed member and result."""
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("struct BufferOps { int tag; const unsigned char *(__fastcall *read)(int); };")
+        c.types(raw_value="int __fastcall f(BufferOps *slot, int value)")
+        caller = c.exports["raw_value"]
+        result = c.python(f"""
+import ida_funcs, ida_typeinf as ti, ida_hexrays as hx
+from ida_auto_mcp.ida_mcp import api_decomp_scan as scan
+cf = hx.decompile({caller})
+cf.get_pseudocode()
+e, = [item.cexpr for item in cf.treeitems if item.op == hx.cot_call]
+assert e.x.op == hx.cot_memptr and e.type.is_ptr(), (e.dstr(), str(e.type))
+def replay(ret):
+    expr = hx.cexpr_t(e)
+    t = ti.tinfo_t()
+    assert ti.parse_decl(t, None, ret + " __fastcall read(int);", ti.PT_SIL)
+    expr.a.functype = t
+    inspection = scan.Inspection(ida_funcs.get_func({caller}), {{"call_signature"}}, False)
+    inspection.cf = cf
+    inspection.call(expr)
+    return list(inspection.rows.values())
+assert not replay("const unsigned char *")
+row, = replay("__int64")
+assert row["ea"] == hex(e.ea) and row["status"] == "review"
+assert "pointer" in row["evidence"] and "__int64" in row["evidence"]
+print("verified")
+""")
+        assert "verified" in result

@@ -2867,6 +2867,19 @@ class Inspection:
         tif = _target_type(operand if operand is not None else target.type)
         details = ida_typeinf.func_type_data_t()
         if tif.is_func() and tif.get_func_details(details):
+            # A typed member can fix the displayed result while Hex-Rays
+            # retains an integer return in the call's own argument list.
+            if (target.op in (hx.cot_memptr, hx.cot_memref)
+                    and operand is None and target.index == e.x.index
+                    and e.type.is_ptr() and details.rettype.equals_to(e.type)
+                    and len(details) == len(e.a) and e.a.functype.is_func()
+                    and e.a.functype.get_rettype().is_integral()):
+                self.add(
+                    "call_signature", self.anchor(e),
+                    f"Member and expression return pointer {e.type}, but the effective call "
+                    f"returns an integer. Member {tif}. Effective type {e.a.functype}. "
+                    f"Verify the callsite prototype: {_text(e, self.cf)}",
+                )
             variadic = tif.is_vararg_cc()
             if variadic:
                 if len(e.a) >= len(details):
