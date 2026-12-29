@@ -2156,7 +2156,7 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
             ida_hexrays.mark_cfunc_dirty(ea)
 
 
-def _carry_argument_names(ea, wanted, lost):
+def _carry_argument_names(ea, wanted, lost, saved):
     old, new = ida_typeinf.func_type_data_t(), ida_typeinf.func_type_data_t()
     check_type_budget(ea)
     cf = decompile_checked(ea, fresh=True)
@@ -2164,7 +2164,7 @@ def _carry_argument_names(ea, wanted, lost):
     if not (cf.type.get_func_details(old) and wanted.get_func_details(new) and len(old) == len(cf.argidx)):
         raise ValueError("Cannot verify current argument bindings")
     from .local_names import name_info
-    origins = name_info(cf)
+    origins = name_info(cf, saved)
     used = {a.name for a in new if a.name}
     carried = []
     def meaningful(name):
@@ -2195,9 +2195,46 @@ def _carry_argument_names(ea, wanted, lost):
         new[i].name = name
         used.add(name)
         carried.append(dict(index=i, name=name))
+    # A saved override can silently mask an intentional prototype change.
+    if saved.lvvec:
+        for i, idx in enumerate(cf.argidx):
+            var = cf.get_lvars()[idx]
+            locator = ida_hexrays.lvar_locator_t(var.location, var.defea)
+            for entry in saved.lvvec:
+                if entry.ll.compare(locator):
+                    continue
+                if (not compatible or old[i].argloc.compare(new[i].argloc)
+                        or (entry.name and entry.name != new[i].name)
+                        or (not entry.type.empty() and not entry.type.equals_to(new[i].type))):
+                    raise ValueError(f"Prototype conflicts with saved argument {i} at {ea:#x}")
     if carried and not wanted.create_func(new):
         raise ValueError("Failed to preserve prototype argument names")
     return carried
+
+
+def _saved_prototype_locals(ea):
+    settings = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(settings, ea)
+    return settings
+
+
+def _check_prototype_locals(ea, saved, *, restore=False):
+    """apply_tinfo may remove entire entries or clear only the type."""
+    def matches():
+        actual = _saved_prototype_locals(ea)
+        return (len(actual.lvvec) == len(saved.lvvec)
+                and all(a.ll.compare(b.ll) == 0 and a.name == b.name and a.cmt == b.cmt
+                        and a.type.equals_to(b.type) and a.flags == b.flags
+                        for a, b in zip(actual.lvvec, saved.lvvec)))
+
+    if matches():
+        return False
+    if restore:
+        ida_hexrays.save_user_lvar_settings(ea, saved)
+        ida_hexrays.mark_cfunc_dirty(ea)
+        if matches():
+            return True
+    raise ValueError(f"Saved Hex-Rays local settings changed at {ea:#x}")
 
 
 def _capture_local_names(entries, protected=None, phase="capture"):
@@ -2570,7 +2607,9 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 if protected is not None and (more_callers or any(isinstance(v,str) for v in baseline.values())):
                     raise ValueError("Cannot verify every selected caller. Check decompilation and caller_limit.")
                 lost = []
-                carried = _carry_argument_names(func.start_ea, tif, lost) if protected is not None else []
+                saved_settings = _saved_prototype_locals(func.start_ea) if protected is not None else None
+                carried = (_carry_argument_names(func.start_ea, tif, lost, saved_settings)
+                           if saved_settings is not None else [])
                 if lost and edit.get("allow_rename") is not True:
                     results.append(dict(edit=edit, ok=False, applied=False, lost_names=lost,
                                         error="Explicit argument rename requires allow_rename=true"))
@@ -2585,6 +2624,8 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 )
                 check_type_budget()
                 success = ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.TINFO_DEFINITE)
+                if saved_settings is not None and saved_settings.lvvec:
+                    restored = _check_prototype_locals(func.start_ea, saved_settings, restore=True)
                 if success and removing_noret:
                     current = ida_funcs.get_func(func.start_ea)
                     if current.flags & ida_funcs.FUNC_NORET:
@@ -2624,6 +2665,9 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                                     break
                     if baseline:
                         row.update(local_comparison=_compare_local_names(baseline), more_callers=more_callers)
+                    if saved_settings is not None and saved_settings.lvvec:
+                        _check_prototype_locals(func.start_ea, saved_settings)
+                        row["saved_locals"] = dict(verified=len(saved_settings.lvvec), restored=restored)
                 results.append(row)
 
             elif kind == "global":

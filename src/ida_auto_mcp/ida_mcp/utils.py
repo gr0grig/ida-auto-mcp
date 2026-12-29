@@ -258,7 +258,7 @@ class TypeEdit(TypedDict, total=False):
     clear: Annotated[bool, "Remove a stored callsite operand override and verify the removal. Omit ty."]
     expected_size: Annotated[int, "Reject a global type before writing if its size in bytes differs"]
     allow_rename: Annotated[bool, "Allow an explicit prototype argument name to replace an existing user name with preserve_locals."]
-    preserve_locals: Annotated[bool, "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Preserve user argument names in compatible unnamed prototype positions."]
+    preserve_locals: Annotated[bool, "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Keep compatible argument names and verify saved Hex-Rays local entries on the target. Conflicting overrides abort the batch."]
     verify_locals: Annotated[bool, "Compare local names and types by storage and definition across a prototype edit"]
     caller_limit: Annotated[int, "Include up to 500 direct callers in local comparison (0 disables)"]
     variable: Annotated[str, "Local variable name (for kind=local)"]
