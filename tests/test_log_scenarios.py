@@ -204,3 +204,27 @@ sys.exit(77)
                             env=env, capture_output=True, timeout=15)
     assert result.returncode == 77, result.stderr
     assert (b"shutdown-stage=native-close" in result.stderr) == (not orphaned)
+
+
+@pytest.mark.parametrize("size", [3, 10, 500])
+def test_review_failure_preview_preserves_matches_and_total_order(size):
+    env = {}
+    match = _worker_function("api_reviews.py", "_review_matches", env)
+    preview = _worker_function("api_reviews.py", "_review_preview", env)
+    rows = [dict(subject=f"v{i}", evidence=f"type {i}") for i in range(size)]
+    before = [r.copy() for r in rows]
+    site, indexes = (1, 2, "local_name"), {}
+    for row in reversed(rows):
+        item = dict(row, evidence="old")
+        assert not match(rows, item, site, indexes)
+        shown = preview(rows, [], item, site, indexes)
+        assert shown[0] is row and len({id(x) for x in shown}) == 3
+        assert not match(rows, item, site, indexes)
+    assert rows == before
+    assert len(indexes) == (2 if size >= 8 else 0)
+    assert preview(rows, [], {"subject": "gone"}, site, indexes) == rows[:3]
+    assert preview(rows, [], {}, site, indexes) == rows[:3]
+    duplicates = rows + [rows[-1].copy()]
+    hits = match(duplicates, rows[-1], site, {})
+    assert len(hits) == 2
+    assert preview(duplicates, hits, rows[-1], site, {}) == [*hits, rows[0]]

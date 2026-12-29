@@ -576,6 +576,23 @@ def _review_matches(candidates, item, site, indexes, *, exact_subject=False):
     return indexes[key].get((subject or None, evidence or None), ())
 
 
+def _review_preview(candidates, matches, item, site, indexes):
+    preferred = matches
+    if not preferred and item.get("subject"):
+        preferred = _review_matches(candidates, {"subject": item["subject"]}, site, indexes)
+    if not preferred:
+        return candidates[:3]
+    preview = list(preferred[:3])
+    if len(preview) < 3:
+        chosen = {id(row) for row in preview}
+        for row in candidates:
+            if id(row) not in chosen:
+                preview.append(row)
+                if len(preview) == 3:
+                    break
+    return preview
+
+
 def _saved_matches(candidates, item, site, indexes):
     """Use the ordinary exact lookup first. Index legacy extensions only on a miss."""
     matches = _review_matches(candidates, item, site, indexes, exact_subject=True)
@@ -737,9 +754,12 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "
                                f"function {item.get('function')}, subject {item.get('subject')}). "
                                "Nothing saved. Use partial=true to record remaining items.")
+            # Rank suggestions only after the strict decision. A crowded site
+            # can have hundreds of locals sharing one instruction address.
+            current = _review_preview(candidates, matches, item, site, indexes)
             result.append(dict(index=i, status="stale" if not matches else "ambiguous",
                                ea=hex(ea), rule=rule, function=item.get("function"),
-                               current=candidates[:3], current_total=len(candidates)))
+                               current=current, current_total=len(candidates)))
             continue
         row = matches[0]
         key = _key(row)

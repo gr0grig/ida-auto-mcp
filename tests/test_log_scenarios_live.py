@@ -1825,3 +1825,28 @@ assert len(disk) == 514
 assert disk[{second!r}]["note"] == {items[1]['note']!r}
 assert disk[{first!r}] == json.loads({before!r})
 """)
+
+
+def test_review_stale_preview_prioritizes_requested_argument(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["three_values"]
+        params = ", ".join(f"int a{i}" for i in range(1, 11))
+        c.edit("set_type", edits={"kind": "function", "addr": addr,
+                                  "signature": f"int __cdecl sample({params})"})
+        rows = c.scan(addrs=addr, kinds="argument_name")["findings"]
+        assert len(rows) == 10 and len({r["ea"] for r in rows}) == 1, rows
+        assert len({r["subject"] for r in rows}) == 10
+        stale = [dict(r, evidence="old evidence", note="Recheck") for r in rows]
+        groups = [dict(function=addr, rule="argument_name", rows=[
+            [r["ea"], r["subject"], r["evidence"], r["note"]] for r in stale])]
+        for args in (dict(items=stale), dict(function_items=stale), dict(groups=groups)):
+            result = c.call("review_batch", partial=True, failures_only=True,
+                            max_output_chars=0, **args)
+            assert result["saved"] == 0 and result["skipped"] == 10
+            for i, decision in enumerate(result["reviews"]):
+                assert decision["status"] == "stale" and decision["index"] == i
+                assert decision["current_total"] == 10 and len(decision["current"]) == 3
+                assert decision["current"][0]["subject"] == rows[i]["subject"]
+                assert decision["current"][0]["evidence"] == rows[i]["evidence"]
+        assert not any(r.get("review_state") for r in c.scan(
+            addrs=addr, kinds="argument_name", include_reviewed=True)["findings"])
