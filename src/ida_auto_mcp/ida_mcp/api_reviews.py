@@ -31,31 +31,38 @@ _PREVIOUS_NODE = "$ ida_multi_mcp.finding_reviews.v1"
 
 @functools.lru_cache(maxsize=1)
 def _decoded_reviews(blob):
-    # Only cache the immutable bytes -> JSON conversion. All callers replace
-    # whole records, never mutate nested values. Detach values sent to clients.
-    return json.loads(blob)
+    # The second value holds only indexes derived from these exact bytes.
+    # All callers replace whole records, never mutate nested values.
+    records = json.loads(blob)
+    _decoded_reviews.last_blob = blob
+    return records, {}
 
 
-def _records():
+def _records(*, indexed=False):
     node = ida_netnode.netnode(_NODE)
     blob = node.getblob(0, "R")
     saved = getattr(_decoded_reviews, "saved", None)
     if saved is not None:
         if blob == saved[0] and node.altval(0):
-            return saved[1].copy()
+            return (saved[1].copy(), saved[3]) if indexed else saved[1].copy()
         # Undo, database switch, migration or an external edit.
         _decoded_reviews.saved = None
     if blob and node.altval(0):
         # Read IDA on every call, including after undo and external changes.
         # Keep one bounded snapshot. Never cache evidence checks or writes.
         if isinstance(blob, bytes) and len(blob) <= 16 * 1024 * 1024:
-            return _decoded_reviews(blob).copy()
-        return json.loads(blob)
+            # getblob creates new bytes. After exact comparison reuse the
+            # original cache key so Python need not hash megabytes again.
+            last = getattr(_decoded_reviews, "last_blob", None)
+            records, indexes = _decoded_reviews(last if last == blob else blob)
+            return (records.copy(), indexes) if indexed else records.copy()
+        records = json.loads(blob)
+        return (records, {}) if indexed else records
     current = json.loads(blob) if blob else {}
     old = ida_netnode.netnode(_PREVIOUS_NODE).getblob(0, "R")
     if old:
-        return {**json.loads(old), **current}
-    return current
+        current = {**json.loads(old), **current}
+    return (current, {}) if indexed else current
 
 
 def _save_batch(records, *, replaced=None):
@@ -115,6 +122,7 @@ def _save_batch(records, *, replaced=None):
     payload = b"".join(parts)
     _save(records, payload)
     _decoded_reviews.cache_clear()
+    _decoded_reviews.last_blob = None
     _decoded_reviews.saved = None
     if len(payload) <= 16 * 1024 * 1024:
         # Rebase every slice, including reused ones, onto this single payload.
@@ -124,7 +132,7 @@ def _save_batch(records, *, replaced=None):
         for i, (chunk, block) in enumerate(blocks):
             blocks[i] = (chunk, view[offset:offset + len(block)])
             offset += len(block) + 1
-        _decoded_reviews.saved = payload, normalized, blocks
+        _decoded_reviews.saved = payload, normalized, blocks, {}
 
 
 def _save(records, payload=None):
@@ -430,7 +438,7 @@ def _extended(old, row):
 
 class ReviewFilter:
     def __init__(self, include_reviewed):
-        self.records = _records()
+        self.records, self._indexes = _records(indexed=True)
         self.include_reviewed = include_reviewed
         # A related function can be fingerprinted before its own finding.
         # Index every saved name signature before visiting any ctree.
@@ -441,7 +449,14 @@ class ReviewFilter:
         self.legacy_unverified = 0
         self.strict_legacy = True
         self.unreviewed_by_rule = {}
-        self._by_scope = None
+        self._by_scope = self._indexes.get("scopes")
+        # Never share ctrees, mutable scan state or evidence decisions.
+        # The indexes belong to a single decoded blob, including after undo.
+        if "names" in self._indexes:
+            names, arrays = self._indexes["names"]
+            name_entries.update(names)
+            self.cache.update((key, list(group)) for key, group in arrays.items())
+            return
         for record in self.records.values():
             old = record["finding"]
             if record.get("name_signature") and old.get("function"):
@@ -449,6 +464,10 @@ class ReviewFilter:
             if (old.get("rule") in {"local_name", "argument_name"} and old.get("function")
                     and record.get("components") and not record.get("name_signature")):
                 self.cache.setdefault(("prior_arrays", int(old["function"], 16)), []).append(record)
+
+        self._indexes["names"] = frozenset(name_entries), {
+            key: tuple(group) for key, group in self.cache.items() if key != "name_entries"
+        }
 
     def _prior_key(self, row):
         if row["rule"] not in ("warning", "call_signature"):
@@ -459,6 +478,7 @@ class ReviewFilter:
                 finding = record["finding"]
                 if finding.get("rule") in ("warning", "call_signature"):
                     self._by_scope.setdefault(_scope(finding), []).append(key)
+            self._indexes["scopes"] = self._by_scope
         matches = [k for k in self._by_scope.get(_scope(row), ())
                    if _extended(self.records[k]["finding"], row)]
         return matches[0] if len(matches) == 1 else None

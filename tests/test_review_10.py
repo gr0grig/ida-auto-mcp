@@ -1126,7 +1126,7 @@ def test_review_filter_indexes_only_persisted_name_signatures():
         "callee": dict(finding=dict(function="0x2", rule="argument_name"), name_signature="abc"),
         "legacy": dict(finding=dict(function="0x3", rule="local_name"), components={"x": "y"}),
     }
-    make = _worker_function("api_reviews.py", "ReviewFilter", {"_records": lambda: records})
+    make = _worker_function("api_reviews.py", "ReviewFilter", {"_records": lambda *, indexed: (records, {})})
     first = make(False)
     assert first.cache["name_entries"] == {2}
     assert first.cache["prior_arrays", 3] == [records["legacy"]]
@@ -1835,3 +1835,51 @@ def test_review_local_storage_lookup_is_linear_and_keeps_collisions(monkeypatch,
     assert [r["subject"] for r in first["current"][:2]] == ["lvar 0", f"lvar {size - 1}"]
     assert identity.call_count == size * 2
     assert all("local_id" not in row for row in data.values())
+
+
+def test_review_indexes_follow_exact_blob_undo_and_migration():
+    import functools
+    import json
+    from types import SimpleNamespace
+
+    def snapshot(addr):
+        return json.dumps({
+            "name": dict(finding=dict(function=addr, rule="local_name"), name_signature="abc"),
+            "old": dict(finding=dict(function=addr, rule="argument_name"), components={"x": "y"}),
+            "warning": dict(finding=dict(function=addr, rule="warning", evidence="old")),
+        }).encode()
+
+    data = {"current": snapshot("0x1"), "old": None}
+    migrated = [True]
+
+    def node(name):
+        return SimpleNamespace(getblob=lambda *_: memoryview(data[name]).tobytes() if data[name] else None,
+                               altval=lambda _: migrated[0])
+
+    env = dict(functools=functools, ida_netnode=SimpleNamespace(netnode=node),
+               _NODE="current", _PREVIOUS_NODE="old", json=json)
+    for name in ("_decoded_reviews", "_records", "_scope", "_extension_suffix", "_extended", "ReviewFilter"):
+        _worker_function("api_reviews.py", name, env)
+    make = env["ReviewFilter"]
+    row = dict(function="0x1", rule="warning", evidence="old. Reaching comparisons and input writes here")
+    first = make(False)
+    assert first._prior_key(row) == "warning"
+    first.cache["name_entries"].clear()
+    first.cache["prior_arrays", 1].clear()
+    first.cache["cf", 1] = object()
+    del first.records["name"]
+    again = make(True)
+    assert again._by_scope is first._by_scope
+    assert again._prior_key(row) == "warning"
+    assert again.cache == {"name_entries": {1}, ("prior_arrays", 1): [again.records["old"]]}
+    assert "name" in again.records
+    data["current"] = snapshot("0x2")
+    other = make(False)
+    assert other.cache["name_entries"] == {2} and other._prior_key(row) is None
+    data["current"] = snapshot("0x1")
+    assert make(False)._prior_key(row) == "warning"
+    migrated[0] = False
+    data["old"] = b'{"extra":{"finding":{"rule":"local_name","function":"0x3"},"name_signature":"xyz"}}'
+    assert make(False).cache["name_entries"] == {1, 3}
+    data["old"] = None
+    assert make(True).cache["name_entries"] == {1}
