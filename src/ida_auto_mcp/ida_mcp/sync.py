@@ -404,6 +404,10 @@ def sync_wrapper(ff, timeout_override: float | None = None):
 
         old_profile = sys.getprofile()
         marker = None
+        if (os.name == "nt" and getattr(MCP_SERVER, "runtime_name", None)
+                and getattr(MCP_SERVER, "_generation_runtime", None) != MCP_SERVER.runtime_name):
+            from ..read_generation import bind_after_reload
+            bind_after_reload(MCP_SERVER)
         publisher = getattr(MCP_SERVER,"_read_generation",None)
         if publisher is not None:
             publisher.begin(ff.__name__)

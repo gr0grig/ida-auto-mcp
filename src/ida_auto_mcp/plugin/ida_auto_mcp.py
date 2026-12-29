@@ -200,6 +200,10 @@ class IdaAutoMcpPlugin(idaapi.plugin_t):
                     "pid": os.getpid(), "idb_path": metadata["idb_path"],
                 }
 
+                if ida_kernwin.is_idaq():
+                    from ida_auto_mcp import read_generation
+                    read_generation.start(mcp_server, self.server_port, metadata.get("input_fingerprint"), gui=True)
+
                 # Register with central instance registry
                 self.instance_id = register_instance(
                     pid=os.getpid(),
@@ -257,6 +261,11 @@ class IdaAutoMcpPlugin(idaapi.plugin_t):
             return
 
         print("[ida-auto-mcp] Stopping server...")
+
+        publisher = getattr(self.mcp_server, "_read_generation", None)
+        if publisher is not None:
+            publisher.close()
+            self.mcp_server._read_generation = None
 
         # Stop heartbeat
         self.stop_event.set()

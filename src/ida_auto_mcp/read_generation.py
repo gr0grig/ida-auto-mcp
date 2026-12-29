@@ -1,4 +1,4 @@
-"""Conservative read generations for single-IDB Windows IDALib workers only."""
+"""Conservative Windows read generations for IDALib and validated GUI reads."""
 
 import hashlib
 import json
@@ -7,13 +7,25 @@ import os
 import time
 import uuid
 
-from . import __version__
+try:
+    from . import __version__
+except ImportError:  # Worker runtimes loaded by older hot-reload hosts.
+    from ida_auto_mcp import __version__
 from .identity import _operation_tag
 
 # No fresh-read API, page continuation, debugger, editing or Python execution.
 READS = frozenset(
     {"list_funcs", "list_globals", "lookup_funcs", "function_scope", "get_bytes", "function_observation"}
 )
+# GUI views can change decompiler options without changing the database.
+GUI_READS = READS - {"function_observation"}
+
+
+def gui_capable(info):
+    return (info.get("type", "gui") == "gui" and bool(info.get("plugin_version"))
+            and os.name == "nt")
+
+
 _PASSIVE = READS | {"idb_identity_resource", "analysis_status", "server_health"}
 SIZE = 1024
 MAX_AGE = 5
@@ -27,11 +39,12 @@ def _tag(pid, port, fingerprint):
 class Publisher:
     """Owned by the worker, never shared across database opens or hot reloads."""
 
-    def __init__(self, port, fingerprint):
+    def __init__(self, port, fingerprint, *, gui=False):
+        self.gui = gui
         tag = _tag(os.getpid(), port, fingerprint)
         if not tag:
             raise ValueError("Missing identity")
-        self.memory = mmap.mmap(-1, SIZE, tagname=tag)
+        self.memory = mmap.mmap(-1, SIZE, tagname=tag + ".gui" if gui else tag)
         self.nonce = uuid.uuid4().hex
         self.sequence = 0
         self.depth = 0
@@ -64,10 +77,15 @@ class Publisher:
 
             api_core._observe_cache_changes()
             ready = getattr(server, "_metadata_watch", None)
+            if self.gui:
+                import ida_dbg
+                if ida_dbg.is_debugger_on():
+                    self.invalidate()
+                    return
             if (
                 not ready
                 or not ida_auto.auto_is_ok()
-                or ida_kernwin.is_idaq()
+                or bool(ida_kernwin.is_idaq()) != self.gui
                 or getattr(ready, "owner", None) is not api_core.reset_caches
             ):
                 self.invalidate()
@@ -76,8 +94,8 @@ class Publisher:
             if self.last != revision:
                 self.invalidate()
                 self.last = revision
-            allowed = sorted(READS.intersection(server.tools.methods))
-            data = json.dumps([self.nonce, self.sequence, __version__, allowed, time.monotonic()]).encode()
+            allowed = sorted((GUI_READS if self.gui else READS).intersection(server.tools.methods))
+            data = json.dumps([self.nonce, self.sequence, server.version, allowed, time.monotonic()]).encode()
             self.memory[1:] = (hashlib.sha256(data).digest() + data).ljust(SIZE - 1, b"\0")
             self.memory[0] = 1
         except Exception:
@@ -90,18 +108,33 @@ class Publisher:
             self.memory = None
 
 
-def start(server, port, fingerprint):
+def start(server, port, fingerprint, *, gui=False):
     if os.name == "nt":
         try:
-            server._read_generation = Publisher(port, fingerprint)
+            server._read_generation = Publisher(port, fingerprint, gui=gui)
         except (OSError, ValueError, TypeError):
             server._read_generation = None
 
 
+def bind_after_reload(server):
+    """The old plugin owns the listener. Bind the new publisher on the IDA thread."""
+    import ida_kernwin
+
+    listener = getattr(server, "_http_server", None)
+    if listener is None:
+        return
+    old = getattr(server, "_read_generation", None)
+    if old is not None:
+        old.close()
+    identity = getattr(listener, "operation_identity", None) or {}
+    start(server, listener.server_port, identity.get("input_fingerprint"), gui=bool(ida_kernwin.is_idaq()))
+    server._generation_runtime = server.runtime_name
+
+
 def _snapshot(info):
     """Read one stable publication for both routing and diagnostics."""
-    if info.get("type") != "idalib":
-        return None, (), "not_idalib"
+    if info.get("type") != "idalib" and not gui_capable(info):
+        return None, (), "unsupported_worker"
     if os.name != "nt":
         return None, (), "unsupported_platform"
     if info.get("host") not in ("127.0.0.1", "localhost", "::1"):
@@ -110,6 +143,8 @@ def _snapshot(info):
         tag = _tag(info["pid"], info["port"], info["input_fingerprint"])
         if not tag:
             return None, (), "missing_identity"
+        if gui_capable(info):
+            tag += ".gui"
         with mmap.mmap(-1, SIZE, tagname=tag, access=mmap.ACCESS_READ) as memory:
             raw = memory[:]
             if raw[0] != 1 or raw != memory[:]:
@@ -126,6 +161,8 @@ def _snapshot(info):
             return None, (), "version_mismatch"
         if not 0 <= time.monotonic() - stamp < MAX_AGE:
             return None, (), "marker_expired"
+        if gui_capable(info):
+            allowed = GUI_READS.intersection(allowed)
         return (nonce, sequence, version), allowed, "ready"
     except (OSError, TypeError, KeyError, ValueError, OverflowError, IndexError):
         return None, (), "marker_unavailable"

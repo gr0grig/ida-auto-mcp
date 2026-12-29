@@ -136,7 +136,15 @@ class InstanceRouter:
             return dict(error="IDA is busy. The requested operation was not forwarded.",
                         reason="instance_busy", transient=True, **marker,
                         hint="Check operation_status and retry when this instance is free.")
-        problem = self._identity_error(instance_id, instance_info, control=control)
+        from .read_generation import GUI_READS, gui_capable
+        gui_read = (not fresh and method == "tools/call" and params.get("name") in GUI_READS
+                    and gui_capable(instance_info) and bool(instance_info.get("idb_path")))
+        # GUI edits can bypass MCP. Sample the live main-thread revision through
+        # the ordinary identity resource before considering any GUI cache hit.
+        if gui_read:
+            problem = self._identity_error(instance_id, instance_info, refresh=True)
+        else:
+            problem = self._identity_error(instance_id, instance_info, control=control)
         if problem == "identity_unavailable" and marker and params.get("name") == "operation_status":
             current = busy_operation(instance_info)
             if current:
@@ -209,7 +217,7 @@ class InstanceRouter:
         # Route the request
         if protected is not None:
             return self._send_request(instance_info, method, forward_params, protected)
-        if not fresh and method=="tools/call" and instance_info.get("type")=="idalib" and instance_info.get("idb_path"):
+        if gui_read or (not fresh and method=="tools/call" and instance_info.get("type")=="idalib" and instance_info.get("idb_path")):
             from .read_generation import READS
             if params.get("name") in READS:
                 return self.read_cache.read(instance_info,forward_params,get_current_cancel_event(),
@@ -226,7 +234,7 @@ class InstanceRouter:
         """
         return self._identity_error(instance_id, instance_info) is None
 
-    def _identity_error(self, instance_id, instance_info, *, control=False):
+    def _identity_error(self, instance_id, instance_info, *, control=False, refresh=False):
         expected = normalize_fingerprint(instance_info.get("input_fingerprint"))
         if expected is None:
             return "registration_missing_identity"
@@ -240,7 +248,7 @@ class InstanceRouter:
         )
         with self._cache_lock:
             entry = self._binary_path_cache.get(instance_id)
-        if not control and entry and entry[0] == signature and now - entry[2] < self._cache_timeout:
+        if not refresh and not control and entry and entry[0] == signature and now - entry[2] < self._cache_timeout:
             identity = entry[1]
         else:
             identity = (query_binary_identity(signature[0], signature[1], control=True)

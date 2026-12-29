@@ -70,6 +70,9 @@ def test_swap_worker_without_closing_database(build, isolated_package):
             assert c.call("plugin_update", action="reload")["status"] == "reloaded"
             health = c.call("server_health")
             assert health.get("reloaded_marker") == 987, (health, list(root.parent.iterdir()))
+            if os.name == "nt":
+                status = c.call("cache_control", action="status", scope="database")
+                assert status["availability"]["eligible_now"], status
             assert health["idb_path"] == initial["idb_path"]
             assert c.call("py_eval", code="print(marker)", context_id=context)["stdout"].strip() == "777"
         source.write_text("raise RuntimeError('invalid test generation')\n", encoding="utf-8")
@@ -275,3 +278,33 @@ def test_local_release_install(build, local_release):
 @pytest.mark.skipif(HEADLESS or not os.getenv("IDA_UPDATE_LOCAL"), reason="GUI and local v1.0 tag")
 def test_local_release_menu(request, build, local_release):
     check_menu_update(request, build, "1.0", local_release[1])
+
+
+@pytest.mark.skipif(not os.getenv("IDA_CACHE_PREVIOUS_PACKAGE"), reason="requires local historical runtime")
+def test_cache_upgrade_in_place(build, package_path, monkeypatch, tmp_path):
+    from ida_auto_mcp import updater
+    old = Path(os.environ["IDA_CACHE_PREVIOUS_PACKAGE"])
+    root = package_path
+    shutil.copytree(old, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    isolate_update_state(root)
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "reuse"))
+    with live_session(build("decomp_scan"), load_exports=False) as c:
+        info = c.server.registry.get_instance(c.instance)
+        old_version = info["plugin_version"]
+        assert old_version != __version__
+        folder = root.parent / "test-state" / "updates" / updater.update_dir(root).name
+        folder.mkdir(parents=True)
+        archive = Path(os.environ["IDA_CACHE_TEST_ARCHIVE"])
+        manifest, files = updater._read_release(archive.read_bytes(), old_version, True)
+        assert manifest["version"] == __version__
+        updater._stage(folder, manifest, files)
+        updater._publish(folder, manifest)
+        result = c.call("plugin_update", action="reload")
+        assert result["running_version"] == __version__, result
+        read = lambda: c.call("list_funcs", queries={"count": 5})
+        assert read() == read()
+        status = c.call("cache_control", action="status")
+        print(status)
+        assert status["availability"]["eligible_now"]
+        assert status["process_counts"]["ram_hits"] >= 1
+        assert c.server.registry.get_instance(c.instance)["pid"] == info["pid"]

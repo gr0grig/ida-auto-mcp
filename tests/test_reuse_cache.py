@@ -301,7 +301,7 @@ def test_cache_status_distinguishes_policy_from_eligibility(case):
     registry = SimpleNamespace(get_instance=lambda key: info)
     args = dict(action="status", instance_id="test")
     status = cache.control(registry, args)
-    assert status["settings"]["enabled"] and status["availability"]["reason"] == "not_idalib"
+    assert status["settings"]["enabled"] and status["availability"]["reason"] == "unsupported_worker"
     assert not status["availability"]["eligible_now"]
     assert "availability" not in cache.control(None, dict(action="status"))
     cache.control(registry, dict(args, action="configure", enabled=False))

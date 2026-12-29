@@ -245,3 +245,64 @@ if {OPEN_ENV!r} in os.environ and (not _seen.exists() or len(_seen.read_text().s
                          save=False)["close_scheduled"]
         assert db._pending[target.resolve()].wait(timeout=20) == 0
         assert hashlib.sha256(target.read_bytes()).digest() == before
+
+
+@pytest.mark.skipif(HEADLESS, reason="Requires isolated interactive IDA")
+def test_gui_read_cache(build, tmp_path, monkeypatch):
+    from ida_auto_mcp import read_generation
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "reuse"))
+    # Change the IDB from a GUI timer, outside the MCP dispatch path.
+    loader = Path(os.environ["IDAUSR"]) / "plugins" / "ida_auto_mcp.py"
+    with loader.open("a", encoding="utf-8") as stream:
+        stream.write("""
+def _cache_test_rename():
+    import ida_name, idautils, os
+    from pathlib import Path
+    request = Path(os.environ["MCP_TEST_DIALOG_DIR"]) / "rename.request"
+    if not request.exists():
+        return 50
+    assert ida_name.set_name(next(idautils.Functions()), "externalRename", ida_name.SN_NOWARN)
+    request.rename(request.with_suffix(".done"))
+    return -1
+import ida_kernwin
+_cache_test_timer = ida_kernwin.register_timer(50, _cache_test_rename)
+""")
+    with database(build("decomp_scan"), create=True, loader_batch=True) as (c, _):
+        info = c.server.registry.get_instance(c.instance)
+        assert read_generation.gui_capable(info), info.get("plugin_version")
+        def read():
+            return c.call("list_funcs", queries={"count": 100}, max_output_chars=0)
+        first = read()
+        assert first == read()
+        status = c.call("cache_control", action="status")
+        print(status)
+        assert status["availability"]["eligible_now"]
+        assert status["process_counts"]["ram_hits"] >= 1
+        assert "function_observation" not in status["availability"]["eligible_tools"]
+        assert not read_generation.current(info, "function_observation")
+        assert not read_generation.current(dict(info, type="idalib"), "list_funcs")
+        request = Path(os.environ["MCP_TEST_DIALOG_DIR"]) / "rename.request"
+        request.touch()
+        deadline = time.monotonic() + 5
+        while not request.with_suffix(".done").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        external = read()
+        assert first != external and "externalRename" in str(external)
+        assert external == read()
+        c.python("""
+import ida_name, idautils
+assert ida_name.set_name(next(idautils.Functions()), 'cacheChangedName', ida_name.SN_NOWARN)
+""")
+        c.call("analysis_wait")
+        updated = read()
+        assert updated != first and "cacheChangedName" in str(updated)
+        assert read() == updated
+        c.call("cache_control", action="configure", enabled=False)
+        assert c.call("cache_control", action="status")["availability"]["reason"] == "disabled"
+        assert read() == updated
+        c.call("cache_control", action="inherit")
+        assert read() == updated
+        assert read() == updated
+        assert c.call("cache_control", action="stats")["process_counts"]["ram_hits"] >= 3
+    assert not read_generation.current(info, "list_funcs")

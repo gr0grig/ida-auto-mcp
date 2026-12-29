@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.193
+Version: v1.194
 
 ## Stack addresses in pointer differences
 
