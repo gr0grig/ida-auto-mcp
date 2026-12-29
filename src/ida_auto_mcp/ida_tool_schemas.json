@@ -8630,6 +8630,10 @@
           "minItems": 1,
           "maxItems": 100,
           "description": "Atomic batch of {addr, expression_id, member_index} at distinct sites in this function. Use expression_ids instead for all occurrences of the same expression at a site. Use current inspection IDs. Returns changed and verified counts."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Only with inspect_addrs. Each expression references member_tables[member_table], a list of [name, type] pairs indexed by member_index."
         }
       },
       "required": [

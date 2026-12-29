@@ -651,6 +651,13 @@ ida_auto.auto_wait()
         assert singles[2]["related_addrs"] == [sites[3]]
         params = dict(addr=sites[0], inspect_addrs=sites[1:], timeout_sec=600)
         assert c.call("union_selection", **params)["sites"] == singles
+        packed = c.call("union_selection", compact=True, **params)
+        assert len(packed["member_tables"]) == 1
+        for site in packed["sites"]:
+            for item in site["expressions"]:
+                table = packed["member_tables"][item.pop("member_table")]
+                item["members"] = [dict(index=i, name=n, type=t) for i, (n, t) in enumerate(table)]
+        assert packed["sites"] == singles
         expr, = singles[1]["expressions"]
         edit = dict(expression_id=expr["expression_id"], member_index=1-expr["selected"])
         assert "expression_id" in c.call_result("union_selection", addr=sites[0], **edit)["error"]
@@ -665,6 +672,9 @@ ida_auto.auto_wait()
             expr, = singles[i]["expressions"]
             edits.append(dict(addr=sites[i], expression_id=expr["expression_id"],
                               member_index=1 - expr["selected"]))
+        with pytest.raises(AssertionError, match="read-only inspect_addrs"):
+            c.call("union_selection", addr=sites[0], compact=True, edits=edits)
+        assert c.call("union_selection", **params)["sites"] == singles
         for bad, msg in [(dict(edits[1], expression_id="old"), "expression_id"),
                          (dict(edits[1], member_index=99), "member_index"),
                          (edits[0], "distinct")]:

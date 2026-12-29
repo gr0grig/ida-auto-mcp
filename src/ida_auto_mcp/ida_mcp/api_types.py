@@ -1661,6 +1661,25 @@ def _apply_union_batch(cf, edits):
             ida_hexrays.mark_cfunc_dirty(entry)
 
 
+def _compact_union_sites(sites):
+    """Share identical member layouts, including across duplicate requested sites."""
+    tables, by_layout, results = [], {}, []
+    for site in sites:
+        expressions = []
+        for info in site["expressions"]:
+            members = info["members"]
+            key = tuple((m["index"], m["name"], m["type"]) for m in members)
+            if key not in by_layout:
+                by_layout[key] = len(tables)
+                tables.append([[name, ty] for _, name, ty in key])
+            row = info.copy()
+            del row["members"]
+            row["member_table"] = by_layout[key]
+            expressions.append(row)
+        results.append(dict(site, expressions=expressions))
+    return {"sites": results, "member_tables": tables}
+
+
 @tool
 @idasync
 def union_selection(
@@ -1670,12 +1689,15 @@ def union_selection(
     inspect_addrs: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Inspect 1..100 additional addresses in this function. Returns sites including addr in input order. Read only."] = None,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
     edits: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Atomic batch of {addr, expression_id, member_index} at distinct sites in this function. Use expression_ids instead for all occurrences of the same expression at a site. Use current inspection IDs. Returns changed and verified counts."] = None,
+    compact: Annotated[bool, "Only with inspect_addrs. Each expression references member_tables[member_table], a list of [name, type] pairs indexed by member_index."] = False,
 ) -> dict:
     """Inspect union accesses or select members at distinct instructions in one function.
     For a member without its own address, use its nearest addressed ancestor.
     Inspection and verification use fresh pseudocode so recent field type changes are visible.
     At a call or pseudocode line address, related_addrs lists other instructions owning union expressions.
     Inspect each exact address before editing. Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
+    if compact and (inspect_addrs is None or edits is not None or expression_id or member_index != -1):
+        raise IDAError("compact requires read-only inspect_addrs")
     ea = parse_address(addr)
     cf = decompile_checked(ea, fresh=True)
     entry = cf.entry_ea
@@ -1699,7 +1721,7 @@ def union_selection(
             if hints[site]:
                 result["related_addrs"] = [hex(a) for a in sorted(hints[site])]
             results.append(result)
-        return {"sites": results}
+        return _compact_union_sites(results) if compact else {"sites": results}
     if member_index == -1 and not expression_id:
         related = set()
         accesses = _union_accesses(cf, ea, related)
