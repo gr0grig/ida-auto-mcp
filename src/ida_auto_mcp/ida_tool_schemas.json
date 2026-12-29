@@ -6579,7 +6579,7 @@
   },
   {
     "name": "review_batch",
-    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Invalid requests abort before writing.",
+    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Omitted related_addrs retain saved links, [] clears them. Invalid requests abort before writing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6765,7 +6765,7 @@
               "type": "null"
             }
           ],
-          "description": "Additional evidence addresses in this IDB"
+          "description": "Additional evidence addresses in this IDB. Omit to preserve existing links, pass [] to clear."
         },
         "subject": {
           "anyOf": [
@@ -6784,7 +6784,7 @@
         },
         "review_id": {
           "type": "string",
-          "description": "Saved review ID for forget"
+          "description": "Saved review ID for forget or reconfirm. Optional exact identity guard when recording."
         },
         "offset": {
           "type": "integer",

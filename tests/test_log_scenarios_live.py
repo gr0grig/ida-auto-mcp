@@ -2190,3 +2190,53 @@ def test_argument_register_placeholder_requires_matching_storage(build):
                 assert result["saved"] == 1
             else:
                 assert not rows and not protected, (rows, protected)
+
+
+@pytest.mark.parametrize("mode", ["single", "items", "group", "wrong_id"])
+def test_review_note_dependencies(build, mode):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"""
+import ida_bytes, ida_segment
+assert ida_name.set_name({addr}, "unknown_libname_7")
+assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "review_links", "DATA")
+assert ida_bytes.create_dword(0x30000000, 4)
+ida_bytes.put_dword(0x30000000, 11)
+""")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        links = ["0x30000000"]
+        key = c.call("review_batch", items=[dict(row, note="original", related_addrs=links)])["reviews"][0]["review_id"]
+        args = dict(action="record", addr=addr, rule=row["rule"], function=addr, note="edited", review_id=key)
+        if mode == "wrong_id":
+            response = c.server.router.route_request("tools/call", {"name": "review_finding", "arguments":
+                dict(args, instance_id=c.instance, review_id="f" * 32)})
+            assert response.get("isError"), response
+            saved, = c.call("review_finding", action="list")["reviews"]
+            assert saved["note"] == "original" and saved["related_addrs"] == links
+            return
+        if mode == "single":
+            changed = c.call("review_finding", **args)
+        elif mode == "group":
+            site = [row["ea"], row.get("subject", ""), row["evidence"]]
+            changed, = c.call("review_batch", verbose=True, groups=[
+                dict(site=site, rule=row["rule"], rows=[[addr, "edited"]])])["reviews"]
+        else:
+            changed, = c.call("review_batch", verbose=True, items=[
+                dict(row, review_id=key, note="edited")])["reviews"]
+        assert changed["related_addrs"] == links and changed["review_id"] == key
+        saved, = c.call("review_finding", action="list")["reviews"]
+        assert saved["note"] == "edited" and saved["related_addrs"] == links
+        c.python("import ida_bytes; ida_bytes.put_dword(0x30000000, 42)")
+        current, = c.scan(addrs=addr, kinds="placeholder_name", include_reviewed=True)["findings"]
+        assert current["review_state"] == "reopened"
+        if mode == "items":
+            c.python("import ida_segment; assert ida_segment.del_segm(0x30000000, ida_segment.SEGMOD_KILL)")
+            response = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments":
+                dict(instance_id=c.instance, items=[dict(row, note="invalid")], partial=True)})
+            assert response.get("isError") and "outside the database" in str(response), response
+            saved, = c.call("review_finding", action="list")["reviews"]
+            assert saved["note"] == "edited" and saved["related_addrs"] == links
+        cleared = c.call("review_finding", **args, related_addrs=[])
+        assert cleared["related_addrs"] == []
+        saved, = c.call("review_finding", action="list")["reviews"]
+        assert saved["related_addrs"] == []

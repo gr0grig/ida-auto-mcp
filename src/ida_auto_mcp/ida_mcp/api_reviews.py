@@ -527,10 +527,10 @@ def review_finding(
     addr: Annotated[str, "Evidence address (ea) of the finding"] = "",
     function: Annotated[str, "Containing function from decomp_scan; omit for standalone database findings"] = "",
     note: Annotated[str, "Reason for the review decision"] = "",
-    related_addrs: Annotated[list[str] | None, "Additional evidence addresses in this IDB"] = None,
+    related_addrs: Annotated[list[str] | None, "Additional evidence addresses in this IDB. Omit to preserve existing links, pass [] to clear."] = None,
     subject: Annotated[str | None, "Optional exact subject to distinguish findings at the same address"] = None,
     evidence: Annotated[str, "Optional exact finding text to guard against a stale decision"] = "",
-    review_id: Annotated[str, "Saved review ID for forget"] = "",
+    review_id: Annotated[str, "Saved review ID for forget or reconfirm. Optional exact identity guard when recording."] = "",
     offset: Annotated[int, "First saved review for list or first conflict for audit_ids"] = 0,
     count: Annotated[int, "Maximum saved reviews or ID conflicts to list (1..100)"] = 25,
     timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
@@ -569,7 +569,8 @@ def review_finding(
     if action != "record":
         raise IDAError("Expected record, list, audit_ids, reconfirm or forget")
     return _record_many([dict(addr=addr, function=function, note=note, rule=rule, related_addrs=related_addrs,
-                              subject=subject, evidence=evidence)], records, use_cache=use_cache)[0]
+                              subject=subject, evidence=evidence, review_id=review_id or None)],
+                        records, use_cache=use_cache)[0]
 
 
 def _review_matches(candidates, item, site, indexes, *, exact_subject=False):
@@ -656,6 +657,13 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             resolved[value] = parse_address(value)
         return resolved[value]
 
+    def validate_links(related, index):
+        for a in related:
+            if a not in mapped:
+                if not ida_bytes.is_mapped(a):
+                    raise IDAError(f"A related address in item {index} is outside the database")
+                mapped.add(a)
+
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             raise IDAError(f"Item {i} must be an object")
@@ -712,11 +720,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if links is not None and not isinstance(links, list):
             raise IDAError(f"Item {i} requires a list for related_addrs")
         related = sorted({address(a, i, "related") for a in links or ()})
-        for a in related:
-            if a not in mapped:
-                if not ida_bytes.is_mapped(a):
-                    raise IDAError(f"A related address in item {i} is outside the database")
-                mapped.add(a)
+        validate_links(related, i)
         prepared.append((entry, ea, rule, item, note.strip(), related, bucket))
 
     # Compute this across the entire batch before processing related functions.
@@ -820,6 +824,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             previous = records.get(key)
             if previous is not None and previous["finding"] != row and _key(previous["finding"]) != key:
                 raise IDAError(f"Item {i}: saved review ID no longer matches its finding. Inspect before replacing.")
+            # A note-only edit must not silently narrow the evidence fingerprint.
+            # Resolve inherited links only after matching the exact current finding.
+            if previous is not None and item.get("related_addrs") is None:
+                related = previous["related"]
+                validate_links(related, i)
             from .rpc import MCP_SERVER
             candidate = {"finding": row, "note": note, "related": related,
                          "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
@@ -929,7 +938,7 @@ def _expand_groups(groups, records, expected_ids):
                 raise IDAError(f"Item {len(items)} requires a nonempty individual note")
             items.append(dict(function=function, rule=group["rule"], ea=row[0],
                               subject=row[1], evidence=row[2], note=prefix + row[3],
-                              related_addrs=row[4] if len(row) == 5 else []))
+                              related_addrs=row[4] if len(row) == 5 else None))
     return items
 
 
@@ -946,7 +955,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  forget: Annotated[list[str] | None, {"minItems": 1, "maxItems": 500}, "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."] = None,
                  groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For repeated evidence use {function,rule,match:[subject,evidence],rows} with [ea,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Each row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."] = None,
                  summary_only: Annotated[bool, "Return totals and skipped_indices grouped by reason instead of reviews. No IDs or evidence. Validation is unchanged. Incompatible with verbose and failures_only."] = False) -> dict:
-    """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Invalid requests abort before writing."""
+    """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Omitted related_addrs retain saved links, [] clears them. Invalid requests abort before writing."""
     if groups is not None and any(x is not None for x in (items, function_items, reconfirm, forget)):
         raise IDAError("Provide groups alone")
     if forget is not None:
