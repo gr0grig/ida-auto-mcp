@@ -795,6 +795,20 @@ def test_reused_register_transaction(build, tmp_path):
             for v in same[:3]
         ]
         assert all(v["type"] != "unsigned int" for v in same[:3])
+        # A narrower type can be accepted by Hex-Rays but change the register view.
+        (narrow,) = c.call(
+            "set_type", edits=[dict(edits[0], ty="unsigned short", preview=True)],
+            max_output_chars=0,
+        )
+        assert narrow["ok"] and narrow["rolled_back"] and not narrow["applied"], narrow
+        assert (narrow["register_width_before"], narrow["register_width_after"]) == (4, 2)
+        assert read() == original
+        (same_width,) = c.call(
+            "set_type", edits=[dict(edits[0], preview=True)], max_output_chars=0,
+        )
+        assert same_width["ok"] and same_width["rolled_back"]
+        assert not {"register_width_before", "register_width_after"}.intersection(same_width)
+        assert read() == original
         # Pretend the second write succeeded without storing its explicit type.
         c.python("""
 import ida_hexrays as hx

@@ -1070,6 +1070,7 @@ def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=No
 
 def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
     name_before = var.name
+    register_width = var.width if var.is_reg1() or var.is_reg2() else None
     saved = ida_hexrays.lvar_saved_info_t()
     saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
     saved.type = tif
@@ -1204,6 +1205,9 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
                                    for m in frame.iter_udt()):
                 raise ValueError(f"Frame gap at {start:#x} was lost")
         key, name, actual_type = local_id(ea, current[0]), current[0].name, str(current[0].type())
+        width_change = {}
+        if register_width is not None and current[0].width != register_width:
+            width_change = {"register_width_before": register_width, "register_width_after": current[0].width}
         observed = {}
         reusable = verified is not None and not current[0].is_arg_var
         sync = _sync_arguments(fresh, current, observed=observed)
@@ -1211,7 +1215,7 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             verified[ea] = fresh
         return {"edit": edit, **({"frame_gap": padding} if padding else {}), "ok": True, "error": None, "type": actual_type,
                 "local_id": key, "name_before": name_before,
-                "name_after": observed.get(key, name), **sync}
+                "name_after": observed.get(key, name), **width_change, **sync}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)
@@ -2206,7 +2210,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
-    Use kind=local for Hex-Rays selectors. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
+    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
