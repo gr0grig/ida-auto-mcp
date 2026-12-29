@@ -1475,6 +1475,50 @@ def split_register_local(
     return _split_storage(addr, local, at, preview, "register")
 
 
+def _tail_first_pair(cf, local, site, size):
+    """Prove two adjacent, independent stores cover the slot in reverse order."""
+    import ida_gdl
+
+    variables = cf.get_lvars()
+
+    def field(stmt):
+        if stmt.op != hx.cit_expr or stmt.cexpr.op != hx.cot_asg:
+            return None
+        expr = stmt.cexpr
+        lhs, rhs = expr.x, expr.y
+        if lhs.op != hx.cot_memref or lhs.x.op != hx.cot_var:
+            return None
+        if local_id(cf.entry_ea, variables[lhs.x.v.idx]) != local:
+            return None
+        while rhs.op == hx.cot_cast:
+            rhs = rhs.x
+        if rhs.op == hx.cot_var:
+            if variables[rhs.v.idx].location.compare(variables[lhs.x.v.idx].location) == 0:
+                return None
+        elif rhs.op != hx.cot_num:
+            return None
+        return expr.ea, lhs.m, lhs.type.get_size()
+
+    matches = []
+    for item in cf.treeitems:
+        if item.op != hx.cit_block:
+            continue
+        block = list(item.cinsn.cblock)
+        for first, second in zip(block, block[1:]):
+            if first.op != hx.cit_expr or first.cexpr.ea != site:
+                continue
+            high, low = field(first), field(second)
+            if (high and low and site < low[0] and 0 < high[1] < size
+                    and high[1] + high[2] == size and low[1:] == (0, high[1])):
+                matches.append((high, low))
+    if len(matches) == 1 and any(
+        b.start_ea <= site < matches[0][1][0] < b.end_ea
+        for b in ida_gdl.FlowChart(ida_funcs.get_func(cf.entry_ea))
+    ):
+        return matches[0]
+    return None
+
+
 def _split_storage(addr, local, at, preview, mode, new_type=""):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
@@ -1517,8 +1561,13 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
             if (lhs.op == hx.cot_var and local_id(ea, cf.get_lvars()[lhs.v.idx]) == local
                     and 0 < width <= typ.get_size() and site != var.defea):
                 hits += 1
-        if hits != 1:
-            raise IDAError("Expected one field store at byte zero of the selected aggregate")
+        pair = None
+        if not hits and site != var.defea and typ.get_size() == var.width and sum(
+            i.ea == site and i.op == hx.cot_asg for i in cf.treeitems
+        ) == 1:
+            pair = _tail_first_pair(cf, local, site, var.width)
+        if hits != 1 and not pair:
+            raise IDAError("Expected one field store at byte zero or a verified tail-first pair")
     if mode == "argument_home" and not var.is_arg_var:
         import ida_frame
 
@@ -1650,6 +1699,14 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
                 or current[key].is_overlapped_var
             ):
                 return dict(ok=False, reason="Split changed the original type or introduced overlapping locals. Saved settings restored.")
+            if mode == "first_store" and pair:
+                if _tail_first_pair(fresh, key, site, var.width) != pair or any(
+                    k not in current or current[k].width != old.width
+                    or not current[k].type().equals_to(old.type())
+                    or (current[k].is_overlapped_var and not old.is_overlapped_var)
+                    for k, old in before.items() if old.location.compare(var.location) == 0
+                ):
+                    return dict(ok=False, reason="Unverified field pair or previous lifetime. Saved settings restored.")
             if mode == "first_store" and cast_copy:
                 # A partially split aggregate may keep the high fields on
                 # the old binding even when neither local is marked red.

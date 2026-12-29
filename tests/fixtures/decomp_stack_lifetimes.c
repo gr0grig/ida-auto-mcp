@@ -137,3 +137,50 @@ API __declspec(naked) int reused_iterator(void) {
         ret
     }
 }
+
+API __declspec(naked) int tail_pair(int low, int high) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov dword ptr [ebp-8], 0
+        lea eax, [ebp-8]
+        push eax
+        call fill_pair
+        add esp, 4
+        mov ecx, [ebp+8]
+        mov edx, [ebp+12]
+        mov [ebp-4], edx
+        lea eax, [ebp-8]
+        mov [ebp-8], ecx
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+API __declspec(naked) int tail_only(int low, int high) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov dword ptr [ebp-8], 0
+        lea eax, [ebp-8]
+        push eax
+        call fill_pair
+        add esp, 4
+        mov ecx, [ebp+8]
+        mov edx, [ebp+12]
+        mov [ebp-4], edx
+        lea eax, [ebp-8]
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}

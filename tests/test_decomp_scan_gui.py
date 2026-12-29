@@ -3482,3 +3482,38 @@ assert scan.compat.variadic_minimum(details) == 0
 print('verified')
 """)
         assert result == "verified"
+
+
+def test_first_store_tail_pair(build, tmp_path):
+    saved = tmp_path / "tail.i64"
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        c.declare("struct TailPair { int low, high; };")
+        c.types(fill_pair="int __cdecl f(TailPair *slot)", read_pair="int __cdecl f(TailPair *slot)")
+        c.call("analysis_wait", timeout_sec=60)
+        for name in ("tail_only", "tail_pair"):
+            ea = c.exports[name]
+            before = c.code(name)
+            slot, = [v for v in c.call("list_locals", addr=ea)["locals"] if v["type"] == "TailPair"]
+            site = c.python(f"""
+import idautils,idc
+print(hex(next(a for a in idautils.FuncItems({ea}) if idc.print_insn_mnem(a)=='mov'
+               and idc.print_operand(a,1)=='edx' and '[' in idc.print_operand(a,0))))
+""")
+            args = dict(addr=ea, local=slot["local_id"], at=site, boundary="first_store", new_type="TailPair")
+            if name == "tail_only":
+                with pytest.raises(AssertionError, match="Expected one field store"):
+                    c.call("split_stack_local", **args)
+                assert c.code(name) == before
+                continue
+            preview = c.call("split_stack_local", preview=True, **args)
+            assert preview["ok"] and c.code(name) == before, (preview, slot, before)
+            result = c.call("split_stack_local", **args)
+            assert result["ok"] and result["new"] == preview["new"]
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        bindings = {r["local_id"]: r for r in c.call("list_locals", addr=ea)["locals"]}
+        assert bindings[result["original"]]["type"] == bindings[result["new"]["local_id"]]["type"] == "TailPair"
+        code = c.call("decompile", addr=ea)["code"]
+        assert "OVERLAPPED" not in code
+        for field in ("high", "low"):
+            assert result["new"]["name"] + "." + field + " =" in code
