@@ -3106,13 +3106,19 @@ def _prime_selection(items, deadline, excluded):
         # A smaller selection can have the same neighbors as a larger one.
         # Transfer only complete, successful priming within one monitored
         # revision. No findings or ctrees are reused by the fresh inspections.
-        covered = state.get("covered")
-        if (same_generation and state.get("key", (None,))[0] == key and covered
-                and covered.issuperset(scope) and _warm_state.get("selection") is state
-                and ida_auto.auto_is_ok() and _page_revision() == revision):
-            return len(scope), True
+        # Alternate selections are common during review. Keep up to four
+        # complete passes separately. Never combine partial coverage from
+        # different passes, or carry it across failed/interrupted priming.
+        prior = ()
+        if (same_generation and state.get("key", (None,))[0] == key and "covered" in state
+                and _warm_state.get("selection") is state and ida_auto.auto_is_ok()
+                and _page_revision() == revision):
+            prior = (state["covered"], *state.get("prior", ()))
+            if any(done.issuperset(scope) for done in prior):
+                return len(scope), True
         state.clear()
-        state.update(key=page, scope=scope, cursor=0, revision=revision, successful=True)
+        state.update(key=page, scope=scope, cursor=0, revision=revision, successful=True,
+                     prior=prior[:3])
     scope = state["scope"]
     while state["cursor"] < len(scope):
         pos = state["cursor"]

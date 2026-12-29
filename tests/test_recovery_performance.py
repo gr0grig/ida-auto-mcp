@@ -1009,3 +1009,56 @@ del hx._writes, hx._real_modify
         assert all(x != y for x, y in zip(state(), original))
         assert c.call("undo_annotations", undo_token=rows[0]["undo_token"])["rolled_back"]
         assert state() == original
+
+
+def test_alternate_selection_reuses_only_priming(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        a, b = c.exports["sample0"], c.exports["sample1"]
+
+        def scan(ea):
+            r = c.call("decomp_scan", addrs=[ea], verify_stability=True, use_cache=False, limit=500, max_output_chars=0)
+            assert not r["partial"] and not r["errors"] and not r["unstable_functions"]
+            return r
+
+        scan(a)
+        scan(b)
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m._warm_state.pop("selection", None)
+m._calls = []
+m._original = m.hx.decompile
+m._prepare = m._prime_selection
+def prepare(*args):
+    m._calls.append([])
+    return m._prepare(*args)
+def count_calls(ea, failure, flags):
+    assert flags & m.hx.DECOMP_NO_CACHE
+    m._calls[-1].append(hex(ea))
+    return m._original(ea, failure, flags)
+m.hx.decompile = count_calls
+m._prime_selection = prepare
+""")
+        try:
+            first = scan(a)
+            scan(b)
+            again = scan(a)
+            assert first["findings"] == again["findings"]
+            assert first["ctree_digests"] == again["ctree_digests"]
+            c.types(sample0="int __cdecl sample0(int inputValue);")
+            scan(a)
+            calls = json.loads(c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+import json
+print(json.dumps(m._calls))
+"""))
+            assert len(calls) == 4
+            assert a in calls[0][:-2] and b in calls[1][:-2]
+            assert calls[2] == [a, a]
+            assert a in calls[3][:-2] and calls[3][-2:] == [a, a]
+        finally:
+            c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as m
+m.hx.decompile = m._original
+m._prime_selection = m._prepare
+del m._calls, m._original, m._prepare
+""")

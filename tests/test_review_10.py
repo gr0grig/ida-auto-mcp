@@ -1479,3 +1479,48 @@ def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypa
     assert records["0x1"]["note"] == "edited"
     assert records["0x3"]["components"]["state"] == "new"
     assert writes.call_args.kwargs["replaced"] == {"0x1", "0x3"}
+
+
+@pytest.mark.parametrize("event", ["alternate", "joint", "evict", "edited", "failed", "partial",
+                                   "busy", "unmonitored", "excluded", "detached"])
+def test_alternating_prime_scopes_never_union_or_cross_revisions(monkeypatch, event):
+    import sys
+    from types import SimpleNamespace as Obj
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, "ida_loader", Obj(get_path=lambda _: "test.i64", PATH_TYPE_IDB=1))
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Mock())
+    auto = Obj(auto_is_ok=lambda: True)
+    monkeypatch.setitem(sys.modules, "ida_auto", auto)
+    visits, revision, state = [], [1], {}
+
+    def visit(ea, *args):
+        visits.append(ea)
+        return None if ea == 2 and event == "failed" else Mock()
+
+    hx = Obj(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4, decompile=visit)
+    env = dict(__package__=pkg, _warm_state=state, time=Obj(monotonic=lambda: len(visits)),
+               _page_revision=lambda: revision[0], hx=hx,
+               ida_funcs=Obj(get_func=lambda ea: Obj(start_ea=ea), get_func_qty=lambda: 10),
+               operation_progress=Mock(), parse_address=int, _neighbors=lambda entries, *_: sorted(entries))
+    prime = _worker_function("api_decomp_scan.py", "_prime_selection", env)
+    assert prime([1], 10, {}) == (1, True)
+    if event == "partial":
+        assert prime([2, 3], 2, {}) == (1, False)
+    else:
+        assert prime([2], 10, {}) == (1, True)
+    if event in ("evict", "alternate"):
+        for ea in range(3, 6 if event == "evict" else 5):
+            assert prime([ea], 10, {}) == (1, True)
+    if event == "edited":
+        revision[0] += 1
+    if event == "unmonitored":
+        revision[0] = None
+    if event == "busy":
+        auto.auto_is_ok = lambda: False
+    if event == "detached":
+        state.clear()
+    visits.clear()
+    final = [1, 2] if event == "joint" else [1]
+    assert prime(final, 10, {9: "excluded"} if event == "excluded" else {}) == (len(final), True)
+    assert visits == ([] if event == "alternate" else final)
