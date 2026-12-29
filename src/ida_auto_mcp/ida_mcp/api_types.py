@@ -737,12 +737,12 @@ def _assigned_stack_local(cf, site):
 def split_stack_local(
     addr: Annotated[str, "Function address"],
     local: Annotated[str, "Exact local_id from list_locals for the reused stack slot"],
-    at: Annotated[str, "Instruction address of the full-width assignment starting the new lifetime"],
+    at: Annotated[str, "Instruction address starting the new lifetime, or the call instruction for out_argument"],
     preview: Annotated[bool, "Return the verified result and restore the original settings"] = False,
     use_offset: Annotated[int, "First ctree occurrence on each preview page"] = 0,
     use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
-    boundary: Annotated[str, "assignment, constructor, first_store or argument_home"] = "assignment",
-    new_type: Annotated[str,"Second type for argument_home or constructor. Required aggregate type for first_store."] = "",
+    boundary: Annotated[str, "assignment, constructor, out_argument, first_store or argument_home"] = "assignment",
+    new_type: Annotated[str,"Second type for argument_home or constructor. Required for first_store (aggregate) and out_argument (writable pointee)."] = "",
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
     original_at: Annotated[str, "Optional full-width assignment anchoring the original lifetime"] = "",
 ) -> dict:
@@ -751,20 +751,21 @@ def split_stack_local(
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
     Use first_store with new_type for a field-wise lifetime or exact aggregate copy beginning at byte zero. Two adjacent independent stores may write the tail first if they cover the entire slot in one basic block and both bind to the new local on readback. Check the returned original ID because a previously unedited definition can move. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.
+    Use out_argument at a reviewed call that initializes the entire slot via &local. Pass new_type matching the writable parameter pointee. Check argument_index (zero-based) in preview.
     When a single split fails, preview with original_at pointing to the other
     assignment of the same unedited local. Use the returned IDs for both lifetimes.
     An unconfirmed split and a preview restore all prior local settings.
     """
     if original_at and boundary != "assignment":
         raise IDAError("original_at requires the assignment boundary")
-    if boundary in ("constructor", "argument_home", "first_store"):
+    if boundary in ("constructor", "argument_home", "first_store", "out_argument"):
         from .api_workflow import _split_storage
 
         return _split_storage(addr, local, at, preview, boundary, new_type)
     if new_type:
-        raise IDAError("Use new_type with constructor, argument_home or first_store")
+        raise IDAError("Use new_type with constructor, out_argument, argument_home or first_store")
     if boundary != "assignment":
-        raise IDAError("Expected assignment, constructor, argument_home or first_store")
+        raise IDAError("Expected assignment, constructor, out_argument, argument_home or first_store")
     if use_offset < 0 or not 1 <= use_limit <= 200:
         raise IDAError("Expected use_offset >= 0 and use_limit in 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)

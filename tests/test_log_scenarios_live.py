@@ -1744,3 +1744,47 @@ h.mark_cfunc_dirty(start)
             return
         assert [x["selected"] for x in after] == [0, 0]
         assert ".mode = 1" in after[0]["line"] and ".variant = 0" in after[1]["line"]
+
+
+def test_out_argument_stack_split(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("struct OutputObject { unsigned int size; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_output", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# The first call consumes an integer slot. The next fills it through argument 1.
+code=bytes.fromhex("48 83 ec 28 48 89 4c 24 20 48 8d 4c 24 20 e8 2d 00 00 00 48 8d 54 24 20 33 c9 e8 31 00 00 00 48 8b 44 24 20 48 83 c4 28 c3")
+for addr, data in [(start+64,b'\\xc3'),(start+80,b'\\xc3'),(start,code)]:
+    ida_bytes.put_bytes(addr,data)
+    pos=addr
+    while pos<addr+len(data):
+        size=ida_ua.create_insn(pos)
+        assert size>0
+        pos+=size
+    assert ida_funcs.add_func(addr,pos)
+assert idc.SetType(start+64, "void __fastcall read_slot(const unsigned __int64 *p);")
+assert idc.SetType(start+80, "void __fastcall produce(int kind, OutputObject **out);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        def slots():
+            return [x for x in c.call("list_locals", addr=addr)["locals"] if "stack_offset" in x]
+        before = slots()
+        assert len(before) == 1, before
+        args = dict(addr=addr, at="0x3000001a", boundary="out_argument",
+                    local=before[0]["local_id"], new_type="OutputObject *")
+        for change in (dict(at="0x3000000e", new_type="unsigned __int64"), dict(new_type="unsigned int"),
+                       dict(new_type="void *"), dict(at="0x30000013")):
+            with pytest.raises(AssertionError, match="writable|stack slot"):
+                c.call("split_stack_local", **dict(args, **change))
+            assert slots() == before
+        preview = c.call("split_stack_local", preview=True, **args)
+        assert preview["ok"] and preview["argument_index"] == 1 and slots() == before, preview
+        applied = c.call("split_stack_local", **args)
+        assert applied["ok"] and applied["new"] == preview["new"]
+        assert applied["new"]["split_at"] == args["at"] and len(slots()) == 2
+        assert c.call("split_stack_local", **args)["already_split"]

@@ -1519,6 +1519,36 @@ def _tail_first_pair(cf, local, site, size):
     return None
 
 
+def _out_argument_binding(cf, site, target, typ):
+    """Match one direct &stack_local against the callee's writable parameter."""
+    calls = [i.cexpr for i in cf.treeitems if i.ea == site and i.op == hx.cot_call]
+    if len(calls) != 1:
+        return None
+    call = calls[0]
+    signature = call.x.type
+    if signature.is_funcptr():
+        signature = signature.get_pointed_object()
+    details = ti.func_type_data_t()
+    if not signature.is_func() or not signature.get_func_details(details, ti.GTD_NO_ARGLOCS):
+        return None
+    matches = []
+    variables = cf.get_lvars()
+    for pos, arg in enumerate(call.a):
+        ref = _bare(arg)
+        if ref.op != hx.cot_ref or ref.x.op != hx.cot_var:
+            continue
+        slot = variables[ref.x.v.idx]
+        if slot.location.compare(target.location) != 0:
+            continue
+        if pos >= len(details) or not details[pos].type.is_ptr():
+            return None
+        pointee = details[pos].type.get_pointed_object()
+        if pointee.is_const() or not pointee.equals_to(typ):
+            return None
+        matches.append((pos, local_id(cf.entry_ea, slot)))
+    return matches[0] if len(matches) == 1 else None
+
+
 def _split_storage(addr, local, at, preview, mode, new_type=""):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
@@ -1537,6 +1567,22 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         ida_bytes.get_flags(site)
     ):
         raise IDAError("Expected an instruction in the selected function")
+    if mode == "out_argument":
+        if not new_type or var.is_arg_var or not ida_bytes.is_head(ida_bytes.get_flags(site)) or var.defea >= site:
+            raise IDAError("Expected new_type and a call writing a non-argument stack slot")
+        typ = get_type_by_name(new_type)
+        if typ.is_const() or typ.get_size() != var.width:
+            raise IDAError("Expected a writable type spanning the whole stack slot")
+        binding = _out_argument_binding(cf, site, var, typ)
+        if not binding:
+            raise IDAError("Expected one direct stack address passed to a matching writable parameter")
+        if binding[1] != local:
+            existing = before.get(binding[1])
+            if (existing and existing.is_split_var() and existing.defea == site and not existing.is_overlapped_var
+                    and existing.width == var.width and existing.type().equals_to(typ)):
+                return dict(ok=True, already_split=True, preview=preview, original=local,
+                            argument_index=binding[0], new=api_types._local_row(ea, existing))
+            raise IDAError("Call uses a different lifetime of the selected slot")
     if mode == "first_store":
         if not new_type or not var.type().is_udt():
             raise IDAError("first_store requires a struct or union stack slot and new_type")
@@ -1680,7 +1726,7 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
             key = local_id(ea, added[0])
             # A redundant MLI_TYPE on a split slot can propagate the narrower
             # type to the earlier, wider object, creating a red local.
-            if mode != "first_store" or not added[0].type().equals_to(typ):
+            if mode not in ("first_store", "out_argument") or not added[0].type().equals_to(typ):
                 updated = api_types._set_local_type(ea, dict(local_id=key, ty=new_type))
                 if not updated.get("ok"):
                     raise IDAError("New local type rejected")
@@ -1699,6 +1745,16 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
                 or current[key].is_overlapped_var
             ):
                 return dict(ok=False, reason="Split changed the original type or introduced overlapping locals. Saved settings restored.")
+            if mode == "out_argument":
+                if (not current[key].is_split_var() or current[key].width != var.width
+                        or current[key].is_overlapped_var
+                        or _out_argument_binding(fresh, site, current[key], typ) != (binding[0], key)
+                        or any(k not in current or current[k].width != old.width
+                               or (old.has_user_name and current[k].name != old.name)
+                               or (old.has_user_type and not current[k].type().equals_to(old.type()))
+                               or (current[k].is_overlapped_var and not old.is_overlapped_var)
+                               for k, old in before.items() if old.location.compare(var.location) == 0)):
+                    return dict(ok=False, reason="Output binding or prior lifetime changed. Saved settings restored.")
             if mode == "first_store" and pair:
                 if _tail_first_pair(fresh, key, site, var.width) != pair or any(
                     k not in current or current[k].width != old.width
@@ -1722,6 +1778,8 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
                         return dict(ok=False, reason="Mixed aggregate lifetimes after the copy. Saved settings restored.")
             added = [current[key]]
         result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
+        if mode == "out_argument":
+            result["argument_index"] = binding[0]
         keep = not preview
         return result
     finally:

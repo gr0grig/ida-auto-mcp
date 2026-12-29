@@ -6470,7 +6470,7 @@
   },
   {
     "name": "repair_pointer_index",
-    "description": "Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require an identical displacement and a separate verified byte-array element reference. Submit SUB and LEA sites separately.\n    Supply 1..32 exact instruction addresses. Check that the signed byte offset is\n    an aligned multiple of the element size before applying. Requires the plugin\n    on reopen. Does not change instructions. Verify with repair_status.",
+    "description": "For x64 indexed MOV loads pass both base_lea (RIP-relative LEA address) and target_array (typed struct array address). Only the base and field displacement change, preserving the effective address. Confirm the array stride and index range in the caller.\n    Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require an identical displacement and a separate verified byte-array element reference. Submit SUB and LEA sites separately.\n    Supply 1..32 exact instruction addresses. Check that the signed byte offset is\n    an aligned multiple of the element size before applying. Requires the plugin\n    on reopen. Does not change instructions. Verify with repair_status.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6489,6 +6489,12 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900)"
+        },
+        "base_lea": {
+          "type": "string"
+        },
+        "target_array": {
+          "type": "string"
         }
       },
       "required": [
@@ -6589,7 +6595,7 @@
           ],
           "minItems": 1,
           "maxItems": 100,
-          "description": "Revalidate 1..100 explicit IDs with saved notes instead of items"
+          "description": "Revalidate IDs with saved notes. May follow items in one call (100 rows total, exact ID matches in mixed mode)."
         },
         "partial": {
           "type": "boolean",
@@ -7326,7 +7332,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.\n\n    For callback fields, include parameter names in the function pointer type and inspect changes in preview.\n    Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.\n    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.\n    For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.\n    Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They\n    reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept anonymous prototypes and qualified constructor and destructor declarations.\n    With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.\n    If the router deadline expires inside native code, pending=true and applied=null indicate an unknown\n    result. Check operation_status.recent_type_operations with the operation_id before retrying.\n    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced\n    and may return a suggested prototype_edit to review before submitting to set_type.\n    Eligible same-width locals share a verified undo_token. Across functions supply local_id for every edit with at least two edits in one function. Use preview=true on every local edit for a rollback preview.\n    Stack local edits require undo support. Check rolled_back on failure and use the returned\n    local_id after success because the first definition can move when combining partial stores.\n    To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit.",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.\n\n    For callback fields, include parameter names in the function pointer type and inspect changes in preview.\n    Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.\n    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.\n    For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.\n    Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They\n    reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept anonymous prototypes and qualified constructor and destructor declarations.\n    With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.\n    If the router deadline expires inside native code, pending=true and applied=null indicate an unknown\n    result. Check operation_status.recent_type_operations with the operation_id before retrying.\n    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced\n    and may return a suggested prototype_edit to review before submitting to set_type.\n    Eligible same-width locals share a verified undo_token. Across functions supply local_id for every edit with at least two edits in one function. Use preview=true on every local edit for a rollback preview.\n    Stack local edits require undo support. Check rolled_back on failure and use the returned\n    local_id after success because the first definition can move when combining partial stores.\n    To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7371,7 +7377,7 @@
                   },
                   "preserve_locals": {
                     "type": "boolean",
-                    "description": "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Preserve user argument names in compatible unnamed prototype positions."
+                    "description": "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Keep compatible argument names and verify saved Hex-Rays local entries on the target. Conflicting overrides abort the batch."
                   },
                   "verify_locals": {
                     "type": "boolean",
@@ -7423,7 +7429,7 @@
                   },
                   "preview": {
                     "type": "boolean",
-                    "description": "Preview a field layout, global resize or local-only batch without retaining changes"
+                    "description": "Preview a field layout, global resize, function-only preflight or local-only batch without retaining changes"
                   },
                   "offset": {
                     "type": "integer",
@@ -7479,7 +7485,7 @@
                 },
                 "preserve_locals": {
                   "type": "boolean",
-                  "description": "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Preserve user argument names in compatible unnamed prototype positions."
+                  "description": "Require a reversible edit and restore only unique matching local storage, width and definition. Defaults to checking up to 100 direct callers. Roll back on unresolved bindings. Keep compatible argument names and verify saved Hex-Rays local entries on the target. Conflicting overrides abort the batch."
                 },
                 "verify_locals": {
                   "type": "boolean",
@@ -7531,7 +7537,7 @@
                 },
                 "preview": {
                   "type": "boolean",
-                  "description": "Preview a field layout, global resize or local-only batch without retaining changes"
+                  "description": "Preview a field layout, global resize, function-only preflight or local-only batch without retaining changes"
                 },
                 "offset": {
                   "type": "integer",
@@ -7620,7 +7626,7 @@
   },
   {
     "name": "split_stack_local",
-    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Use first_store with new_type for a field-wise lifetime or exact aggregate copy beginning at byte zero. Two adjacent independent stores may write the tail first if they cover the entire slot in one basic block and both bind to the new local on readback. Check the returned original ID because a previously unedited definition can move. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.\n    When a single split fails, preview with original_at pointing to the other\n    assignment of the same unedited local. Use the returned IDs for both lifetimes.\n    An unconfirmed split and a preview restore all prior local settings.",
+    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Use first_store with new_type for a field-wise lifetime or exact aggregate copy beginning at byte zero. Two adjacent independent stores may write the tail first if they cover the entire slot in one basic block and both bind to the new local on readback. Check the returned original ID because a previously unedited definition can move. Use argument_home for stack arguments and verified Win64 register home spills, or constructor for a first-argument by-reference call. Preview counts a direct return of the local as a read.\n    Use out_argument at a reviewed call that initializes the entire slot via &local. Pass new_type matching the writable parameter pointee. Check argument_index (zero-based) in preview.\n    When a single split fails, preview with original_at pointing to the other\n    assignment of the same unedited local. Use the returned IDs for both lifetimes.\n    An unconfirmed split and a preview restore all prior local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7634,7 +7640,7 @@
         },
         "at": {
           "type": "string",
-          "description": "Instruction address of the full-width assignment starting the new lifetime"
+          "description": "Instruction address starting the new lifetime, or the call instruction for out_argument"
         },
         "preview": {
           "type": "boolean",
@@ -7650,11 +7656,11 @@
         },
         "boundary": {
           "type": "string",
-          "description": "assignment, constructor, first_store or argument_home"
+          "description": "assignment, constructor, out_argument, first_store or argument_home"
         },
         "new_type": {
           "type": "string",
-          "description": "Second type for argument_home or constructor. Required aggregate type for first_store."
+          "description": "Second type for argument_home or constructor. Required for first_store (aggregate) and out_argument (writable pointee)."
         },
         "timeout_sec": {
           "type": "integer",
