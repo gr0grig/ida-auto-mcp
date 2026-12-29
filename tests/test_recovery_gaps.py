@@ -343,8 +343,9 @@ join_{name}:
         ".code"
         + body("same", "cmp ecx,7", "mov eax,5")
         + body("writePath", "cmp ecx,7", "inc ecx")
-        + body("bypass", "nop", "cmp ecx,7"),
-        "same writePath bypass",
+        + body("bypass", "nop", "cmp ecx,7")
+        + body("sharedWrite", "inc ecx", "mov eax,5"),
+        "same writePath bypass sharedWrite",
     )
     with database(dll, create=True) as (c, _):
         a = c.exports = exports(c)
@@ -352,13 +353,18 @@ join_{name}:
             ("same", "all_paths_unchanged"),
             ("writePath", "input_written"),
             ("bypass", "unknown"),
+            ("sharedWrite", "input_written"),
         ]:
             site = c.python(
                 f"import idautils,idc\nprint(hex(max(e for e in idautils.FuncItems({a[name]}) if idc.print_insn_mnem(e)=='cmp')))"
             )
             row = c.call("register_evidence", addrs=a[name], conditions=[site])["rows"][0]["conditions"][0]
-            assert row["status"] == status and row["comparisons"], row
-            assert bool(row["writes"]) == (name == "writePath"), row
+            assert row["status"] == status, row
+            if name == "sharedWrite":
+                assert len(row["writes"]) == 1 and not row["comparisons"], row
+            else:
+                assert row["comparisons"], row
+                assert bool(row["writes"]) == (name == "writePath"), row
 
 
 def test_130_register_indirect(build, tmp_path):

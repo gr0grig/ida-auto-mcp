@@ -164,6 +164,25 @@ def condition(ea, depth=64):
     result["test"] = _line(ea)
     active = set()
     proven = set()
+    # Cache only instruction facts within this one comparison. Traversal state,
+    # cycle detection and path budgets must remain specific to each path.
+    incoming_by_site = {}
+    facts = {}
+
+    def classify(prev):
+        if (not ida_funcs.func_contains(func, prev)
+                or not ida_ua.decode_insn(ins, prev)
+                or ida_idp.is_call_insn(ins) or prev == ea):
+            return "unresolved", hex(prev)
+        if _comparison(ins) == key:
+            return "comparisons", _line(prev)
+        op = ins.get_canon_mnem()
+        access = _accesses(ins)
+        if access and registers.intersection(access[1]):
+            return "writes", _line(prev)
+        if not access and op != "nop" and not op.startswith("j"):
+            return "unresolved", hex(prev)
+        return None, None
 
     def visit(site):
         if site in proven:
@@ -172,7 +191,9 @@ def condition(ea, depth=64):
             result["unresolved"].append(hex(site))
             return False
         active.add(site)
-        incoming = list(idautils.CodeRefsTo(site, True))
+        if site not in incoming_by_site:
+            incoming_by_site[site] = list(idautils.CodeRefsTo(site, True))
+        incoming = incoming_by_site[site]
         ok = bool(incoming)
         if not incoming:
             result["unresolved"].append(hex(site))
@@ -181,26 +202,13 @@ def condition(ea, depth=64):
                 result["truncated"] = True
                 ok = False
                 break
-            if (
-                not ida_funcs.func_contains(func, prev)
-                or not ida_ua.decode_insn(ins, prev)
-                or ida_idp.is_call_insn(ins)
-                or prev == ea
-            ):
-                result["unresolved"].append(hex(prev))
-                ok = False
-                continue
-            if _comparison(ins) == key:
-                result["comparisons"].append(_line(prev))
-                continue
-            op = ins.get_canon_mnem()
-            access = _accesses(ins)
-            if access and registers.intersection(access[1]):
-                result["writes"].append(_line(prev))
-                ok = False
-            elif not access and op != "nop" and not op.startswith("j"):
-                result["unresolved"].append(hex(prev))
-                ok = False
+            if prev not in facts:
+                facts[prev] = classify(prev)
+            kind, detail = facts[prev]
+            if kind:
+                result[kind].append(detail)
+                if kind != "comparisons":
+                    ok = False
             elif not visit(prev):
                 ok = False
         active.remove(site)

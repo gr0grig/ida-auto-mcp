@@ -2207,6 +2207,10 @@ def register_evidence(
             for site in condition_sites:
                 if ida_funcs.func_contains(f, site):
                     evidence = condition(site)
+                    # Compact only the response. Persisted warning evidence
+                    # retains its original path order and multiplicity.
+                    for field in ("unresolved", "writes", "comparisons"):
+                        evidence[field] = list(dict.fromkeys(evidence[field]))
                     paths = zero_paths(site)
                     if paths:
                         evidence["zero_paths"] = paths
