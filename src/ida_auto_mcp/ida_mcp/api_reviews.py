@@ -806,6 +806,24 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     replaced = set()
     indexes = {}
     standalone = {}
+
+    def local_key(entry, row):
+        from .utils import local_id
+        key = ("local_key", entry, row["subject"])
+        if key not in indexes:
+            variables = cache["cf", entry].get_lvars()
+            indexes[key] = local_id(entry, variables[int(row["subject"].split()[1])])
+        return indexes[key]
+
+    def locals_at_site(site, candidates, wanted):
+        lookup = ("by_local", site)
+        if lookup not in indexes:
+            by_local = {}
+            for row in candidates:
+                by_local.setdefault(local_key(site[0], row), []).append(row)
+            indexes[lookup] = by_local
+        return indexes[lookup].get(wanted, ())
+
     for i, (entry, ea, rule, item, note, related, bucket) in enumerate(prepared):
         site = None if i in missing else (entry, ea, rule)
         if i in missing:
@@ -852,10 +870,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             else:
                 matches = [r for r in matches if _key(r) == expected]
         if "local_id" in item and matches:
-            from .utils import local_id
-            variables = cache["cf", entry].get_lvars()
-            matches = [r for r in matches
-                       if local_id(entry, variables[int(r["subject"].split()[1])]) == item["local_id"]]
+            if matches is candidates and len(matches) >= 8:
+                matches = locals_at_site(site, candidates, item["local_id"])
+            else:
+                matches = [r for r in matches if local_key(entry, r) == item["local_id"]]
         if global_targets and i in global_targets:
             matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:
@@ -868,8 +886,15 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             if summary_only:
                 result.append(dict(index=i, status="stale" if not matches else "ambiguous"))
                 continue
-            current = _review_preview(candidates, matches, item, site, indexes,
+            preferred = matches
+            if "local_id" in item and candidates and not matches:
+                # A changed lvar index must never redirect a write. Rank the
+                # same storage first for diagnostics only, keeping collisions.
+                preferred = locals_at_site(site, candidates, item["local_id"])
+            current = _review_preview(candidates, preferred, item, site, indexes,
                                       expected=expected_ids.get(i), global_target=global_targets.get(i))
+            if "local_id" in item:
+                current = [dict(row, local_id=local_key(entry, row)) for row in current]
             result.append(dict(index=i, status="stale" if not matches else "ambiguous",
                                ea=hex(ea), rule=rule, function=item.get("function"),
                                current=current, current_total=len(candidates)))

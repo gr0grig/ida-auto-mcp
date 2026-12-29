@@ -277,3 +277,13 @@ An incoming register and its stack copy may have separate lifetimes.
 The audit covers all saved names even with a `names` filter. Check
 `unstable_functions` and `errors` before using the results.
 See [local evidence](../src/ida_auto_mcp/ida_mcp/api_bulk.py).
+
+### Reviewing local names after a rescan
+
+Use `decomp_scan(include_local_ids=true)` for `local_name` and `argument_name`.
+Pass the returned findings with notes to `review_batch` in `items` or `function_items`.
+All supplied selectors must still match. With `partial=true`, a stale row's
+`current` suggestions include local IDs when the request supplied one.
+At the same site, a matching storage ID takes precedence over an outdated
+local index in the suggestions. Check the evidence before resubmitting.
+`summary_only=true` omits suggestions.

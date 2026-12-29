@@ -1893,6 +1893,16 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
                                   "signature": f"int __cdecl sample({params})"})
         rows = c.scan(addrs=addr, kinds="argument_name")["findings"]
         assert len(rows) == 10 and len({r["ea"] for r in rows}) == 1, rows
+        tagged = c.scan(addrs=addr, kinds="argument_name", include_local_ids=True)["findings"]
+        shifted = [dict(r, subject=tagged[0]["subject"], note="Check shifted subject")
+                   for r in tagged[3:]]
+        rejected = c.call("review_batch", items=shifted, partial=True, max_output_chars=0)
+        assert rejected["saved"] == 0 and rejected["skipped"] == len(shifted)
+        for expected, decision in zip(tagged[3:], rejected["reviews"], strict=True):
+            assert decision["status"] == "stale"
+            assert decision["current"][0]["subject"] == expected["subject"]
+            assert decision["current"][0]["local_id"] == expected["local_id"]
+            assert len(decision["current"]) == 3 and decision["current_total"] == 10
         assert len({r["subject"] for r in rows}) == 10
         stale = [dict(r, evidence="old evidence", note="Recheck") for r in rows]
         groups = [dict(function=addr, rule="argument_name", rows=[
@@ -1923,6 +1933,12 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
         brief = c.call("review_batch", items=[*valid, valid[0], stale[9]], partial=True, summary_only=True)
         assert brief == dict(saved=8, skipped=2, total=10, skipped_indices=short["skipped_indices"])
         assert len(c.scan(addrs=addr, kinds="argument_name")["findings"]) == 2
+        by_id = [dict(function=addr, ea=r["ea"], rule="argument_name", local_id=r["local_id"],
+                      note="Checked storage") for r in reversed(tagged[8:])]
+        saved = c.call("review_batch", items=by_id, verbose=True, max_output_chars=0)
+        assert saved["saved"] == 2
+        assert [x["finding"]["subject"] for x in saved["reviews"]] == [
+            r["subject"] for r in reversed(tagged[8:])]
 
 
 def test_global_expected_type_same_size_change(build):

@@ -1783,3 +1783,36 @@ def test_set_type_misplaced_preview_never_routes(tmp_registry):
         protected.assert_not_called()
         router.route_request("tools/call", dict(name="split_stack_local", arguments=dict(preview=True)))
         route.assert_called_once()
+
+
+@pytest.mark.parametrize("size", [7, 8, 500])
+def test_review_local_storage_lookup_is_linear_and_keeps_collisions(monkeypatch, size):
+    import sys
+    from types import SimpleNamespace as NS
+
+    data = {i: dict(ea="0x10", rule="local_name", subject=f"lvar {i}", evidence="shared")
+            for i in range(size)}
+    locations = [f"slot{i}" for i in data]
+    cf = NS(get_lvars=lambda: locations)
+    inspection = NS(cf=cf, rows=data, inspect=lambda **kw: None)
+    scan = NS(Inspection=lambda *args: inspection, RULES={"local_name"}, DATA_AUDIT=set(),
+              _code_spans=None, _global_row=None, _unnamed_global=None, _hidden_rows=None,
+              _data_audit_rows=None)
+    identity = Mock(side_effect=lambda ea, location: location)
+    monkeypatch.setitem(sys.modules, "fixture.api_decomp_scan", scan)
+    monkeypatch.setitem(sys.modules, "fixture.utils", NS(local_id=identity))
+    env = dict(__package__="fixture", _key=lambda row: row["subject"], IDAError=ValueError,
+               parse_address=lambda v: int(v, 16), ida_funcs=NS(get_func=lambda ea: NS(start_ea=ea)))
+    for name in ("_bind_ctree", "_review_matches", "_review_preview", "_record_many"):
+        _worker_function("api_reviews.py", name, env)
+    items = [dict(ea="0x10", rule="local_name", local_id=loc, note="note") for loc in locations]
+    run = env["_record_many"]
+    result = run(items, {}, persist=False)
+    assert [r["review_id"] for r in result] == [r["subject"] for r in data.values()]
+    assert identity.call_count == size
+    locations[-1] = locations[0]
+    first, last = run([items[0], items[-1]], {}, persist=False, partial=True)
+    assert first["status"] == "ambiguous" and last["status"] == "stale"
+    assert [r["subject"] for r in first["current"][:2]] == ["lvar 0", f"lvar {size - 1}"]
+    assert identity.call_count == size * 2
+    assert all("local_id" not in row for row in data.values())
