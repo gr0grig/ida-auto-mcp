@@ -122,6 +122,8 @@ Use [paired diagnostics](.ssot/contracts/tool_contract.md#paired-pseudocode-diag
 
 Omit `addrs` for function-list order. Pass up to 100 functions per page using `count`. Follow `next_offset` as `offset` with the same input. On timeout, resume at that index. If analysis was pending, call `analysis_wait` and repeat the page. Read a truncated reply from `cache_id` at offset zero. Inspect errors and both observations in `unstable_functions` before using a result. Compare `page_digest` only across identical scopes. Set `include_digests=true` to locate changes by entry.
 
+For a partially named enum switch, `decomp_scan` returns `unnamed_cases` with the exact count of distinct values still lacking a symbolic label. The evidence text gives the total case count and up to 12 unnamed examples. Its wording stays stable for saved reviews.
+
 In `issues`, warnings contain ID, address or null and full message. Red spans contain the one-based pseudocode line, color kind and untagged text. `local_ids` maps exact token matches to possible locals. `overlaps` lists ID and name independently of color. Inspect the expression before changing a variable. Use `decomp_scan` for complete recovery rules.
 
 For an opt-in comparison, set `IDA_TOKEN_BENCH=1` with the headless test settings and tiktoken installed. Run `python -m pytest -s tests/test_pseudocode_check_live.py`. The benchmark times MCP calls, counts request parameters and response text separately with o200k_base, and compares evidence against an independent two-pass Python script.

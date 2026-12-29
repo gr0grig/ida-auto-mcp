@@ -1985,6 +1985,10 @@
                   "subject": {
                     "type": "string"
                   },
+                  "unnamed_cases": {
+                    "type": "integer",
+                    "description": "Exact number of distinct case values without a symbolic label on an enum switch. Evidence lists at most 12 examples."
+                  },
                   "callback_stub": {
                     "type": "object",
                     "properties": {

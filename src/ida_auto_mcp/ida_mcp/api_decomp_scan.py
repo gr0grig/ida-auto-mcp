@@ -129,6 +129,7 @@ class Finding(TypedDict):
     ]
     evidence: str
     subject: NotRequired[str]
+    unnamed_cases: NotRequired[Annotated[int, "Exact number of distinct case values without a symbolic label on an enum switch. Evidence lists at most 12 examples."]]
     callback_stub: NotRequired[CallbackStub]
     instruction_context: NotRequired[str]
     review_id: NotRequired[str]
@@ -1570,6 +1571,7 @@ class Inspection:
                     number = hx.cnumber_t()
                     number.nf = switch.mvnf.nf
                     labels = []
+                    unnamed = 0
                     enum_labels = selector.type.is_enum() or number.nf.is_enum()
                     only_characters = number.nf.is_char()
                     for value in values:
@@ -1577,19 +1579,23 @@ class Inspection:
                         label = ida_lines.tag_remove(number._print(switch.expr.type))
                         if enum_labels and all(part.strip().split("::")[-1].isidentifier() for part in label.split("|")):
                             continue
+                        unnamed += 1
                         if only_characters and not READABLE_CHAR_LITERAL.fullmatch(label):
                             only_characters = False
                         if len(labels) < 12:
                             labels.append(label)
-                        if len(labels) == 12 and not only_characters:
+                        if len(labels) == 12 and not only_characters and not enum_labels:
                             break
                     if not labels or only_characters:
                         continue
-                    self.add(
+                    finding = self.add(
                         "untyped_constant",
                         item.ea,
                         f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
                     )
+                    # Preserve the evidence text because it identifies saved reviews.
+                    if finding is not None and enum_labels:
+                        finding["unnamed_cases"] = unnamed
         if self.selected.intersection(GROUPS["audit"]):
             self.audit(exprs)
             if self.selected.intersection({"image_base_offset","offset_without_load","unused_return","unused_argument",

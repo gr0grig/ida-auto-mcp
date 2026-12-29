@@ -744,6 +744,25 @@ h.mark_cfunc_dirty({ea})
                     assert not rows
 
 
+def test_partial_enum_counts_values_beyond_evidence_limit(build, tmp_path):
+    source = tmp_path / "enum_examples.c"
+    source.write_text(
+        "__declspec(dllexport) unsigned large_switch(int key, unsigned value) { switch(key) {"
+        + "".join(f"case {i}: return value * {i + 2} + {i * i};" for i in range(20))
+        + "default: return value; } }", encoding="ascii")
+    with live_session(build(str(source), optimization="/Od")) as c:
+        addr = c.exports["large_switch"]
+        c.declare("enum EdgeValues { FirstValue=0, LastValue=19 };")
+        site = c.python(f"""import ida_hexrays as h
+cf=h.decompile({addr}); cf.get_pseudocode()
+print(hex(next(i.ea for i in cf.treeitems if i.op==h.cit_switch)))""").strip()
+        c.call("apply_switch_enum", addr=site, enum_name="EdgeValues")
+        row, = c.scan(addrs=addr, kinds="untyped_constant")["findings"]
+        assert row["unnamed_cases"] == 18
+        assert "20 distinct case values" in row["evidence"]
+        assert len(row["evidence"].rsplit("[", 1)[1].rstrip("]").split(", ")) == 12
+
+
 def test_switch_enum_format_requires_named_case_values(build):
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
         site = c.exports["integer_codes"]
@@ -765,6 +784,8 @@ cf.save_user_numforms();h.mark_cfunc_dirty(ea)""")
             assert f"case {type_name}65:" in listing
             if count == 4:
                 assert len(rows) == 1 and f"case {type_name}69:" not in listing
+                assert rows[0]["unnamed_cases"] == 1
+                assert "5 distinct case values" in rows[0]["evidence"]
             else:
                 assert not rows and f"case {type_name}69:" in listing
 
