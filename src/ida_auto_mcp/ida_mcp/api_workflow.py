@@ -2160,10 +2160,12 @@ def register_evidence(
         "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct and read-only static pointer call trees, separately from offsets",
     ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
-    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."] = None,
+    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."] = None,
     caller_limit: Annotated[
         int, "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
     ] = 64,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+    conditions_only: Annotated[bool, "Inspect only conditions. Requires sites in conditions and excludes edits, spoils and offsets."] = False,
 ) -> dict:
     """Inspect x86/x64 volatile GP writes, missing return writes with direct or static pointer-slot caller reads, argument overwrites, stack conflicts, reaching image-base loads across blocks, target names and offsets_without_load. Leaf completeness excludes calls and unknown accesses. For confirmed image operands use offsets=preview/apply with explicit sites. Verify operand references independently."""
     from .recovery_evidence import machine, located
@@ -2172,6 +2174,8 @@ def register_evidence(
     entries, more = _entries(addrs, 0, 100)
     if not 1 <= caller_limit <= 512:
         raise IDAError("Expected 1..512 caller sites")
+    if conditions_only and (not conditions or offsets != "inspect" or spoils or sites):
+        raise IDAError("conditions_only requires conditions alone in inspect mode")
     if more or offsets not in ("inspect", "preview", "apply") or (offsets != "inspect" and not sites):
         raise IDAError("Select 1..100 functions. Provide exact sites before preview or apply.")
     if spoils:
@@ -2184,19 +2188,32 @@ def register_evidence(
     selected = {parse_address(s) for s in sites or []}
     if len(conditions or []) > 100:
         raise IDAError("Select up to 100 conditions")
+    condition_sites = [parse_address(s) for s in conditions or []]
     for ea in entries:
         operation_progress(ea)
         f = ida_funcs.get_func(ea)
         if not f or f.start_ea != ea:
             raise IDAError(f"Expected a function at {ea:#x}")
-        typ = ti.tinfo_t()
-        row = machine(
-            f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None, caller_limit
-        )
+        if conditions_only:
+            row = dict(addr=hex(ea))
+        else:
+            typ = ti.tinfo_t()
+            row = machine(
+                f, located(typ) if ida_nalt.get_tinfo(typ, ea) and typ.is_func() else None, caller_limit
+            )
         if conditions:
-            from .control_evidence import condition
-            row["conditions"] = [condition(site) for site in map(parse_address, conditions)
-                                 if ida_funcs.func_contains(f,site)]
+            from .control_evidence import condition, zero_paths
+            row["conditions"] = []
+            for site in condition_sites:
+                if ida_funcs.func_contains(f, site):
+                    evidence = condition(site)
+                    paths = zero_paths(site)
+                    if paths:
+                        evidence["zero_paths"] = paths
+                    row["conditions"].append(evidence)
+        if conditions_only:
+            rows.append(row)
+            continue
         row["stores"] = [dict(addr=hex(a), offset=p, width=w) for a, p, w in row["stores"]]
         if row["image_offsets"] or row["offsets_without_load"]:
             try:
@@ -2227,6 +2244,9 @@ def register_evidence(
                 raise
             except Exception as exc:
                 item["reason"] = str(exc)
+    if conditions_only:
+        seen = {int(r["site"], 16) for row in rows for r in row["conditions"]}
+        return dict(rows=rows, conditions_only=True, unmatched=[hex(s) for s in condition_sites if s not in seen])
     return dict(rows=rows, offsets=offsets)
 
 

@@ -5978,11 +5978,19 @@
               "type": "null"
             }
           ],
-          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."
+          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."
         },
         "caller_limit": {
           "type": "integer",
           "description": "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)"
+        },
+        "conditions_only": {
+          "type": "boolean",
+          "description": "Inspect only conditions. Requires sites in conditions and excludes edits, spoils and offsets."
         }
       },
       "required": [

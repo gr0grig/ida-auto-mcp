@@ -272,3 +272,119 @@ def static_callee(call):
         if ea in idautils.DataRefsFrom(slot):
             return ea
     return None
+
+
+def zero_paths(ea, depth=320):
+    """Supplementary x64 TEST evidence. Never used to suppress a finding."""
+    from .recovery_evidence import _accesses
+
+    if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_64bit():
+        return None
+    func = ida_funcs.get_func(ea)
+    if not func:
+        return None
+    saved = set()
+    if ida_ida.inf_get_filetype() == ida_ida.f_PE:
+        saved = {ida_idp.str2reg(r) for r in ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15")}
+    decoded, edges, visited = {}, {}, set()
+    clears, tests, copies, calls = set(), set(), set(), set()
+
+    def decode(site):
+        if site not in decoded:
+            ins = ida_ua.insn_t()
+            if (len(decoded) >= depth or not ida_funcs.func_contains(func, site)
+                    or not ida_ua.decode_insn(ins, site)):
+                return None
+            decoded[site] = ins
+        return decoded[site]
+
+    def incoming(site):
+        if site not in edges:
+            edges[site] = [] if site == func.start_ea else list(idautils.CodeRefsTo(site, True))
+        return edges[site]
+
+    def tested(ins):
+        if ins and ins.get_canon_mnem() == "test":
+            a, b = ins.ops[0], ins.ops[1]
+            if (a.type == b.type == ida_ua.o_reg and a.reg == b.reg
+                    and ida_ua.get_dtype_size(a.dtype) == 8):
+                return a.reg
+        return None
+
+    def trace(site, reg, active):
+        key = site, reg
+        if key in visited:
+            return True
+        if key in active or len(active) + len(visited) >= depth or not incoming(site):
+            return False
+        for prev in incoming(site):
+            ins = decode(prev)
+            if not ins:
+                return False
+            op = ins.get_canon_mnem()
+            source = reg
+            if op in ("jz", "jnz") and ins.ops[0].type == ida_ua.o_near:
+                target = ins.ops[0].addr
+                if target == prev + ins.size:
+                    return False
+                if (target == site) == (op == "jz") and len(incoming(prev)) == 1:
+                    guard = incoming(prev)[0]
+                    if tested(decode(guard)) == reg and guard + decoded[guard].size == prev:
+                        tests.add(guard)
+                        continue
+            if op.startswith("j") and ins.ops[0].type != ida_ua.o_near:
+                return False
+            if ida_idp.is_call_insn(ins):
+                if reg not in saved or prev + ins.size != site:
+                    return False
+                calls.add(prev)
+            elif not op.startswith("j") and op != "nop":
+                # Unknown implicit effects must not look like preservation.
+                if op not in ("mov", "movsx", "movzx", "movsxd", "lea", "test", "cmp", "add",
+                              "sub", "xor", "inc", "dec", "movups", "movsd"):
+                    return False
+                if op == "movsd" and not any(ins.ops[i].type == ida_ua.o_reg for i in (0, 1)):
+                    return False
+                access = _accesses(ins)
+                if access is None:
+                    return False
+                if reg in access[1]:
+                    a, b = ins.ops[0], ins.ops[1]
+                    if (a.type != ida_ua.o_reg or a.reg != reg or b.type != ida_ua.o_reg
+                            or ida_ua.get_dtype_size(a.dtype) not in (4, 8)):
+                        return False
+                    if op in ("xor", "sub") and a.reg == b.reg:
+                        clears.add(prev)
+                        continue
+                    if op != "mov" or a.dtype != b.dtype:
+                        return False
+                    copies.add(prev)
+                    source = b.reg
+            if not trace(prev, source, active | {key}):
+                return False
+        visited.add(key)
+        return True
+
+    ins = decode(ea)
+    if not ins or ins.get_canon_mnem() not in ("jz", "jnz", "cmovz", "cmovnz"):
+        return None
+    for _ in range(5):
+        if len(incoming(ins.ea)) != 1:
+            return None
+        before = decode(incoming(ins.ea)[0])
+        if not before or before.ea + before.size != ins.ea:
+            return None
+        reg = tested(before)
+        if reg is not None:
+            if not trace(before.ea, reg, set()):
+                return None
+            result = dict(test=hex(before.ea), register=ida_idp.get_reg_name(reg, 8),
+                          clears=list(map(hex, sorted(clears))), zero_edges=list(map(hex, sorted(tests))),
+                          copies=list(map(hex, sorted(copies))))
+            if calls:
+                result.update(assumption="Win64 nonvolatile registers preserved", calls=list(map(hex, sorted(calls))))
+            return result
+        if before.get_canon_mnem() not in ("mov", "movzx", "nop"):
+            return None
+        ins = before
+    return None

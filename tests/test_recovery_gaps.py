@@ -841,3 +841,70 @@ calc_{name}:
                 assert row["subtract"] == 8 and len(row["comparisons"]) == len(row["writes"]) == 2
             else:
                 assert row["status"] == "unknown" and "condition_true" not in row, (name, row)
+
+
+def test_zero_paths_register_evidence(build, tmp_path):
+    def body(name, reg, setup, change="", guard="jnz", tail="jz", extra=""):
+        return f"""
+{name} proc frame
+  push rbx
+  .pushreg rbx
+  sub rsp,20h
+  .allocstack 20h
+  .endprolog
+  {setup}
+  call helper
+  test al,al
+  jz short join_{name}
+  mov {reg},rax
+  test {reg},{reg}
+  {guard} short exit_{name}
+join_{name}:
+  {change}
+  test {reg},{reg}
+  {extra}
+  {tail} {'short exit_' + name if tail=='jz' else 'edx,ecx'}
+  inc eax
+exit_{name}:
+  add rsp,20h
+  pop rbx
+  ret
+{name} endp"""
+    names = "directZero viaCopy changed highWrite lowClear volatileReg wrongEdge overwrittenFlags selectZero"
+    dll = assemble(tmp_path, """.code
+helper proc
+  mov eax,ecx
+  ret
+helper endp
+""" + body("directZero", "rbx", "xor ebx,ebx")
+        + body("viaCopy", "rbx", "xor eax,eax\n  mov ebx,eax")
+        + body("changed", "rbx", "xor ebx,ebx", change="inc ebx")
+        + body("highWrite", "rbx", "xor ebx,ebx", change="mov bh,1")
+        + body("lowClear", "rbx", "xor bx,bx")
+        + body("volatileReg", "r10", "xor r10d,r10d")
+        + body("wrongEdge", "rbx", "xor ebx,ebx", guard="jz")
+        + body("overwrittenFlags", "rbx", "xor ebx,ebx", extra="test eax,eax")
+        + body("selectZero", "rbx", "xor ebx,ebx", tail="cmovz", extra="movzx ecx,al"), names)
+    with database(dll, create=True) as (c, _):
+        a = exports(c)
+        entries = [a[n] for n in names.split()]
+        sites = c.python(f"""import idautils,idc
+for entry in [{','.join(map(str,entries))}]:
+ print(hex(max(e for e in idautils.FuncItems(entry) if idc.print_insn_mnem(e) in ('jz','cmovz'))))
+""").split()
+        args = dict(addrs=entries, conditions=sites, max_output_chars=0, timeout_sec=90)
+        full = c.call("register_evidence", **args)
+        small = c.call("register_evidence", conditions_only=True, **args)
+        assert not small["unmatched"] and small["conditions_only"]
+        assert small["rows"] == [dict(addr=r["addr"], conditions=r["conditions"]) for r in full["rows"]]
+        for name, row in zip(names.split(), small["rows"], strict=True):
+            result, = row["conditions"]
+            if name in ("directZero", "viaCopy", "selectZero"):
+                paths = result["zero_paths"]
+                assert paths["clears"] and paths["zero_edges"] and paths["calls"]
+                assert "Win64" in paths["assumption"] and paths["register"] == "rbx"
+                assert bool(paths["copies"]) == (name == "viaCopy")
+            else:
+                assert "zero_paths" not in result, (name, result)
+        other = c.call("register_evidence", addrs=entries[0], conditions=sites[:2], conditions_only=True)
+        assert other["unmatched"] == sites[1:2]
