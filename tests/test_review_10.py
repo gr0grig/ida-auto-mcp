@@ -1433,6 +1433,16 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
         assert dumps.call_count == 2
     assert state[0] == expected and read() == json.loads(expected)
     assert all(block.obj is state[0] for _, block in decode.saved[2])
+    # After a deletion, preserve boundaries on the next mixed update too.
+    data = read()
+    data["300"] = {"note": "изменено", "shape": (1, 2)}
+    data["added"] = {"note": "добавлено"}
+    expected = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    with patch.object(json, "dumps", wraps=json.dumps) as dumps:
+        save(data, replaced={"300", "added"})
+        assert dumps.call_count == 2
+    assert state[0] == expected and read() == json.loads(expected)
+    assert all(block.obj is state[0] for _, block in decode.saved[2])
     data = read()
     del data["120"]
     check(data)

@@ -81,7 +81,16 @@ def _save_batch(records, *, replaced=None):
         if [k for chunk in kept for k in chunk] == keys:
             chunks = kept
     if chunks is None:
-        chunks = (keys[start:start + 128] for start in range(0, len(keys), 128))
+        # Forget can leave short interior blocks. Preserve their widths on
+        # subsequent edits and fill the last block before appending new ones.
+        # Always slice current keys: moves still require an exact match below.
+        start = 0
+        chunks = []
+        if saved:
+            for prior, _ in saved[2][:-1]:
+                chunks.append(keys[start:start + len(prior)])
+                start += len(prior)
+        chunks.extend(keys[i:i + 128] for i in range(start, len(keys), 128))
     for index, chunk in enumerate(chunks):
         if not chunk:
             continue
