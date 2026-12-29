@@ -892,3 +892,44 @@ del hx._writes, hx._real_modify
         assert len({r["undo_token"] for r in applied}) == 1
         assert c.call("undo_annotations", undo_token=applied[0]["undo_token"])["rolled_back"]
         assert read() == saved
+
+
+def test_mixed_stack_register_transaction(build, tmp_path):
+    source = tmp_path / "stack_register.c"
+    source.write_text(
+        "volatile int numbers[40];\n"
+        "__declspec(noinline) void observe(volatile int *p) { *p += numbers[39]; }\n"
+        "__declspec(dllexport) int repeated(void) { int sum=0; volatile int value=1; observe(&value);\n"
+        + "".join(
+            f"{{ int n=numbers[{i}]; if (n>0) sum+=n; else sum-=n; }}\n"
+            for i in range(34)
+        )
+        + "observe(&value); return sum+value; }", encoding="ascii",
+    )
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        ea = c.exports["repeated"]
+
+        def read():
+            return c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+
+        original = read()
+        regs = {}
+        for v in original:
+            if "register" in v and v["width"] == 4 and not v["argument"]:
+                regs.setdefault(v["register"], []).append(v)
+        same = max(regs.values(), key=len)
+        assert len(same) >= 2
+        stack = next(v for v in original if "stack_offset" in v and v["width"] == 4 and not v["argument"])
+        edits = [dict(kind="local", addr=ea, local_id=v["local_id"], expected_type=v["type"],
+                      ty="unsigned int" if v["type"] != "unsigned int" else "int")
+                 for v in (same[0], stack, same[1])]
+        trial = c.call("set_type", edits=[dict(x, preview=True) for x in edits], max_output_chars=0)
+        assert len(trial) == 3 and all(x.get("local_batch") and x["ok"] and x["rolled_back"] for x in trial), trial
+        assert read() == original
+        applied = c.call("set_type", edits=edits, max_output_chars=0)
+        assert len(applied) == 3 and all(x.get("local_batch") and x["ok"] for x in applied), applied
+        now = {v["local_id"]: v["type"] for v in read()}
+        assert all(now[x["local_id"]] == x["ty"] for x in edits)
+        assert len({x["undo_token"] for x in applied}) == 1
+        assert c.call("undo_annotations", undo_token=applied[0]["undo_token"])["rolled_back"]
+        assert read() == original

@@ -1187,3 +1187,25 @@ def test_review_batch_reuses_exact_ranges_only_within_one_request(monkeypatch):
     end = 25
     assert entity(17, True, cache, legacy=True) != deep
     assert reads[-1] == (16, 25)
+
+
+def test_mixed_register_plan_rejects_overlapping_and_split_stack_slots():
+    from types import SimpleNamespace as Obj
+    env = dict(idaapi=Obj(BADADDR=-1), local_id=lambda ea, v: v.name)
+    env["_independent_locals"] = _worker_function("api_types.py", "_independent_locals", env)
+    bind = _worker_function("api_types.py", "_register_batch_slots", env)
+
+    def var(name, offset, stack=True):
+        return Obj(name=name, defea=10, width=4, is_stk_var=lambda: stack, is_reg1=lambda: not stack,
+                   get_reg1=lambda: offset, get_stkoff=lambda: offset, is_arg_var=False,
+                   is_split_var=lambda: False, has_user_type=False, has_user_name=True)
+
+    variables = [var("r1", 8, False), var("r2", 8, False), var("s", 16)]
+    cf = Obj(get_lvars=lambda: variables)
+    keys = {"r1", "s"}
+    assert bind(10, cf, keys)[0].keys() == keys
+    variables.append(var("other", 18))
+    assert bind(10, cf, keys) == ({}, None)
+    variables.pop()
+    variables[-1].is_split_var = lambda: True
+    assert bind(10, cf, keys) == ({}, None)

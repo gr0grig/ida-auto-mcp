@@ -875,8 +875,10 @@ def _independent_locals(ea, cf):
 
 
 def _register_batch_slots(ea, cf, keys):
-    """Allow reused registers only with distinct definitions and a stable binding map."""
+    """Bind reused registers and independent stack slots against one stable map."""
     slots, bindings = {}, {}
+    independent = None
+    has_register = False
     for v in cf.get_lvars():
         if not (v.is_stk_var() or v.is_reg1()) or v.width <= 0:
             return {}, None
@@ -885,12 +887,20 @@ def _register_batch_slots(ea, cf, keys):
             return {}, None
         selected = key in keys
         if selected:
-            if not v.is_reg1() or v.is_arg_var or v.is_split_var() or v.defea == idaapi.BADADDR:
+            if v.is_arg_var or v.is_split_var() or v.defea == idaapi.BADADDR:
                 return {}, None
+            if v.is_stk_var():
+                # Recompute after the edit too. Never accept overlapping stack lifetimes.
+                if independent is None:
+                    independent = _independent_locals(ea, cf)
+                if key not in independent:
+                    return {}, None
+            else:
+                has_register = True
             slots[key] = v
         bindings[key] = (v.width, v.name, v.is_arg_var, v.is_split_var(),
                          None if selected or not v.has_user_type else str(v.type()), bool(v.has_user_name))
-    return slots, bindings
+    return (slots, bindings) if has_register else ({}, None)
 
 
 def _overlap_ids(ea, cf):
