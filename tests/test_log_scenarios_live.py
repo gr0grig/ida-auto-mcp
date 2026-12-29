@@ -1580,3 +1580,54 @@ ida_auto.auto_wait()
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == original
+
+
+
+def test_stack_lea_address_repair(build, tmp_path):
+    source = tmp_path / "copy.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 4096, "regcopy", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Two references to the same stack byte, with a pointer difference truncated to int.
+code = bytes.fromhex("53 48 83 ec 40 48 8d 5c 24 37 88 0b 48 ff cb ff ca 75 f7 "
+                     "48 8d 44 24 37 29 d8 48 83 c4 40 5b c3")
+ida_bytes.put_bytes(start, code)
+pos = start
+while pos < start + len(code):
+    size = ida_ua.create_insn(pos)
+    assert size > 0
+    pos += size
+assert ida_funcs.add_func(start, pos) and idc.SetType(start, "int writeDigits(char digit, int count);")
+ida_auto.auto_wait()
+import ida_typeinf as ti, ida_frame
+t = ti.tinfo_t()
+assert ti.parse_decl(t, None, "char digits[24];", ti.PT_SIL)
+fn = ida_funcs.get_func(start)
+ida_frame.delete_frame_members(fn, 32, 56)
+assert ida_frame.define_stkvar(fn, "digits", 32 - fn.frsize, t), fn.frsize
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, sites=["0x30000013"])
+        original = c.call("decompile", addr=addr)["code"]
+        assert " + 55 - " in original and original.count("&digits[23]") == 1
+        for rejected in (["0x30000005"], ["0x30000014"], ["0x30000013"] * 2):
+            bad = c.server.router.route_request("tools/call", {"name": "repair_pointer_index",
+                "arguments": dict(opts, sites=rejected, instance_id=c.instance, preview=False)})
+            assert bad["isError"] and "Internal Error" not in str(bad)
+        preview = c.call("repair_pointer_index", **opts)
+        assert preview["indexes"][0]["offset"] == 23 and preview["indexes"][0]["count"] == 1
+        assert c.call("decompile", addr=addr)["code"] == original
+        saved = c.call("repair_pointer_index", **opts, preview=False)
+        after = c.call("decompile", addr=addr)["code"]
+        assert after.count("&digits[23]") == 2 and "return (int)&digits[23] - " in after
+        assert saved["applied"] and preview["indexes"] == saved["indexes"]
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == original

@@ -39,6 +39,7 @@ def _storage(ea, create=False):
 
 _RECORD_FIELDS = {
     "indexes": {"local": str, "width": int, "count": int},
+    "stack_addresses": {"local": str, "offset": int, "anchor": str, "count": int},
     "movd_zext": {},
     "register_copy": {},
     "stream64": {},
@@ -70,6 +71,11 @@ def _checked_records(info):
                 or any(type(record.get(field)) is not typ for field, typ in fields.items())
             ):
                 raise ValueError(f"Invalid {kind} record")
+            if kind == "stack_addresses" and not (
+                0 <= int(record["anchor"], 0) < ida_idaapi.BADADDR
+                and record["offset"] >= 0 and record["count"] > 0 and record["local"]
+            ):
+                raise ValueError("Invalid stack address repair")
             if kind == "separate" and not (
                 int(key, 0) < int(record["load"], 0) < int(record["second"], 0) < ida_idaapi.BADADDR
                 and record["width"] in (1, 2, 4, 8)
@@ -275,6 +281,97 @@ def _restore_win64_cc(cf, saved):
                 call.x.type = op
 
 
+def _stack_lea(cf, site):
+    """Match only LEA r64,[rsp+disp] with no index, segment or address-size override."""
+    import ida_frame
+    import ida_ida
+
+    ins = ida_ua.insn_t()
+    fn = ida_funcs.get_func(site)
+    if (not fn or fn.start_ea != cf.entry_ea or ida_ida.inf_get_procname() != "metapc"
+            or not ida_ida.inf_is_64bit() or not ida_bytes.is_code(ida_bytes.get_flags(site))
+            or not ida_ua.decode_insn(ins, site) or ins.get_canon_mnem() != "lea"):
+        return
+    raw = ida_bytes.get_bytes(site, ins.size)
+    if (not raw or len(raw) not in (5, 8) or raw[0] not in (0x48, 0x4C)
+            or raw[1] != 0x8D or raw[2] & 0xC7 not in (0x44, 0x84) or raw[3] != 0x24):
+        return
+    disp = int.from_bytes(raw[4:], "little", signed=True)
+    offset = ida_frame.calc_stkvar_struc_offset(fn, ins, 1)
+    if offset == ida_idaapi.BADADDR or disp <= 0:
+        return
+    return offset + cf.get_stkoff_delta(), disp
+
+
+def _stack_plan(cf, site):
+    from .utils import local_id
+    target = _stack_lea(cf, site)
+    if not target:
+        return
+    stack, disp = target
+    exprs, _ = _tree_items(cf)
+    variables = cf.get_lvars()
+    found = [e for e in exprs if e.ea == site and e.op == h.cot_add]
+    if not found:
+        return
+    for e in found:
+        if (e.x.op != h.cot_var or e.y.op != h.cot_num or e.y.numval() != disp
+                or not e.type.is_integral() or e.type.get_size() != 4 or e.x.type.get_size() != 4):
+            return
+        sp = variables[e.x.v.idx]
+        if not sp.is_reg1() or sp.get_reg1() != h.reg2mreg(4):
+            return
+    anchors = {}
+    for ref in exprs:
+        if (ref.op != h.cot_ref or ref.x.op != h.cot_idx or ref.x.x.op != h.cot_var
+                or ref.x.y.op != h.cot_num or ref.ea == site or ref.x.type.get_size() != 1):
+            continue
+        var = variables[ref.x.x.v.idx]
+        pos = ref.x.y.numval()
+        if (var.is_stk_var() and var.type().is_array() and pos < var.type().get_size()
+                and var.get_stkoff() + pos == stack and _stack_lea(cf, ref.ea) == target):
+            anchors[(ref.ea, ref.x.x.v.idx, pos)] = ref
+    if len(anchors) != 1:
+        return
+    (anchor, idx, pos), ref = next(iter(anchors.items()))
+    return dict(site=hex(site), anchor=hex(anchor), local=local_id(cf.entry_ea, variables[idx]),
+                offset=pos, count=len(found)), found, ref
+
+
+def _fix_stack_address(cf, record):
+    plan = _stack_plan(cf, int(record["site"], 0))
+    if not plan or plan[0] != record:
+        return False
+    for expr in plan[1]:
+        address = h.cexpr_t(plan[2])
+        address.ea = expr.ea
+        cast = _cast(address, expr.type)
+        cast.ea = expr.ea
+        expr.assign(cast)
+    return True
+
+
+def _verified_stack_address(cf, record):
+    from .utils import local_id
+    site = int(record["site"], 0)
+    count = 0
+    for expr in _tree_items(cf)[0]:
+        if expr.ea != site:
+            continue
+        if expr.op == h.cot_add:
+            return False
+        if expr.op != h.cot_cast:
+            continue
+        ref = expr.x
+        if (not expr.type.is_integral() or expr.type.get_size() != 4
+                or ref.op != h.cot_ref or ref.x.op != h.cot_idx or ref.x.x.op != h.cot_var
+                or ref.x.y.op != h.cot_num or ref.x.y.numval() != record["offset"]
+                or local_id(cf.entry_ea, cf.get_lvars()[ref.x.x.v.idx]) != record["local"]):
+            return False
+        count += 1
+    return count == record["count"] > 0
+
+
 def _index_plan(cf, site):
     from .pointer_evidence import wrapped_index
     from .utils import local_id
@@ -381,7 +478,8 @@ def _repair(cf, edits):
                     and expr.a.functype.equals_to(operand.get_pointed_object())
                 ):
                     observed.add(("calls", key))
-    for kind, apply in (("registers", _split_branch), ("stores", _insert_store), ("indexes", _fix_index)):
+    for kind, apply in (("registers", _split_branch), ("stores", _insert_store), ("indexes", _fix_index),
+                        ("stack_addresses", _fix_stack_address)):
         for key, record in edits.get(kind, {}).items():
             if apply(cf, record) and observed is not None:
                 observed.add((kind, key))
@@ -687,6 +785,9 @@ def status(ea):
         try:
             h.mark_cfunc_dirty(ea)
             cf = _tree(ea)
+            for key, record in edits.get("stack_addresses", {}).items():
+                if not _verified_stack_address(cf, record):
+                    seen.discard(("stack_addresses", key))
             for key, record in edits.get("indexes", {}).items():
                 if not _verified_index(cf, record):
                     seen.discard(("indexes", key))

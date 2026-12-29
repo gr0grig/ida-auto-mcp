@@ -6470,7 +6470,7 @@
   },
   {
     "name": "repair_pointer_index",
-    "description": "Preview or persist signed array indexes for x64 SUB sites reported by type_conflict.\n    Supply 1..32 exact instruction addresses. Check that the signed byte offset is\n    an aligned multiple of the element size before applying. Requires the plugin\n    on reopen. Does not change instructions. Verify with repair_status.",
+    "description": "Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require an identical displacement and a separate verified byte-array element reference. Submit SUB and LEA sites separately.\n    Supply 1..32 exact instruction addresses. Check that the signed byte offset is\n    an aligned multiple of the element size before applying. Requires the plugin\n    on reopen. Does not change instructions. Verify with repair_status.",
     "inputSchema": {
       "type": "object",
       "properties": {

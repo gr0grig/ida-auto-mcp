@@ -2657,7 +2657,7 @@ def repair_pointer_index(
     addr: str, sites: list[str], preview: bool = True,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
 ) -> dict:
-    """Preview or persist signed array indexes for x64 SUB sites reported by type_conflict.
+    """Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require an identical displacement and a separate verified byte-array element reference. Submit SUB and LEA sites separately.
     Supply 1..32 exact instruction addresses. Check that the signed byte offset is
     an aligned multiple of the element size before applying. Requires the plugin
     on reopen. Does not change instructions. Verify with repair_status.
@@ -2665,11 +2665,11 @@ def repair_pointer_index(
     from . import ctree_repairs as fixes
     from .api_formats import _undoable
 
-    if not hasattr(fixes, "_index_plan"):
+    if not hasattr(fixes, "_stack_plan"):
         raise IDAError("Restart this IDA instance to load the new pointer-index repair hook")
     if (type(preview) is not bool or not isinstance(sites, list) or not 1 <= len(sites) <= 32
             or any(not isinstance(s, str) or not s.strip() for s in sites)):
-        raise IDAError("Expected 1..32 SUB addresses and a boolean preview")
+        raise IDAError("Expected 1..32 SUB or LEA addresses and a boolean preview")
     fn = api_recovery._entry(parse_address(addr))
     ea = fn.start_ea
     addresses = [parse_address(s) for s in sites]
@@ -2677,17 +2677,25 @@ def repair_pointer_index(
         raise IDAError("Expected distinct sites inside the selected function")
     cf = _tree(ea)
     records = []
+    kind = None
     for site in addresses:
         plan = fixes._index_plan(cf, site)
+        current = "indexes"
         if not plan:
-            raise IDAError(f"Unverified signed index at {site:#x}")
+            plan = fixes._stack_plan(cf, site)
+            current = "stack_addresses"
+        if kind and current != kind and plan:
+            raise IDAError("Submit SUB and LEA sites separately")
+        kind = current
+        if not plan:
+            raise IDAError(f"Unverified signed index or stack address at {site:#x}")
         records.append(plan[0])
     result = dict(preview=preview, indexes=records)
     if preview:
         return result
 
     def apply():
-        fixes.save(ea, "indexes", records)
+        fixes.save(ea, kind, records)
         status = fixes.status(ea)
         if status["active"] != status["records"]:
             raise IDAError("Repair verification failed")

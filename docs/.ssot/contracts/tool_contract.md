@@ -1,7 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.190
+Version: v1.191
+
+## Stack addresses in pointer differences
+
+[repair_pointer_index](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) also accepts x64 LEA sites where Hex-Rays displays the low 32 bits of RSP plus a displacement. The [repair](../../../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) requires a second LEA with the same displacement and stack offset referencing an element of a known local byte array. It retains the original four-byte cast. Submit LEA and SUB sites separately. Inspect the preview and verify the resulting expressions with `repair_status` and fresh pseudocode. Native diagnostics can still refer to the original unused register local. The repair requires the plugin on reopen. [Live tests](../../../tests/test_log_scenarios_live.py) check selection, rejection, preview, application and undo.
 
 ## Store width and byte lifetimes
 
