@@ -3591,3 +3591,26 @@ __declspec(dllexport) int mixed(unsigned key) {
             row, = c.scan(addrs=c.exports[name], kinds="untyped_constant")["findings"]
             assert row["status"] == "review"
             assert f"unnamed {role} {numbers}" in row["evidence"], (row, c.code(name))
+
+
+def test_return_cast_distinguishes_hexrays_helper_from_call(build, tmp_path):
+    src = tmp_path / "helper_cast.c"
+    src.write_text("""
+typedef unsigned __int64 U;
+__declspec(dllexport) U high(U x) { return x >> 32; }
+__declspec(dllexport) __declspec(noinline) U fetch(U x) { return x + 1; }
+__declspec(dllexport) U caller(U x) { return fetch(x) + 0; }
+""")
+    with live_session(build(str(src), "x64")) as c:
+        c.declare("struct Probe { int value; };")
+        c.types(high="Probe *f(unsigned __int64 x);", fetch="unsigned __int64 f(unsigned __int64 x);",
+                caller="Probe *f(unsigned __int64 x);")
+        result = c.scan(addrs=[c.exports["high"], c.exports["caller"]], kinds="return_cast",
+                        verify_stability=True)
+        assert not result["partial"] and not result["unstable_functions"]
+        assert len(result["findings"]) == 2, result
+        helper, call = sorted(result["findings"], key=lambda r: r["function"] != c.exports["high"])
+        assert helper["evidence"].startswith("Hex-Rays helper HIDWORD produces ")
+        assert "cast to Probe *" in helper["evidence"] and "HIDWORD(x)" in helper["evidence"]
+        assert call["evidence"].startswith("Call returns ") and "caller uses Probe *" in call["evidence"]
+        assert all(r["rule"] == "return_cast" and r["status"] == "review" for r in (helper, call))

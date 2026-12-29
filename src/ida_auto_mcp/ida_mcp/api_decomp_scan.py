@@ -2580,11 +2580,12 @@ class Inspection:
                 and _generic(source.type)
                 and not _allocator(source)
             ):
-                self.add(
-                    "return_cast",
-                    self.anchor(source),
-                    f"Call returns {source.type}; caller uses {e.type}: {_text(e, self.cf)}",
-                )
+                # Hex-Rays represents extraction and concatenation helpers
+                # as cot_call too. There is no callee prototype to edit.
+                target = _bare(source.x)
+                origin = (f"Hex-Rays helper {target.helper} produces {source.type}; cast to {e.type}"
+                          if target.op == hx.cot_helper else f"Call returns {source.type}; caller uses {e.type}")
+                self.add("return_cast", self.anchor(source), f"{origin}: {_text(e, self.cf)}")
             if source.op == hx.cot_var and _generic(source.type):
                 self.uses[source.v.idx].append((str(e.type), self.anchor(e)))
             actual = _target_type(source.type)
