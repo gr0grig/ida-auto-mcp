@@ -1,7 +1,9 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.238
+Version: v1.239
+
+For C-style string items, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) global previews include `items[].string_layout` at the item head when the physical extent contains whole code units. `unit_bytes` is 1, 2 or 4. `units` includes the final unit. `ends_in_nul` tests only that last unit inside the existing item and is null if unreadable. It does not check for embedded zeros or imply that adjacent bytes belong to the string. [Live tests](../../../tests/test_log_scenarios_live.py) cover terminated and unterminated arrays at each width.
 
 ## Stack addresses in pointer differences
 

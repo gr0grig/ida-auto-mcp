@@ -2359,3 +2359,28 @@ expected = {f"{i:032x}": {"note": "Пример 🔎", "related": [i]} for i in 
             if i not in (0, 3, 765, 999) and not 129 <= i <= 256}
 assert list(disk.items()) == list(expected.items())
 """)
+
+
+def test_global_preview_string_layout(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes as b, ida_segment, ida_nalt as na
+ea = 0x30000000
+assert ida_segment.add_segm(0, ea, ea+4096, "string_items", "DATA")
+for i, (codec, kind) in enumerate([("ascii", na.STRTYPE_C), ("utf-16le", na.STRTYPE_C_16),
+                                   ("utf-32le", na.STRTYPE_C_32)]):
+    for j in (0, 1):
+        addr = ea + (i*2+j)*128
+        raw = ("data file " + chr(0)*j).encode(codec)
+        b.put_bytes(addr, raw + bytes(4))
+        assert b.create_strlit(addr, len(raw), kind)
+        assert b.get_item_size(addr) == len(raw)
+""")
+        for i, width in enumerate((1, 2, 4)):
+            for j in (0, 1):
+                addr = hex(0x30000000 + (i*2+j)*128)
+                size = width * (10+j)
+                edit = dict(kind="global", addr=addr, ty=f"unsigned char[{size}]", expected_size=size, preview=True)
+                preview, = c.call("set_type", edits=[edit])
+                assert preview["ok"] and not preview["applied"] and preview["size_matches"]
+                assert preview["items"][0]["string_layout"] == dict(unit_bytes=width, units=10+j, ends_in_nul=bool(j))

@@ -2145,6 +2145,17 @@ def _global_resize_preview(ea, tif, offset):
         if not (ida_bytes.is_head(flags) or label or comments or incoming or outgoing):
             continue
         row = {"addr": hex(pos), "item_head": hex(head), "item_size": ida_bytes.get_item_size(head)}
+        if pos == head and ida_bytes.is_strlit(flags):
+            kind = ida_nalt.get_str_type(pos)
+            if ida_nalt.get_str_type_code(kind) in (
+                    ida_nalt.STRTYPE_C, ida_nalt.STRTYPE_C_16, ida_nalt.STRTYPE_C_32):
+                width = ida_nalt.get_strtype_bpu(kind)
+                length = row["item_size"]
+                if width in (1, 2, 4) and length >= width and length % width == 0:
+                    # Do not let a NUL in the next object extend this array.
+                    tail = ida_bytes.get_bytes(pos + length - width, width)
+                    row["string_layout"] = dict(unit_bytes=width, units=length // width,
+                                                ends_in_nul=tail == bytes(width) if tail and len(tail) == width else None)
         if label:
             row["name"] = label
         if comments:
