@@ -4739,6 +4739,20 @@
         "include_code": {
           "type": "boolean",
           "description": "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."
+        },
+        "names": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."
         }
       },
       "required": [

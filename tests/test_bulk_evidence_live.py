@@ -112,6 +112,20 @@ def test_local_evidence_members(build):
         assert any("value" in t for _,t in arg[5])
         normal = c.call("local_evidence", addrs=ea)
         assert all(row[1] != "input" for row in normal["functions"][ea]["rows"])
+        for detail, size in (("full", 7), ("assignments", 4), ("bindings", 3)):
+            focused = c.call("local_evidence", addrs=ea, names=["Input", "input", "absent"],
+                             include_placeholders=True, detail=detail)
+            assert not focused["partial"]
+            result = focused["functions"][ea]
+            assert result["rows"] == [arg[:size]]
+            assert result["missing_names"] == ["Input", "absent"]
+            assert result["protected_ids"] == []
+            if size == 7:
+                assert set(result["lines"]) == {str(line) for line in arg[6]}
+            else:
+                assert "lines" not in result
+        for bad in ([], [" "], ["input", "input"], [str(i) for i in range(129)]):
+            reject(c, "local_evidence", addrs=ea, names=bad)
 
 
 def test_metadata_snapshot(build, tmp_path):
@@ -492,6 +506,10 @@ def test_evidence_protected_placeholders(build):
         result = observe(include_placeholders=True)
         assert {r[1] for r in result["rows"] if r[0] in result["protected_ids"]} == {"a1", "a77"}
         assert "count" not in [r[1] for r in result["rows"]]
+        focused = observe(include_placeholders=True, names=["a77"])
+        assert focused["protected_ids"] == [candidate[0]]
+        assert focused["rows"] == [r for r in result["rows"] if r[1] == "a77"]
+        assert focused["missing_names"] == []
 
 
 def test_compact_local_evidence_compares_hidden_fields(build):
@@ -534,6 +552,10 @@ m._local_rows = drift
             assert page["partial"] and not page["functions"] and page["checked"] == 0
             second = page["unstable_functions"][addr][1]
             assert second["projection"]["rows"][0][5][-1] == [42, "changed field"]
+            c.python("from ida_auto_mcp.ida_mcp import api_bulk as m; m._reads = 0")
+            page = c.call("local_evidence", names=["not_a_local"], detail="bindings", **opts)
+            assert page["partial"] and not page["functions"] and page["checked"] == 0
+            assert page["unstable_functions"][addr][1]["projection"]["rows"][0][5][-1] == [42, "changed field"]
         finally:
             c.python("""
 from ida_auto_mcp.ida_mcp import api_bulk as m

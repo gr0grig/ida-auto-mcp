@@ -170,6 +170,7 @@ def local_evidence(
     include_placeholders: Annotated[bool, "Also inspect saved aN/vN names and numbered arguments. protected_ids lists these saved or argument IDs for manual review."] = False,
     detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."] = "full",
     include_code: Annotated[bool, "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."] = False,
+    names: Annotated[list[str] | None, "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."] = None,
 ) -> dict:
     """Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]
     and one-based line references for local naming. Function warnings and colored spans are unfiltered.
@@ -178,8 +179,16 @@ def local_evidence(
         raise IDAError("Expected detail full, assignments or bindings")
     if not 0 <= context_lines <= 10:
         raise IDAError("context_lines must be 0..10")
+    selected = None
+    if names is not None:
+        if (not isinstance(names, list) or not 1 <= len(names) <= 128
+                or any(not isinstance(n, str) or not n.strip() for n in names)
+                or len(set(names)) != len(names)):
+            raise IDAError("Expected 1..128 distinct nonempty local names")
+        selected = set(names)
+
     def project(check, cf, plain):
-        fields = _local_rows(check, cf, plain, all_locals, context_lines, include_placeholders)
+        fields = _local_rows(check, cf, plain, all_locals or selected is not None, context_lines, include_placeholders)
         if include_code:
             fields["code"] = "\n".join(plain)
         return fields
@@ -193,6 +202,16 @@ def local_evidence(
         if include_code:
             fields.update(text_sha256=obs["text"], tree_digest=obs["tree"])
         # Compare complete observations before reducing the wire response.
+        if selected is not None:
+            rows = fields["rows"] = [row for row in fields["rows"] if row[1] in selected]
+            found = {row[1] for row in rows}
+            fields["missing_names"] = [n for n in names if n not in found]
+            if include_placeholders:
+                ids = {row[0] for row in rows}
+                fields["protected_ids"] = [key for key in fields["protected_ids"] if key in ids]
+            if detail == "full":
+                used = {str(line) for row in rows for line in row[6]}
+                fields["lines"] = {k: v for k, v in fields["lines"].items() if k in used}
         if detail != "full":
             fields["rows"] = [row[:len(columns)] for row in fields["rows"]]
             fields.pop("lines")
