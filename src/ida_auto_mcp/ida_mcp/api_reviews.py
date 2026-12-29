@@ -132,10 +132,24 @@ def _save(records, payload=None):
             raise IDAError("Reviews written but the storage migration marker could not be verified")
 
 
+@functools.lru_cache(maxsize=16384)
+def _text_review_id(identity):
+    # Only the deterministic ID conversion is shared. Never cache whether a
+    # finding matches, its evidence fingerprint, or any database decision.
+    quote = json.encoder.encode_basestring_ascii
+    payload = "[" + ", ".join(["null" if x is None else quote(x) for x in identity]) + "]"
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
 def _key(row):
-    identity = [row.get(k) for k in ("function", "rule", "ea", "global_ea")]
-    identity.append(row.get("subject") or row["evidence"])
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+    identity = (row.get("function"), row.get("rule"), row.get("ea"), row.get("global_ea"),
+                row.get("subject") or row["evidence"])
+    # Bound retained text. Preserve the historical JSON representation for
+    # oversized, legacy and non-scalar inputs (including bool versus int).
+    for x in identity:
+        if x is not None and (type(x) is not str or len(x) > 256):
+            return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+    return _text_review_id(identity)
 
 
 def _range_digest(start, end):

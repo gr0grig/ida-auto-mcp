@@ -1716,3 +1716,29 @@ def test_review_id_lookup_respects_filters_duplicates_and_revisions(monkeypatch,
     assert run([dict(by_global, evidence="obsolete")])[0]["current"][0] == data[-1]
     with pytest.raises(ValueError, match="Matched 2"):
         env["_record_many"](req, {}, persist=False)
+
+
+def test_review_id_cached_conversion_matches_original_json():
+    import functools
+    import hashlib
+    import json
+    env = dict(functools=functools, hashlib=hashlib, json=json)
+    cached = _worker_function("api_reviews.py", "_text_review_id", env)
+    key = _worker_function("api_reviews.py", "_key", env)
+    row = dict(function=None, rule="local_name", ea="0x1", evidence="fallback")
+    for value in (None, "", "a"*256, 'Пример 👀, "b"\\\n', "\ud800", "\x00\x7f"):
+        row["subject"] = value
+        identity = [None, "local_name", "0x1", None, value or "fallback"]
+        expected = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        assert key(row) == key(dict(row)) == expected
+    assert cached.cache_info().hits >= 6 and cached.cache_info().maxsize == 16384
+    prior = cached.cache_info()
+    for value in (1, True, 1.0, ["x"], {"key": 1}, "a"*257):
+        row["subject"] = value
+        identity = [None, "local_name", "0x1", None, value]
+        assert key(row) == hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+    assert cached.cache_info() == prior
+    row.update(subject="x", function="0x12")
+    before = key(row)
+    row["global_ea"] = "0x1234"
+    assert key(row) != before
