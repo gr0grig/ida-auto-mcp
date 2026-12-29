@@ -2818,3 +2818,53 @@ assert b.get_item_size(ea) == 12
         whole, = c.call("set_type", edits=dict(edit, addr="0x30000800", preview=True,
                                                 ty="const PointerRow *const [2]", expected_size=8))
         assert whole["size_matches"] and whole.get("can_apply", True)
+
+
+def test_raw_fields_single_tail_read(build, tmp_path):
+    source = tmp_path / "tail.c"
+    source.write_text("""
+typedef int (*Transfer)(void *, void *, unsigned, unsigned);
+typedef int (*Observe)(const unsigned char *);
+__declspec(dllexport) int oneField(Transfer cb) {
+    unsigned char data[10];
+    if (cb(0,data,10,0)!=10) return 0;
+    return data[0]==3 && *(int *)(data+5)==12345;
+}
+__declspec(dllexport) int padded(Transfer cb, Observe visit) {
+    unsigned char data[144];
+    if (cb(0,data,140,0)!=140) return 0;
+    return visit(data+31) && data[139]==2;
+}
+__declspec(dllexport) int outside(Transfer cb, Observe visit) {
+    unsigned char data[144];
+    if (cb(0,data,140,0)!=140) return 0;
+    return visit(data+31) && data[140]==2;
+}
+__declspec(dllexport) int independent(Transfer cb) {
+    unsigned char data[16];
+    if (cb(0,data,5,0)!=5) return 0;
+    return data[0]==3 && *(int *)(data+5)==12345;
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        for name in ("oneField", "padded", "outside", "independent"):
+            extra = ", int (*visit)(const unsigned char *)" if name in ("padded", "outside") else ""
+            c.types(**{name: f"int {name}(int (*cb)(void *, void *, unsigned, unsigned){extra})"})
+            addr = c.exports[name]
+            result = c.scan(addrs=addr, kinds="raw_fields", verify_stability=True)
+            assert not result["errors"] and not result["unstable_functions"]
+            hits = [x for x in result["findings"] if "split stack record" in x["evidence"]]
+            code = c.code(name)
+            assert ("[31]" if extra else "[5]") in code, code
+            if name in ("outside", "independent"):
+                assert not hits
+                continue
+            row, = hits
+            count, offset = (140, 31) if extra else (10, 5)
+            assert f"{count} bytes" in row["evidence"] and f"[{offset}]" in row["evidence"]
+            local = c.call("list_locals", addr=addr, max_output_chars=0)["locals"][int(row["subject"].split()[1])]
+            c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
+                                          variable=local["name"], ty=f"unsigned __int8[{count}]"))
+            after = c.scan(addrs=addr, kinds="raw_fields", verify_stability=True)
+            assert not after["errors"] and not after["unstable_functions"]
+            assert not any("split stack record" in x["evidence"] for x in after["findings"])
