@@ -1600,7 +1600,8 @@ ida_auto.auto_wait()
 
 
 
-def test_stack_lea_address_repair(build, tmp_path):
+@pytest.mark.parametrize("base", [False, True, "different_slot"])
+def test_stack_lea_address_repair(build, tmp_path, base):
     source = tmp_path / "copy.c"
     source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
     with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
@@ -1614,6 +1615,11 @@ seg.update()
 # Two references to the same stack byte, with a pointer difference truncated to int.
 code = bytes.fromhex("53 48 83 ec 40 48 8d 5c 24 37 88 0b 48 ff cb ff ca 75 f7 "
                      "48 8d 44 24 37 29 d8 48 83 c4 40 5b c3")
+if USE_BASE:
+    code = code.replace(bytes.fromhex("24 37"), bytes.fromhex("24 20")).replace(
+        bytes.fromhex("48 ff cb"), bytes.fromhex("48 ff c3"))
+if OTHER_SLOT:
+    code = code.replace(bytes.fromhex("48 8d 44 24 20"), bytes.fromhex("48 8d 44 24 21"))
 ida_bytes.put_bytes(start, code)
 pos = start
 while pos < start + len(code):
@@ -1629,21 +1635,34 @@ fn = ida_funcs.get_func(start)
 ida_frame.delete_frame_members(fn, 32, 56)
 assert ida_frame.define_stkvar(fn, "digits", 32 - fn.frsize, t), fn.frsize
 ida_auto.auto_wait()
-""")
+""".replace("USE_BASE", str(bool(base))).replace("OTHER_SLOT", str(base == "different_slot")))
         addr = "0x30000000"
         opts = dict(addr=addr, sites=["0x30000013"])
         original = c.call("decompile", addr=addr)["code"]
-        assert " + 55 - " in original and original.count("&digits[23]") == 1
+        if base == "different_slot":
+            assert " + 33 - " in original and " = digits;" in original, original
+            bad = c.server.router.route_request("tools/call", {"name": "repair_pointer_index",
+                "arguments": dict(opts, instance_id=c.instance, preview=False)})
+            assert bad["isError"] and "Unverified" in str(bad), bad
+            assert c.call("decompile", addr=addr)["code"] == original
+            return
+        if base:
+            assert " + 32 - " in original and " = digits;" in original, original
+        else:
+            assert " + 55 - " in original and original.count("&digits[23]") == 1
         for rejected in (["0x30000005"], ["0x30000014"], ["0x30000013"] * 2):
             bad = c.server.router.route_request("tools/call", {"name": "repair_pointer_index",
                 "arguments": dict(opts, sites=rejected, instance_id=c.instance, preview=False)})
             assert bad["isError"] and "Internal Error" not in str(bad)
         preview = c.call("repair_pointer_index", **opts)
-        assert preview["indexes"][0]["offset"] == 23 and preview["indexes"][0]["count"] == 1
+        assert preview["indexes"][0]["offset"] == (0 if base else 23) and preview["indexes"][0]["count"] == 1
         assert c.call("decompile", addr=addr)["code"] == original
         saved = c.call("repair_pointer_index", **opts, preview=False)
         after = c.call("decompile", addr=addr)["code"]
-        assert after.count("&digits[23]") == 2 and "return (int)&digits[23] - " in after
+        if base:
+            assert "return (int)digits - " in after and " + 32 - " not in after, after
+        else:
+            assert after.count("&digits[23]") == 2 and "return (int)&digits[23] - " in after
         assert saved["applied"] and preview["indexes"] == saved["indexes"]
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]

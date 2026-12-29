@@ -310,6 +310,17 @@ def _stack_lea(cf, site):
     return offset + cf.get_stkoff_delta(), disp
 
 
+def _byte_array_base(ref, variables):
+    if (ref.op != h.cot_var or not ref.type.is_ptr() or ref.type.get_size() != 8
+            or ref.type.get_pointed_object().get_size() != 1):
+        return None
+    var = variables[ref.v.idx]
+    if (var.is_stk_var() and var.type().is_array()
+            and var.type().get_array_element().get_size() == 1):
+        return var
+    return None
+
+
 def _stack_plan(cf, site):
     from .utils import local_id
     target = _stack_lea(cf, site)
@@ -338,9 +349,23 @@ def _stack_plan(cf, site):
         if (var.is_stk_var() and var.type().is_array() and pos < var.type().get_size()
                 and var.get_stkoff() + pos == stack and _stack_lea(cf, ref.ea) == target):
             anchors[(ref.ea, ref.x.x.v.idx, pos)] = ref
-    if len(anchors) != 1:
+    if not anchors:
+        # Hex-Rays prints the zero-offset address as an array decaying
+        # to a pointer. Require a second LEA with the same frame slot and
+        # displacement. Several uses must identify exactly one local.
+        for ref in exprs:
+            if ref.ea == site or ref.ea == ida_idaapi.BADADDR:
+                continue
+            var = _byte_array_base(ref, variables)
+            if (var is not None and var.get_stkoff() == stack
+                    and _stack_lea(cf, ref.ea) == target):
+                anchors[(ref.ea, ref.v.idx, 0)] = ref
+        if len({idx for _, idx, _ in anchors}) != 1:
+            return
+    elif len(anchors) != 1:
         return
-    (anchor, idx, pos), ref = next(iter(anchors.items()))
+    anchor, idx, pos = min(anchors)
+    ref = anchors[anchor, idx, pos]
     return dict(site=hex(site), anchor=hex(anchor), local=local_id(cf.entry_ea, variables[idx]),
                 offset=pos, count=len(found)), found, ref
 
@@ -370,8 +395,15 @@ def _verified_stack_address(cf, record):
         if expr.op != h.cot_cast:
             continue
         ref = expr.x
-        if (not expr.type.is_integral() or expr.type.get_size() != 4
-                or ref.op != h.cot_ref or ref.x.op != h.cot_idx or ref.x.x.op != h.cot_var
+        if not expr.type.is_integral() or expr.type.get_size() != 4:
+            return False
+        if ref.op == h.cot_var and record["offset"] == 0:
+            var = _byte_array_base(ref, cf.get_lvars())
+            if var is None or local_id(cf.entry_ea, var) != record["local"]:
+                return False
+            count += 1
+            continue
+        if (ref.op != h.cot_ref or ref.x.op != h.cot_idx or ref.x.x.op != h.cot_var
                 or ref.x.y.op != h.cot_num or ref.x.y.numval() != record["offset"]
                 or local_id(cf.entry_ea, cf.get_lvars()[ref.x.x.v.idx]) != record["local"]):
             return False

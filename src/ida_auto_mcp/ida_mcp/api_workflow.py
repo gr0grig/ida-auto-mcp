@@ -2728,7 +2728,7 @@ def repair_pointer_index(
     base_lea: str = "", target_array: str = "",
 ) -> dict:
     """For x64 indexed MOV loads pass both base_lea (RIP-relative LEA address) and target_array (typed struct array address). Only the base and field displacement change, preserving the effective address. Confirm the array stride and index range in the caller.
-    Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require an identical displacement and a separate verified byte-array element reference. Submit SUB and LEA sites separately.
+    Preview or persist signed array indexes at x64 SUB sites or restore a truncated stack address at an x64 LEA site. For LEA, require the same frame slot and displacement at a separate byte-array reference. Accept the array base at offset zero when all matching base references identify one stack local. Submit SUB and LEA sites separately.
     Supply 1..32 exact instruction addresses. Check that the signed byte offset is
     an aligned multiple of the element size before applying. Requires the plugin
     on reopen. Does not change instructions. Verify with repair_status.
