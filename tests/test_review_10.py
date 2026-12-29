@@ -1324,3 +1324,48 @@ def test_subset_reuses_only_complete_monitored_neighborhoods(monkeypatch, event)
     assert prime([1], 10, {9: "old"} if event == "excluded" else {}) == (
         2 if event == "new_neighbor" else 1, True)
     assert visits == ([] if event == "stable" else [1, 3] if event == "new_neighbor" else [1])
+
+
+@pytest.mark.parametrize("event", ["stable", "resume", "edited", "interrupted_edit", "resume_failed",
+                                   "busy", "unmonitored", "failed", "exception", "during"])
+def test_repeat_selection_checks_revision_and_completion(monkeypatch, event):
+    import sys
+    from types import SimpleNamespace as Obj
+
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, "ida_loader", Obj(get_path=lambda _: "test.i64", PATH_TYPE_IDB=1))
+    monkeypatch.setitem(sys.modules, pkg + ".api_core", Mock())
+    monkeypatch.setitem(sys.modules, "ida_auto", Obj(auto_is_ok=lambda: event != "busy"))
+    revision = [None if event == "unmonitored" else 1]
+    calls = []
+    neighbors = [1, 2]
+
+    def decompile(ea, *args):
+        calls.append(ea)
+        if ea == 1 and len(calls) == 1:
+            if event == "during":
+                revision[0] += 1
+            if event in ("failed", "resume_failed"):
+                return None
+            if event == "exception":
+                raise ValueError
+        return Mock()
+
+    hx = Obj(DECOMP_NO_WAIT=1, DECOMP_NO_CACHE=2, DECOMP_GXREFS_NOUPD=4,
+             DecompilationFailure=ValueError, decompile=decompile)
+    env = dict(__package__=pkg, _warm_state={}, time=Obj(monotonic=lambda: len(calls)),
+               _page_revision=lambda: revision[0], hx=hx,
+               ida_funcs=Obj(get_func=lambda ea: Obj(start_ea=ea), get_func_qty=lambda: 3),
+               operation_progress=Mock(), parse_address=int, _neighbors=lambda *_: neighbors.copy())
+    prime = _worker_function("api_decomp_scan.py", "_prime_selection", env)
+    partial = event in ("resume", "interrupted_edit", "resume_failed")
+    assert prime([1], 1 if partial else 10, {}) == ((1, False) if partial else (2, True))
+    if event in ("edited", "interrupted_edit"):
+        revision[0] += 1
+        neighbors[1] = 3
+    boundary = len(calls)
+    assert prime([1], 10, {}) == (2, True)
+    assert calls[boundary:] == {"stable": [], "resume": [2], "resume_failed": [2]}.get(event, neighbors)
+    if event == "resume_failed":
+        assert prime([1], 10, {}) == (2, True)
+        assert calls == [1, 2, 1, 2]

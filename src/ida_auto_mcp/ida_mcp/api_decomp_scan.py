@@ -3094,7 +3094,12 @@ def _prime_selection(items, deadline, excluded):
     page = (key, frozenset(entries))
     import ida_auto
     revision = _page_revision() if ida_auto.auto_is_ok() else None
-    if state.get("key") != page or ("covered" in state and state.get("revision") != revision):
+    # Only a complete successful pass or a still-current partial cursor
+    # can survive another request. A failed neighbor is retried next time.
+    same_generation = revision is not None and state.get("revision") == revision
+    reusable = (same_generation and state.get("key") == page
+                and ("covered" in state or state["cursor"] < len(state["scope"])))
+    if not reusable:
         scope = _neighbors(entries, excluded, deadline)
         if scope is None:
             return 0, False
@@ -3102,9 +3107,9 @@ def _prime_selection(items, deadline, excluded):
         # Transfer only complete, successful priming within one monitored
         # revision. No findings or ctrees are reused by the fresh inspections.
         covered = state.get("covered")
-        if (revision is not None and state.get("revision") == revision
-                and state.get("key", (None,))[0] == key and covered
-                and covered.issuperset(scope)):
+        if (same_generation and state.get("key", (None,))[0] == key and covered
+                and covered.issuperset(scope) and _warm_state.get("selection") is state
+                and ida_auto.auto_is_ok() and _page_revision() == revision):
             return len(scope), True
         state.clear()
         state.update(key=page, scope=scope, cursor=0, revision=revision, successful=True)
