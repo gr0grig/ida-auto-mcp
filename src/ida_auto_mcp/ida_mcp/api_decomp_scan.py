@@ -2395,7 +2395,7 @@ class Inspection:
                     and 255 < n < 0x80000000
                     and not left.type.is_enum()
                 ):
-                    self.comparisons[root].add((n, _named_enum_literal(right)))
+                    self.comparisons[root].add((n, _named_enum_literal(right), op in (hx.cot_eq, hx.cot_ne)))
         elif op == hx.cot_bor:
             for a, b in ((e.x, e.y), (e.y, e.x)):
                 a, b = _bare(a), _bare(b)
@@ -2517,7 +2517,7 @@ class Inspection:
                 e = source
         for idx, values in choices.items():
             if len({value for value, _ in values}) >= 3:
-                self.comparisons[("local", idx)].update(values)
+                self.comparisons[("local", idx)].update((v, named, True) for v, named in values)
 
     def table_store(self, left, right, e):
         if right.op == hx.cot_ref:
@@ -2994,14 +2994,19 @@ class Inspection:
                     evidence += f", source {_text(source[0], self.cf)}"
                 self.add("object_type", self.anchor(accesses[0][2]), evidence)
         for root, comparisons in self.comparisons.items():
-            values = {v for v, named in comparisons if not named}
-            if values and len({v for v, _ in comparisons}) >= 2:
+            values = {v for v, named, _ in comparisons if not named}
+            if values and len({v for v, _, _ in comparisons}) >= 2:
+                # Keep the same review coverage for ordered and mixed comparisons.
+                equality = {eq for _, named, eq in comparisons if not named}
+                role = "comparison constants"
+                if len(equality) == 1:
+                    role = "discriminants" if True in equality else "range thresholds"
                 name, tif = self.describe_root(root)
                 if not tif.is_enum():
                     self.add(
                         "untyped_constant",
                         self.ea,
-                        f"{name} compared against unnamed discriminants {sorted(values)[:12]}",
+                        f"{name} compared against unnamed {role} {sorted(values)[:12]}",
                     )
 
 

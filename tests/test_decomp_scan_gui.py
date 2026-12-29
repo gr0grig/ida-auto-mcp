@@ -3561,3 +3561,33 @@ print(ida_nalt.is_userti(ea))
     with live_session(saved, load_exports=False) as c:
         assert c.python(check) == "True"
         assert not findings(c)
+
+
+def test_constant_thresholds_and_discriminants(build, tmp_path):
+    source = tmp_path / "constant_roles.c"
+    source.write_text("""
+__declspec(dllexport) int thresholds(unsigned long long size) {
+    if (size > 65534) return 7;
+    if (size > 65278) return 4;
+    return 2;
+}
+__declspec(dllexport) int signatures(unsigned code) {
+    if (code == 17742) return 9;
+    if (code == 17744) return 1;
+    return 5;
+}
+__declspec(dllexport) int mixed(unsigned key) {
+    if (key == 1029) return 1;
+    if (key > 512) return 9;
+    return 3;
+}
+""", encoding="ascii")
+    with live_session(build(str(source), optimization="/Od")) as c:
+        for name, role, numbers in (
+            ("thresholds", "range thresholds", [65278, 65534]),
+            ("signatures", "discriminants", [17742, 17744]),
+            ("mixed", "comparison constants", [512, 1029]),
+        ):
+            row, = c.scan(addrs=c.exports[name], kinds="untyped_constant")["findings"]
+            assert row["status"] == "review"
+            assert f"unnamed {role} {numbers}" in row["evidence"], (row, c.code(name))
