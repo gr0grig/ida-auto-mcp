@@ -1206,3 +1206,34 @@ def test_raw_integer_union_address(build):
         c.types(raw_record="int __cdecl raw_record(FieldRecord *record)")
         assert "record->flags" in c.code("raw_record")
         assert not c.scan(addrs=[addr], kinds=["raw_fields"], verify_stability=True)["findings"]
+
+
+def test_review_groups_require_exact_subject_and_keep_first_note(build, tmp_path):
+    from test_decomp_scan_gui import save_and_verify
+
+    saved = tmp_path / "subject.i64"
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["three_values"]
+        row = c.scan(addrs=addr, kinds="argument_name")["findings"][0]
+        assert row["subject"] and row["evidence"]
+        site = [row["ea"], "", row["evidence"]]
+        missing = dict(rule=row["rule"], function=addr, rows=[[*site, "missing"]])
+        shared = dict(rule=row["rule"], site=site, rows=[[addr, "shared missing"]])
+        exact = dict(rule=row["rule"], function=addr,
+                     rows=[[row["ea"], row["subject"], row["evidence"], "Проверено"]])
+        for invalid in [missing, shared]:
+            rejected = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+                "instance_id": c.instance, "groups": [invalid]}})
+            assert rejected.get("isError"), rejected
+            assert c.call("review_finding", action="list")["total"] == 0
+        result = c.call("review_batch", groups=[missing, exact, shared, exact],
+                        failures_only=True, partial=True)
+        assert (result["saved"], result["skipped"], result["total"]) == (1, 3, 4)
+        assert [(r["index"], r["status"]) for r in result["reviews"]] == [
+            (0, "stale"), (2, "stale"), (3, "duplicate")]
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        assert c.call("review_finding", action="list")["total"] == 1
+        findings = c.scan(addrs=addr, kinds="argument_name", include_reviewed=True)["findings"]
+        current, = [x for x in findings if x.get("review_state") == "reviewed"]
+        assert current["subject"] == row["subject"] and current["review_note"] == "Проверено"

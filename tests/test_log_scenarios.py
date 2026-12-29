@@ -130,3 +130,17 @@ def test_cpuid_requires_exact_asm_output():
     assert not output("rax") and output("eax", 4)
     ua.decode_insn = lambda *_: 0
     assert not output("eax", 4)
+
+
+@pytest.mark.parametrize("size", [3, 8, 500])
+def test_review_exact_empty_subject_with_shared_index(size):
+    match = _worker_function("api_reviews.py", "_review_matches", {})
+    rows = [dict(subject=f"lvar {i}", evidence="same") for i in range(size - 1)]
+    rows.append(dict(evidence="same"))
+    indexes = {}
+    site = (1, 2, "argument_name")
+    item = dict(subject="", evidence="same")
+    assert list(match(rows, item, site, indexes)) == rows
+    assert list(match(rows, item, site, indexes, exact_subject=True)) == rows[-1:]
+    assert list(match(rows, dict(item, subject="lvar 0"), site, indexes, exact_subject=True)) == rows[:1]
+    assert list(match(rows, item, site, indexes)) == rows

@@ -479,21 +479,22 @@ def review_finding(
                               subject=subject, evidence=evidence)], records, use_cache=use_cache)[0]
 
 
-def _review_matches(candidates, item, site, indexes):
+def _review_matches(candidates, item, site, indexes, *, exact_subject=False):
     """Build only the requested lookup within a crowded function site."""
     subject, evidence = item.get("subject"), item.get("evidence")
-    if not subject and not evidence:
+    match_subject = exact_subject or bool(subject)
+    if not match_subject and not evidence:
         return candidates
     if (site is None or len(candidates) < 8
             or (subject and not isinstance(subject, str))
             or (evidence and not isinstance(evidence, str))):
-        return [r for r in candidates if (not subject or r.get("subject") == subject)
+        return [r for r in candidates if (not match_subject or (r.get("subject") or None) == (subject or None))
                 and (not evidence or r["evidence"] == evidence)]
-    key = site, bool(subject), bool(evidence)
+    key = site, match_subject, bool(evidence)
     if key not in indexes:
         index = {}
         for row in candidates:
-            fields = (row.get("subject") if subject else None,
+            fields = ((row.get("subject") or None) if match_subject else None,
                       row["evidence"] if evidence else None)
             index.setdefault(fields, []).append(row)
         indexes[key] = index
@@ -624,7 +625,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if site is not None and entry is None and site not in standalone:
             standalone[site] = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
         candidates = rows if entry is not None or site is None else standalone[site]
-        matches = _review_matches(candidates, item, site, indexes)
+        matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
         if expected_ids and i in expected_ids:
             matches = [r for r in matches if _key(r) == expected_ids[i]]
         if not matches and reconfirm_ids:
