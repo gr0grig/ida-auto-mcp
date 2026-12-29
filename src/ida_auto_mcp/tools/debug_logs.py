@@ -1,5 +1,6 @@
 """Central session diagnostics and a fallback for unmarked worker calls."""
 
+import hashlib
 import json
 import os
 import tempfile
@@ -80,6 +81,28 @@ def _database(path):
     # IDA may register a raw input for headless analysis. Never infer an
     # extension or match on basename. Avoid filesystem access on every RPC.
     return os.path.normcase(os.path.abspath(path))
+
+
+def _save_integrity(response):
+    """Report current save checks separately from RPC success and prior retries."""
+    result = response.get("result") if isinstance(response, dict) else None
+    body = result.get("structuredContent") if isinstance(result, dict) else None
+    if not isinstance(body, dict):
+        return None
+    summary = {}
+    integrity = body.get("data_integrity")
+    if isinstance(integrity, dict):
+        for key in ("checked", "mismatches"):
+            if type(integrity.get(key)) is int:
+                summary[key] = integrity[key]
+        if type(integrity.get("complete")) is bool:
+            summary["complete"] = integrity["complete"]
+    verification = body.get("verification")
+    if isinstance(verification, dict) and type(verification.get("ok")) is bool:
+        summary["verified"] = verification["ok"]
+    if body.get("integrity_warning"):
+        summary["warning"] = True
+    return summary or None
 
 
 def _empty():
@@ -565,6 +588,13 @@ class DebugLogs:
                     if conn.get("source"):
                         base["source"] = conn["source"]
                     if level == "full":
+                        # Capture the registered source before dispatch. A save
+                        # destination or a later reuse of the ID is not the owner.
+                        if targets and len(targets) == len(keys):
+                            base["database_ids"] = [
+                                hashlib.sha256(k.encode("utf-8", "surrogatepass")).hexdigest()
+                                if k else None for k in keys
+                            ]
                         self._write(
                             path,
                             dict(
@@ -604,6 +634,10 @@ class DebugLogs:
                                 duration_ms=round((time.monotonic() - start) * 1000, 3),
                                 failed=failed,
                             )
+                            if tool == "idb_save":
+                                checks = _save_integrity(response)
+                                if checks:
+                                    row["save_integrity"] = checks
                             if level == "full":
                                 row["payload"] = _client_frame(response, conn.get("prefix"))
                             else:

@@ -132,6 +132,8 @@ print('{marker}', idc.get_root_filename(), started, time.monotonic())"""
                     assert [r["payload"] for r in tools] == [requests[1], replies[1]]
                     assert all(r["instances"] == [ids[idx]] for r in tools)
                     assert tools[0]["call"] == tools[1]["call"]
+                    assert tools[0]["database_ids"] == tools[1]["database_ids"]
+                    assert len(tools[0]["database_ids"][0]) == 64
             assert len(logs) == 2 * (phase + 1)
 
         run_pair(0)
@@ -154,6 +156,11 @@ def test_real_database_reopened_with_saved_policy(build, tmp_path):
         policy(c.server, scope="global", action="enable", level="errors")
         status = c.call("debug_logs", action="enable", level="full")
         assert Path(status["idb_path"]) == packed
+        assert c.call("idb_save", path=str(tmp_path / "copy.i64"), verify_decompilation="sample")["ok"]
+        saved = [json.loads(line) for line in Path(status["file"]).read_bytes().splitlines()]
+        save, = [r for r in saved if r["tool"] == "idb_save" and r["event"] == "response"]
+        assert save["save_integrity"]["verified"] is True
+        assert save["database_ids"][0]
     offline = IdaAutoMcpServer()
     assert policy(offline, idb_path=str(packed))["level"] == "full"
     with live_session(packed) as c:
@@ -164,6 +171,8 @@ def test_real_database_reopened_with_saved_policy(build, tmp_path):
         assert c.python("print('after_restart')") == "after_restart"
         path = Path(state["file"])
         assert "after_restart" in path.read_text(encoding="utf-8")
+        fresh = [json.loads(line) for line in path.read_bytes().splitlines()]
+        assert fresh[-1]["database_ids"] == save["database_ids"]
         policy(offline, action="disable", idb_path=str(packed))
         before = path.read_bytes()
         assert c.python("print('not_logged')") == "not_logged"

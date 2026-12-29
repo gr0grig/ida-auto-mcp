@@ -329,3 +329,42 @@ def test_excluded_cancellation_and_damaged_settings(setup):
     assert not policy(s, action="disable", scope="global")["enabled"]
     assert not s.debug_logs.config.exists()
     assert len(rows(s)) == before
+
+
+@pytest.mark.parametrize("level", ["normal", "full", "errors"])
+def test_save_layout_warning_is_separate_from_failures(setup, level):
+    s, a, _ = setup
+    policy(s, action="enable", instance_id=a, level=level)
+    body = dict(ok=True, path="/tmp/backup_other.i64", integrity_warning="private text",
+                data_integrity=dict(complete=True, checked=42239, mismatches=3800,
+                                    examples=[{"addr": "0x123"}]))
+    s.router.route_request = Mock(return_value=dict(structuredContent=body, content=[]))
+    send(s, request("idb_save", instance_id=a))
+    logs = rows(s)
+    if level == "errors":
+        assert not logs
+        return
+    assert logs[-1]["failed"] is False
+    assert logs[-1]["save_integrity"] == dict(complete=True, checked=42239, mismatches=3800, warning=True)
+    if level == "normal":
+        assert "database_ids" not in logs[-1]
+        assert "private text" not in json.dumps(logs)
+    else:
+        assert logs[-1]["database_ids"] == logs[0]["database_ids"]
+        assert "save_integrity" not in logs[0]
+
+
+def test_full_log_uses_registered_paths_in_target_order(setup):
+    import hashlib
+    import os
+    s, a, b = setup
+    policy(s, action="enable", scope="global", level="full")
+    instances = s.registry.peek_instances()
+    def digest(i):
+        path = os.path.normcase(os.path.abspath(instances[i]["idb_path"]))
+        return hashlib.sha256(path.encode()).hexdigest()
+    send(s, request("compare_functions", a={"instance_id": b}, b={"instance_id": a}))
+    assert digest(a) != digest(b)
+    assert rows(s)[-1]["database_ids"] == [digest(b), digest(a)]
+    send(s, request("server_health", instance_id="unknown"))
+    assert rows(s)[-1]["database_ids"] == [None]
