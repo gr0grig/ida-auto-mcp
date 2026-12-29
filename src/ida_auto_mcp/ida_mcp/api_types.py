@@ -2197,15 +2197,26 @@ def _carry_argument_names(ea, wanted, lost, saved):
         carried.append(dict(index=i, name=name))
     # A saved override can silently mask an intentional prototype change.
     if saved.lvvec:
+        # The effective cfunc can already contain a more specific local
+        # pointer type. Compare the edit with the actual stored prototype.
+        stored = ida_typeinf.tinfo_t()
+        declared = ida_typeinf.func_type_data_t()
+        comparable = (compatible and ida_nalt.get_tinfo(stored, ea)
+                      and stored.get_func_details(declared) and len(declared) == len(new)
+                      and compat.SDK.calling_convention(declared) == compat.SDK.calling_convention(new))
         for i, idx in enumerate(cf.argidx):
             var = cf.get_lvars()[idx]
             locator = ida_hexrays.lvar_locator_t(var.location, var.defea)
             for entry in saved.lvvec:
                 if entry.ll.compare(locator):
                     continue
+                unchanged = (comparable and declared[i].type.equals_to(new[i].type)
+                             and declared[i].flags == new[i].flags
+                             and not declared[i].argloc.compare(new[i].argloc))
                 if (not compatible or old[i].argloc.compare(new[i].argloc)
                         or (entry.name and entry.name != new[i].name)
-                        or (not entry.type.empty() and not entry.type.equals_to(new[i].type))):
+                        or (not entry.type.empty() and not entry.type.equals_to(new[i].type)
+                            and not (unchanged and entry.type.equals_to(var.type())))):
                     raise ValueError(f"Prototype conflicts with saved argument {i} at {ea:#x}")
     if carried and not wanted.create_func(new):
         raise ValueError("Failed to preserve prototype argument names")
