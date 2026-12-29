@@ -2868,3 +2868,35 @@ __declspec(dllexport) int independent(Transfer cb) {
             after = c.scan(addrs=addr, kinds="raw_fields", verify_stability=True)
             assert not after["errors"] and not after["unstable_functions"]
             assert not any("split stack record" in x["evidence"] for x in after["findings"])
+
+
+def test_store_through_narrow_local(build, tmp_path):
+    source = tmp_path / "narrow_local.c"
+    source.write_text("""
+__declspec(dllexport) int fixture(unsigned __int64 value) {
+    value >>= 32;
+    return value == 123456 || value == 987654;
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.declare("enum SmallTag : unsigned int { TagFirst=123456, TagLast=987654 };",
+                  "enum WideTag : unsigned __int64 { WideFirst=123456, WideLast=987654 };")
+        c.types(fixture="int fixture(unsigned __int64 value)")
+        addr = c.exports["fixture"]
+        rows = c.call("list_locals", addr=addr, max_output_chars=0)["locals"]
+        local, = [r for r in rows if r["name"] != "value" and r["type"] == "unsigned __int64"]
+        assert not c.scan(addrs=addr, kinds="type_conflict")["findings"]
+        for ty in ("SmallTag", "WideTag"):
+            c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
+                                         variable=local["name"], ty=ty))
+            code = c.code("fixture")
+            result = c.scan(addrs=addr, kinds="type_conflict", verify_stability=True)
+            assert not result["errors"] and not result["unstable_functions"]
+            if ty == "SmallTag":
+                assert "*(_QWORD *)&" + local["name"] in code, code
+                row, = result["findings"]
+                assert row["status"] == "review" and "8-byte store" in row["evidence"]
+                assert "4-byte local " + local["name"] in row["evidence"]
+            else:
+                assert "WideFirst" in code and "WideLast" in code
+                assert not result["findings"]

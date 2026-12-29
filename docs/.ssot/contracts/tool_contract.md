@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.255
+Version: v1.256
 
 [list_locals](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `local_ids` for 1–100 distinct locators with default pagination settings. It searches all current bindings after fresh decompilation. The result contains full rows for unique matches in request order, the original function-wide `position`, function-wide `total`, `missing` and `ambiguous` ID lists and a null `next_offset`. Do not reuse stale positions after splitting or merging stack slots. See the [split regression test](../../../tests/test_log_scenarios_live.py).
 
@@ -10,6 +10,8 @@ Version: v1.255
 For [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with `boundary="out_argument"`, inspect `inferred_changes` in the preview and applied result. Each entry gives the previous local ID and types before and after the split. A null result type means the original binding is no longer visible. These are inferred changes and require review. The operation restores previous settings if it loses an explicit local name or type or introduces an overlap on an existing binding. [Tests](../../../tests/test_review_10.py) cover both outcomes.
 
 The `raw_fields` scan flags a possible split stack record when a checked transfer crosses a byte array into an adjacent unaligned integer compared with a constant or a second byte array compared at the last transferred byte. Small amounts of trailing padding are allowed. Confirm the layout manually before changing types. [Live tests](../../../tests/test_log_scenarios_live.py) include comparisons outside the transferred range.
+
+The `type_conflict` scan compares writes through an address cast with the declared size of the local, including register locals. A wider store warrants review of the native instruction and the selected local type. The finding alone cannot establish a memory error. [Live tests](../../../tests/test_log_scenarios_live.py) check both narrower and matching enum widths.
 
 [Switch diagnostics](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) count distinct labels at the width of the actual selector expression. When different raw case values coincide at that width, a separate `untyped_constant` finding with subject `case aliases` preserves both counts and up to four pairs for branch review. The jump table range check still examines the raw values. See [live regressions](../../../tests/test_log_scenarios_live.py).
 
