@@ -1488,7 +1488,7 @@ def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypa
     assert writes.call_args.kwargs["replaced"] == {"0x1", "0x3"}
 
 
-@pytest.mark.parametrize("event", ["alternate", "joint", "evict", "edited", "failed", "partial",
+@pytest.mark.parametrize("event", ["alternate", "joint", "evict", "refresh", "subset_refresh", "edited", "failed", "partial",
                                    "busy", "unmonitored", "excluded", "detached"])
 def test_alternating_prime_scopes_never_union_or_cross_revisions(monkeypatch, event):
     import sys
@@ -1516,6 +1516,17 @@ def test_alternating_prime_scopes_never_union_or_cross_revisions(monkeypatch, ev
         assert prime([2, 3], 2, {}) == (1, False)
     else:
         assert prime([2], 10, {}) == (1, True)
+    if event in ("refresh", "subset_refresh"):
+        state.clear()
+        hot = [1, 6] if event == "subset_refresh" else [1]
+        for group in (hot, [2], [3], [4], [1], [5]):
+            assert prime(group, 10, {}) == (len(group), True)
+        visits.clear()
+        assert prime(hot, 10, {}) == (len(hot), True)
+        assert not visits
+        assert prime([2], 10, {}) == (1, True)
+        assert visits == [2]
+        return
     if event in ("evict", "alternate"):
         for ea in range(3, 6 if event == "evict" else 5):
             assert prime([ea], 10, {}) == (1, True)

@@ -3115,8 +3115,13 @@ def _prime_selection(items, deadline, excluded):
                 and _warm_state.get("selection") is state and ida_auto.auto_is_ok()
                 and _page_revision() == revision):
             prior = (state["covered"], *state.get("prior", ()))
-            if any(done.issuperset(scope) for done in prior):
-                return len(scope), True
+            for index, done in enumerate(prior):
+                if done.issuperset(scope):
+                    # Promote the complete pass, even on a subset hit. A page
+                    # that is revisited between other scans should stay warm.
+                    state.update(key=page, scope=scope, cursor=len(scope), covered=done,
+                                 prior=prior[:index] + prior[index + 1:])
+                    return len(scope), True
         state.clear()
         state.update(key=page, scope=scope, cursor=0, revision=revision, successful=True,
                      prior=prior[:3])
