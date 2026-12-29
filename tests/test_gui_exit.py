@@ -281,6 +281,13 @@ _cache_test_timer = ida_kernwin.register_timer(50, _cache_test_rename)
         assert "function_observation" not in status["availability"]["eligible_tools"]
         assert not read_generation.current(info, "function_observation")
         assert not read_generation.current(dict(info, type="idalib"), "list_funcs")
+        time.sleep(read_generation.MAX_AGE + 0.1)
+        idle = c.call("cache_control", action="status")
+        assert idle["availability"]["reason"] == "marker_expired"
+        assert first == read()
+        refreshed = c.call("cache_control", action="stats")
+        assert refreshed["process_counts"]["ram_hits"] == status["process_counts"]["ram_hits"] + 1
+        assert refreshed["process_counts"]["live"] == status["process_counts"]["live"]
         request = Path(os.environ["MCP_TEST_DIALOG_DIR"]) / "rename.request"
         request.touch()
         deadline = time.monotonic() + 5
@@ -298,6 +305,18 @@ assert ida_name.set_name(next(idautils.Functions()), 'cacheChangedName', ida_nam
         updated = read()
         assert updated != first and "cacheChangedName" in str(updated)
         assert read() == updated
+        addr = c.python("import idautils\nprint(hex(next(idautils.Functions())))")
+        for tool, args in [
+            ("list_globals", dict(queries={"count": 10})),
+            ("get_bytes", dict(regions=dict(addr=addr, size=4))),
+            ("lookup_funcs", dict(queries=addr)),
+            ("function_scope", dict(addrs=addr)),
+        ]:
+            hits = c.call("cache_control", action="stats")["process_counts"]["ram_hits"]
+            original = c.call(tool, **args)
+            assert original == c.call(tool, **args)
+            metrics = c.call("cache_control", action="stats")["process_counts"]
+            assert metrics["ram_hits"] == hits + 1, (tool, metrics)
         c.call("cache_control", action="configure", enabled=False)
         assert c.call("cache_control", action="status")["availability"]["reason"] == "disabled"
         assert read() == updated

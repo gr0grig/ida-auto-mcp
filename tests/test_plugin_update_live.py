@@ -301,7 +301,14 @@ def test_cache_upgrade_in_place(build, package_path, monkeypatch, tmp_path):
         updater._publish(folder, manifest)
         result = c.call("plugin_update", action="reload")
         assert result["running_version"] == __version__, result
-        read = lambda: c.call("list_funcs", queries={"count": 5})
+        if HEADLESS:
+            # The first dispatch after a swap must bind a fresh publication.
+            # Never reuse the previous runtime's generation for this call.
+            assert c.call("server_health")["plugin_version"] == __version__
+            assert c.call("cache_control", action="status")["availability"]["eligible_now"]
+
+        def read():
+            return c.call("list_funcs", queries={"count": 5})
         assert read() == read()
         status = c.call("cache_control", action="status")
         print(status)

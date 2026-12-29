@@ -65,6 +65,13 @@ def test_cache_routing(build, monkeypatch):
         assert "list_funcs" in stats["availability"]["eligible_tools"]
         assert sent.count("list_funcs") == 1, (sent, stats)
         assert stats["process_counts"]["ram_hits"] == 1
+        import time
+        from ida_auto_mcp.read_generation import MAX_AGE
+        time.sleep(MAX_AGE + 0.1)
+        assert c.call("cache_control", action="status")["availability"]["reason"] == "marker_expired"
+        assert first == read()
+        refreshed = c.call("cache_control", action="stats")
+        assert refreshed["process_counts"]["ram_hits"] == 2 and sent.count("list_funcs") == 1
         other = IdaAutoMcpServer()
         c.server = other
         assert first == read()
