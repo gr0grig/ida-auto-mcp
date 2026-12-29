@@ -2671,3 +2671,58 @@ assert all(b.get_item_size(ea+i)==2 for i in (0,2,4,6))
 assert all(b.is_strlit(b.get_flags(ea+i)) for i in (0,4))
 assert list(idautils.DataRefsTo(ea))==[ea+16]
 """)
+
+def test_global_split_array_preview(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("struct OriginalElement { unsigned first; unsigned second; };")
+        c.declare("struct LocalElement { unsigned first; unsigned second; };")
+        setup = c.call_result("py_eval", code="""
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as na, ida_segment, ida_name
+ea=0x30000000
+assert ida_segment.add_segm(0,ea,ea+4096,"split_array","DATA")
+row=ti.tinfo_t()
+assert row.get_named_type(ti.get_idati(),"OriginalElement")
+for off in (0,8,16):
+    assert ti.apply_tinfo(ea+off,row,ti.TINFO_DEFINITE)
+row.set_const()
+arr=ti.tinfo_t()
+assert arr.create_array(row,3)
+assert na.set_tinfo(ea,arr)
+na.set_userti(ea)
+assert ida_name.set_name(ea,"sampleArray")
+assert b.set_cmt(ea+8,"second row",False)
+""")
+        assert not setup.get("stderr") and (not setup.get("error") or setup.get("partial")), setup
+        inspect = """
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as na, ida_name
+for addr in (0x30000000,0x30000008,0x30000010):
+    t=ti.tinfo_t()
+    assert na.get_tinfo(t,addr)
+    assert b.get_item_head(addr)==addr and b.get_item_size(addr)==8
+    print(b.get_flags(addr),na.get_strid(addr),t.serialize(),na.is_userti(addr),ida_name.get_name(addr),b.get_cmt(addr,False))
+"""
+        before = c.python(inspect)
+        edit = dict(kind="global",addr="0x30000000",ty="const LocalElement[3]",expected_size=24)
+        preview, = c.call("set_type",edits=dict(edit,preview=True))
+        assert before == c.python(inspect)
+        same = dict(edit, ty="const OriginalElement[3]")
+        same_preview, = c.call("set_type", edits=dict(same, preview=True))
+        assert same_preview["current_type"] == same_preview["requested_type"]
+        assert same_preview["can_apply"] is False
+        same_result, = c.call("set_type", edits=same)
+        assert not same_result["ok"] and same_result["applied"] is False
+        assert before == c.python(inspect)
+        response = c.call_result("set_type",edits=edit)
+        result, = response
+        after = c.python(inspect)
+        assert preview.get("can_apply") is False, (preview,result,before,after)
+        assert preview["size_matches"] and preview["declared_size"] == 24 and preview["physical_size"] == 8
+        assert not result["ok"] and result["applied"] is False
+        assert before == after and "sampleArray" in before and "second row" in before
+        assert preview["original_layout"] == result["original_layout"] == {
+            "type":"split_array", "physical":8, "declared":24, "requested":24}
+        assert preview["warning"] == result["error"]
+        assert "define_records" in preview["warning"]
+        single, = c.call("set_type", edits=dict(edit, ty="OriginalElement", expected_size=8, preview=True))
+        assert single["size_matches"] and single.get("can_apply", True)
+        assert before == c.python(inspect)

@@ -2911,6 +2911,20 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     layout = {"type": "string", "physical": ida_bytes.get_item_size(ea)}
                     reason = (f"Array extends beyond the string at {ea:#x}. "
                               "Preview define_records with the same addr and ty before rebuilding the data items.")
+                # A declaration can span individually defined records. A
+                # same-size replacement may change the first element's TID
+                # before IDA reports that it kept the old physical extent.
+                if (not blocked and has_type and current_type.is_array() and tif.is_array()
+                        and ida_bytes.is_struct(ida_bytes.get_flags(ea))):
+                    physical = ida_bytes.get_item_size(ea)
+                    if physical < min(current_type.get_size(), tif.get_size()):
+                        blocked = True
+                        layout = {"type": "split_array", "physical": physical,
+                                  "declared": current_type.get_size(), "requested": tif.get_size()}
+                        reason = (f"Array declaration at {ea:#x} spans {current_type.get_size()} bytes "
+                                  f"but the first physical record occupies {physical} bytes. "
+                                  "Changing the array can replace individual record types. "
+                                  "Preview define_records before rebuilding the layout.")
                 if edit.get("preview"):
                     preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
                     if "expected_size" in edit:

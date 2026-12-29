@@ -1,13 +1,15 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.251
+Version: v1.252
 
 [list_locals](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `local_ids` for 1–100 distinct locators with default pagination settings. It searches all current bindings after fresh decompilation. The result contains full rows for unique matches in request order, the original function-wide `position`, function-wide `total`, `missing` and `ambiguous` ID lists and a null `next_offset`. Do not reuse stale positions after splitting or merging stack slots. See the [split regression test](../../../tests/test_log_scenarios_live.py).
 
 [decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) accepts `include_local_ids=true` to attach the current `local_id` to `local_name` and `argument_name` findings. Keep the option fixed across pages. Local ordinals can shift after edits. Use the ID as `expected_local_id` in rename or `local_id` in set_type. [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) checks a supplied local ID against the fresh binding in addition to the existing selectors. Rescan if it is stale. The ID is optional and does not change saved review keys. See [live tests](../../../tests/test_log_scenarios_live.py).
 
 For [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with `boundary="out_argument"`, inspect `inferred_changes` in the preview and applied result. Each entry gives the previous local ID and types before and after the split. A null result type means the original binding is no longer visible. These are inferred changes and require review. The operation restores previous settings if it loses an explicit local name or type or introduces an overlap on an existing binding. [Tests](../../../tests/test_review_10.py) cover both outcomes.
+
+For a global array declared across a smaller physical structure, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) refuses another array that still extends beyond that structure before writing. Preview reports `can_apply=false` and `original_layout.type=split_array` even for identical type text. `size_matches` compares the proposed declaration with `expected_size` only. Inspect the physical records with a `define_records` preview before considering reconstruction. [Live tests](../../../tests/test_log_scenarios_live.py) verify that refusal preserves individual types and metadata.
 
 For C-style string items, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) global previews include `items[].string_layout` at the item head when the physical extent contains whole code units. `unit_bytes` is 1, 2 or 4. `units` includes the final unit. `ends_in_nul` tests only that last unit inside the existing item and is null if unreadable. It does not check for embedded zeros or imply that adjacent bytes belong to the string. [Live tests](../../../tests/test_log_scenarios_live.py) cover terminated and unterminated arrays at each width.
 
