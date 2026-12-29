@@ -259,3 +259,37 @@ def test_corrupt_shared_payload_forces_live_read(case):
     assert cache.metrics["corrupt"] == 2
     assert run() == original and len(calls) == 4
     assert run(identity=second) == run() == original and len(calls) == 4
+
+
+
+def test_slow_writer_keeps_newer_worker_entry(case, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    cache, _, run, calls, info = case
+    cache.control(None, dict(action="configure", compress=False, memory_mb=0))
+    other = dict(info, idb_path="second.idb", pid=22, port=89)
+    started, resume = threading.Event(), threading.Event()
+    codec = rc._codec
+
+    def delayed(raw, compress):
+        if not started.is_set():
+            started.set()
+            assert resume.wait(10)
+        return codec(raw, compress)
+
+    monkeypatch.setattr(rc, "_codec", delayed)
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(run)
+        try:
+            assert started.wait(10)
+            time.sleep(0.02)
+            first = run(rc.ReadCache(), identity=other)
+        finally:
+            resume.set()
+        assert slow.result() == first
+
+    fresh = rc.ReadCache()
+    assert run(fresh, identity=other) == run(fresh) == first
+    assert len(calls) == 2
+    assert fresh.metrics["disk_hits"] == 2
+    assert fresh.metrics["shared_payload_reads"] == 1

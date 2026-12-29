@@ -344,7 +344,12 @@ class ReadCache:
                     return
                 _share_schema(db)
                 # DELETE explicitly so that the transfer trigger also runs on refresh.
-                db.execute("DELETE FROM entries WHERE expires<=? OR created>?", (now, now))
+                # Compression and lock contention can let another writer commit
+                # after our capture time. Only detect clock rollback under the lock.
+                cutoff = time.time()
+                if not now <= cutoff < expires:
+                    return
+                db.execute("DELETE FROM entries WHERE expires<=? OR created>?", (cutoff, cutoff))
                 db.execute("DELETE FROM entries WHERE key=?", (key,))
                 checksum = hashlib.sha256(raw).hexdigest()
                 if len(packed) >= 512 and db.execute(
