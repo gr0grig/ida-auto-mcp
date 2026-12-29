@@ -238,14 +238,6 @@ def set_instruction_intrinsic(
                     hx.mark_cfunc_dirty(entry)
 
 
-def _switch_at(cf, ea):
-    matches = [item.cinsn.cswitch for item in cf.treeitems
-               if item.op == hx.cit_switch and item.ea == ea]
-    if len(matches) != 1:
-        raise IDAError("Select the exact pseudocode address of one switch statement")
-    return matches[0]
-
-
 def _switch_cases(switch, enum_type=None):
     rows = []
     number = hx.cnumber_t()
@@ -274,66 +266,120 @@ def _switch_cases(switch, enum_type=None):
 @tool
 @idasync
 def preview_switch_enum(
-    addr: Annotated[str, "Exact pseudocode address of the switch statement"],
-    enum_name: Annotated[str, "Name of the IDB enum to preview"],
+    addr: Annotated[str, "Exact switch instruction address. Omit with items."] = "",
+    enum_name: Annotated[str, "Named IDB enum. Omit with items."] = "",
     compact: Annotated[bool, "Return columns and rows sharing verified case values and targets"] = False,
+    items: Annotated[list[dict] | None, "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."] = None,
+    changes_only: Annotated[bool, "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
 ) -> dict:
-    """Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning."""
-    return _switch_enum(addr, enum_name, False, compact)
+    """Preview switch case labels and targets, including explicit defaults. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function."""
+    return _switch_enum(addr, enum_name, False, compact, items, changes_only)
 
 
 @tool
 @idasync
 def apply_switch_enum(
-    addr: str,
-    enum_name: str,
+    addr: Annotated[str, "Exact switch instruction address. Omit with items."] = "",
+    enum_name: Annotated[str, "Named IDB enum. Omit with items."] = "",
     compact: Annotated[bool, "Return columns and rows sharing verified case values and targets"] = False,
+    items: Annotated[list[dict] | None, "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."] = None,
+    changes_only: Annotated[bool, "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."] = False,
+    timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
 ) -> dict:
-    """Apply a reviewed enum format to all cases at the exact switch address. Verify case values and destination addresses and restore on failure."""
-    return _switch_enum(addr, enum_name, True, compact)
+    """Apply reviewed enum formats at exact switch addresses. Verify every case value and target. Use items for one atomic function edit with two fresh decompilations. Restore all original formats on failure."""
+    return _switch_enum(addr, enum_name, True, compact, items, changes_only)
 
 
-def _switch_enum(addr, enum_name, apply, compact=False):
-    ea, entry, _ = _instruction(addr)
-    enum_type = ida_typeinf.tinfo_t()
-    if not enum_type.get_named_type(enum_name) or not enum_type.is_enum():
-        raise IDAError("Unknown enum")
+def _switches(cf, addresses):
+    found = {}
+    for item in cf.treeitems:
+        if item.op == hx.cit_switch and item.ea in addresses:
+            if item.ea in found:
+                raise IDAError("Select the exact pseudocode address of one switch statement")
+            found[item.ea] = item.cinsn.cswitch
+    if len(found) != len(addresses):
+        raise IDAError("Select the exact pseudocode address of one switch statement")
+    return found
+
+
+def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only=False):
+    if changes_only and not compact:
+        raise IDAError("changes_only requires compact=true")
+    if items is None:
+        requests = [{"addr": addr, "enum_name": enum_name}]
+    elif addr or enum_name or not isinstance(items, list) or not 1 <= len(items) <= 64:
+        raise IDAError("Use items alone with 1..64 switch entries")
+    else:
+        requests = items
+    entry = None
+    plan = {}
+    for i, request in enumerate(requests):
+        if (not isinstance(request, dict) or set(request) != {"addr", "enum_name"}
+                or not all(isinstance(v, str) and v.strip() for v in request.values())):
+            raise IDAError(f"Expected addr and enum_name strings in item {i}")
+        ea, owner, _ = _instruction(request["addr"])
+        if ea in plan:
+            raise IDAError(f"Duplicate switch at {ea:#x}")
+        if entry is not None and owner != entry:
+            raise IDAError("All switches must belong to one function")
+        entry = owner
+        name = request["enum_name"]
+        enum_type = ida_typeinf.tinfo_t()
+        if not enum_type.get_named_type(name) or not enum_type.is_enum():
+            raise IDAError("Unknown enum")
+        plan[ea] = (name, enum_type)
+
     cf = _fresh(entry)
-    switch = _switch_at(cf, ea)
-    before = _switch_cases(switch)
-    op = ord(switch.mvnf.nf.opnum)
-    key = hx.operand_locator_t(ea, op)
+    switches = _switches(cf, plan)
+    before = {ea: _switch_cases(sw) for ea, sw in switches.items()}
     original = hx.restore_user_numforms(entry) or hx.user_numforms_t()
-    nf = hx.number_format_t(op)
-    nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
-    nf.type_name = enum_name
-    if key in cf.numforms:
-        del cf.numforms[key]
-    cf.numforms[key] = nf
     keep = False
     try:
+        for ea, (name, _) in plan.items():
+            op = ord(switches[ea].mvnf.nf.opnum)
+            key = hx.operand_locator_t(ea, op)
+            nf = hx.number_format_t(op)
+            nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
+            nf.type_name = name
+            if key in cf.numforms:
+                del cf.numforms[key]
+            cf.numforms[key] = nf
         cf.save_user_numforms()
         after = _fresh(entry)
-        proposed = _switch_at(after, ea)
-        if proposed.mvnf.nf.type_name != enum_name:
-            raise IDAError("Hex-Rays did not display the requested switch enum")
-        cases = _switch_cases(proposed, enum_type)
-        if [(r.get("value"), r["target"]) for r in cases] != [(r.get("value"), r["target"]) for r in before]:
-            raise IDAError("Switch case destinations changed")
-        result = {"addr": hex(ea), "enum_name": enum_name}
-        if compact:
-            result["columns"] = ["value", "target", "before", "label", "residual_bits"]
-            result["rows"] = [
-                [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
-                for old, new in zip(before, cases)
-            ]
-        else:
-            result.update(before=before, cases=cases)
+        proposed = _switches(after, plan)
+        results = []
+        for ea, (name, enum_type) in plan.items():
+            if proposed[ea].mvnf.nf.type_name != name:
+                raise IDAError(f"Hex-Rays did not display the requested switch enum at {ea:#x}")
+            cases = _switch_cases(proposed[ea], enum_type)
+            results.append(_switch_result(ea, name, before[ea], cases, compact))
+        if changes_only:
+            for row in results:
+                full = row["rows"]
+                row["rows"] = [r for r in full if r[0] is None or r[2] != r[3]]
+                row["omitted_unchanged"] = len(full) - len(row["rows"])
+        result = results[0] if items is None else {"results": results}
         keep = apply
+        return result
     finally:
         if not keep:
             hx.save_user_numforms(entry, original)
             hx.mark_cfunc_dirty(entry)
+
+
+def _switch_result(ea, enum_name, before, cases, compact):
+    if [(r.get("value"), r["target"]) for r in cases] != [(r.get("value"), r["target"]) for r in before]:
+        raise IDAError("Switch case destinations changed")
+    result = {"addr": hex(ea), "enum_name": enum_name}
+    if compact:
+        result["columns"] = ["value", "target", "before", "label", "residual_bits"]
+        result["rows"] = [
+            [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
+            for old, new in zip(before, cases)
+        ]
+    else:
+        result.update(before=before, cases=cases)
     return result
 
 

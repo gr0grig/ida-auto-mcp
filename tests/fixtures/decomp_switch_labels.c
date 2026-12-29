@@ -49,3 +49,18 @@ __declspec(dllexport) int special_handle(int (__stdcall *callback)(void *))
 {
     return callback((void *)-1);
 }
+
+__declspec(dllexport) unsigned two_codes(int key, int next, unsigned value)
+{
+    volatile unsigned result = value;
+    switch (key) {
+        case 65: result += 5; break;
+        case 66: result ^= 6; break;
+        case 67: result *= 7; break;
+        case 68: result >>= 8; break;
+        case 69: result /= 9; break;
+        default: result++;
+    }
+    value = result;
+    switch (next) { ARMS(65, 66, 67, 68, 69) }
+}

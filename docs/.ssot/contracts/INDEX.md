@@ -10,7 +10,7 @@ Other documents do not redefine contracts; they only link to or reference them.
 ## Contract Set
 - [Routing v2.8](routing_contract.md)
 - [Registry v1.10](registry_contract.md)
-- [Tool federation v1.140](tool_contract.md)
+- [Tool federation v1.141](tool_contract.md)
 
 - [Reuse v1](reuse.md)
 

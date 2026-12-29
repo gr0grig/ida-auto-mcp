@@ -887,3 +887,62 @@ def test_compact_rename_keeps_failures_clears_and_adjusted_names(build):
         r = c.call("rename", batch={"local": clear}, compact_locals=True)
         assert r["local_omitted"] == 0 and r["local"][0]["index"] == 0 and r["local"][0]["ok"]
         assert r["local"][0]["name_after"] != "outer_index"
+
+def test_switch_enum_batch_verifies_every_target_and_rolls_back(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        c.declare("enum FirstCodes { FirstA=65, FirstB=66 };",
+                  "enum NextCodes { NextA=65, NextB=66 };")
+        # Fix the fixture's known C prototype so unrelated signedness inference
+        # on repeated fresh decompilations cannot change the comparison.
+        c.types(two_codes="unsigned int __cdecl two_codes(int key, int next, unsigned int value)")
+        first, second = c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({c.exports['two_codes']})
+cf.get_pseudocode()
+print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
+""").split()
+        items = [dict(addr=first, enum_name="FirstCodes"), dict(addr=second, enum_name="NextCodes")]
+        c.call("apply_switch_enum", **items[1])
+        before = c.code("two_codes")
+        assert "NextA" in before and "FirstA" not in before
+        single = [c.call("preview_switch_enum", **item, compact=True) for item in items]
+        opts = dict(items=items, compact=True, timeout_sec=60)
+        assert c.call("preview_switch_enum", **opts)["results"] == single
+        reduced = c.call("preview_switch_enum", changes_only=True, **opts)
+        for full, short in zip(single, reduced["results"]):
+            assert short["rows"] == [r for r in full["rows"] if r[0] is None or r[2] != r[3]]
+            assert short["omitted_unchanged"] == len(full["rows"]) - len(short["rows"])
+        assert reduced["results"][1]["omitted_unchanged"] == 5
+        assert c.code("two_codes") == before
+        for bad in ([], items * 2, items + [dict(items[0], addr=c.exports["letters"])],
+                    [items[0], dict(items[1], enum_name="Absent")], [dict(items[0], typo=True)]):
+            with pytest.raises(AssertionError):
+                c.call("apply_switch_enum", items=bad)
+        with pytest.raises(AssertionError):
+            c.call("apply_switch_enum", items=items, **items[0])
+        assert c.code("two_codes") == before
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_annotations as ann
+ann._orig_cases = ann._switch_cases
+ann._visits = 0
+def drift(sw, enum_type=None):
+    rows = ann._orig_cases(sw, enum_type)
+    if enum_type is not None:
+        ann._visits += 1
+        if ann._visits == 2:
+            next(r for r in rows if r.get("value") == "0x45")["target"] = "0x1234"
+    return rows
+ann._switch_cases = drift
+""")
+        try:
+            with pytest.raises(AssertionError, match="destinations changed"):
+                c.call("apply_switch_enum", **opts, changes_only=True)
+        finally:
+            c.python("from ida_auto_mcp.ida_mcp import api_annotations as ann\nann._switch_cases=ann._orig_cases")
+        assert c.code("two_codes") == before
+        assert c.call("apply_switch_enum", **opts)["results"] == single
+        after = c.code("two_codes")
+        assert "FirstA" in after and "NextA" in after
+        reversed_plan = [dict(items[1], enum_name="FirstCodes"), dict(items[0], enum_name="NextCodes")]
+        assert c.call("preview_switch_enum", items=reversed_plan)["results"][0]["addr"] == second
+        assert c.code("two_codes") == after

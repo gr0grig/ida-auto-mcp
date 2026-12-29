@@ -825,25 +825,46 @@
   },
   {
     "name": "apply_switch_enum",
-    "description": "Apply a reviewed enum format to all cases at the exact switch address. Verify case values and destination addresses and restore on failure.",
+    "description": "Apply reviewed enum formats at exact switch addresses. Verify every case value and target. Use items for one atomic function edit with two fresh decompilations. Restore all original formats on failure.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "addr": {
-          "type": "string"
+          "type": "string",
+          "description": "Exact switch instruction address. Omit with items."
         },
         "enum_name": {
-          "type": "string"
+          "type": "string",
+          "description": "Named IDB enum. Omit with items."
         },
         "compact": {
           "type": "boolean",
           "description": "Return columns and rows sharing verified case values and targets"
+        },
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."
+        },
+        "changes_only": {
+          "type": "boolean",
+          "description": "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)."
         }
       },
-      "required": [
-        "addr",
-        "enum_name"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object"
@@ -5360,27 +5381,46 @@
   },
   {
     "name": "preview_switch_enum",
-    "description": "Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning.",
+    "description": "Preview switch case labels and targets, including explicit defaults. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "addr": {
           "type": "string",
-          "description": "Exact pseudocode address of the switch statement"
+          "description": "Exact switch instruction address. Omit with items."
         },
         "enum_name": {
           "type": "string",
-          "description": "Name of the IDB enum to preview"
+          "description": "Named IDB enum. Omit with items."
         },
         "compact": {
           "type": "boolean",
           "description": "Return columns and rows sharing verified case values and targets"
+        },
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."
+        },
+        "changes_only": {
+          "type": "boolean",
+          "description": "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "IDA execution budget in seconds (1..900)."
         }
       },
-      "required": [
-        "addr",
-        "enum_name"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object"
