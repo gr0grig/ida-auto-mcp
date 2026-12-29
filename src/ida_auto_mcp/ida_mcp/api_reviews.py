@@ -730,6 +730,9 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 raise IDAError(f"Item {i} requires a nonempty review ID")
             if expected_ids.setdefault(i, supplied) != supplied:
                 raise IDAError(f"Item {i} has conflicting review IDs")
+        if "local_id" in item and (rule not in ("local_name", "argument_name")
+                                   or not isinstance(item["local_id"], str) or not item["local_id"].strip()):
+            raise IDAError(f"Item {i} requires a nonempty local_id on a local_name or argument_name finding")
         if item.get("global_ea") is not None:
             global_targets[i] = hex(address(item["global_ea"], i, "global_ea"))
         function = item.get("function")
@@ -848,6 +851,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 matches = indexes[lookup].get(expected, ())
             else:
                 matches = [r for r in matches if _key(r) == expected]
+        if "local_id" in item and matches:
+            from .utils import local_id
+            variables = cache["cf", entry].get_lvars()
+            matches = [r for r in matches
+                       if local_id(entry, variables[int(r["subject"].split()[1])]) == item["local_id"]]
         if global_targets and i in global_targets:
             matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:

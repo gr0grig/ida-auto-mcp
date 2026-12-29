@@ -1,7 +1,9 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.240
+Version: v1.241
+
+[decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) accepts `include_local_ids=true` to attach the current `local_id` to `local_name` and `argument_name` findings. Keep the option fixed across pages. Local ordinals can shift after edits. Use the ID as `expected_local_id` in rename or `local_id` in set_type. [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) checks a supplied local ID against the fresh binding in addition to the existing selectors. Rescan if it is stale. The ID is optional and does not change saved review keys. See [live tests](../../../tests/test_log_scenarios_live.py).
 
 For [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with `boundary="out_argument"`, inspect `inferred_changes` in the preview and applied result. Each entry gives the previous local ID and types before and after the split. A null result type means the original binding is no longer visible. These are inferred changes and require review. The operation restores previous settings if it loses an explicit local name or type or introduces an overlap on an existing binding. [Tests](../../../tests/test_review_10.py) cover both outcomes.
 

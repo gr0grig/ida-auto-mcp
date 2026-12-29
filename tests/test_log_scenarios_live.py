@@ -2385,3 +2385,30 @@ for i, (codec, kind) in enumerate([("ascii", na.STRTYPE_C), ("utf-16le", na.STRT
                 preview, = c.call("set_type", edits=[edit])
                 assert preview["ok"] and not preview["applied"] and preview["size_matches"]
                 assert preview["items"][0]["string_layout"] == dict(unit_bytes=width, units=10+j, ends_in_nul=bool(j))
+
+
+def test_scan_local_ids_and_review_guard(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["repeat"]
+        opts = dict(addrs=addr, kinds="local_name", verify_stability=True, max_output_chars=0)
+        plain = c.call("decomp_scan", **opts)
+        tagged = c.call("decomp_scan", **opts, include_local_ids=True)
+        assert plain["page_digest"] != tagged["page_digest"]
+        assert not tagged["unstable_functions"] and tagged["findings"]
+        ids = {x["local_id"] for x in c.call("list_locals", addr=addr, max_output_chars=0)["locals"]}
+        rows = tagged["findings"]
+        assert all(r["local_id"] in ids for r in rows)
+        assert [{k: v for k, v in r.items() if k != "local_id"} for r in rows] == plain["findings"]
+        if len(rows) > 1:
+            first = c.call("decomp_scan", **opts, include_local_ids=True, limit=1)
+            assert first["next_finding_offset"] == 1 and first["page_digest"] == tagged["page_digest"]
+            more = c.call("decomp_scan", **opts, include_local_ids=True, finding_offset=1,
+                          expected_page_digest=tagged["page_digest"])
+            assert more["page_reused"] and more["findings"] == rows[1:]
+        item = dict(rows[0], note="Confirmed fixture binding")
+        stale = dict(item, local_id=item["local_id"] + ":wrong")
+        result = c.call("review_batch", items=[stale], partial=True, summary_only=True)
+        assert result["skipped_indices"] == {"stale": [0]} and not result["saved"]
+        assert c.call("review_batch", items=[item])["saved"] == 1
+        reviewed = c.call("decomp_scan", **opts, include_reviewed=True)
+        assert reviewed["findings"][0]["review_state"] == "reviewed"

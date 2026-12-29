@@ -129,6 +129,7 @@ class Finding(TypedDict):
     ]
     evidence: str
     subject: NotRequired[str]
+    local_id: NotRequired[str]
     unnamed_cases: NotRequired[Annotated[int, "Exact number of distinct case values without a symbolic label on an enum switch. Evidence lists at most 12 examples."]]
     callback_stub: NotRequired[CallbackStub]
     callback_uses: NotRequired[Annotated[list[str], "Observed triggers for this finding: assignment, cast, indirect_call or argument. Assignment alone does not establish a call."]]
@@ -2942,7 +2943,10 @@ class Inspection:
                         evidence += " (incoming register name with zero suffix)"
                     elif v.name and has_subscript_in_name(v.name):
                         evidence = f"Square brackets in local identifier {v.name!r}; declared type {v.type()}"
-                    self.add(rule, v.defea, evidence, status=issue, subject=f"lvar {idx}")
+                    row = self.add(rule, v.defea, evidence, status=issue, subject=f"lvar {idx}")
+                    if row is not None and getattr(self, "include_local_ids", False):
+                        from .utils import local_id
+                        row["local_id"] = local_id(self.ea, v)
             if ("uninitialized_local" in self.selected and used and idx not in self.writes
                     and not v.is_arg_var and v.is_reg_var() and not self.has_machine_register_source(v)):
                 read = used[0]
@@ -3346,6 +3350,7 @@ def decomp_scan(
     strict_legacy: Annotated[bool, "Reopen exact legacy name reviews whose global dependencies were not recorded. Set false to retain exact matches with a legacy_unverified count."] = True,
     expected_page_digest: Annotated[str, "Pass page_digest with finding_offset to read the same inspected page. Unchanged continuations return page_reused=true. Offset zero for findings always inspects anew. Restart at finding_offset=0 on digest mismatch."] = "",
     compact: Annotated[bool, "Prefer for bulk reads. If finding_columns is present, zip it with each findings row, resolve zero-based indexes via finding_values[column] where listed, then merge any trailing object. Otherwise ordinary objects."] = False,
+    include_local_ids: Annotated[bool, "Add local_id to local_name and argument_name findings for guarded rename, set_type and review_batch. Keep unchanged while paging."] = False,
 ) -> ScanPage:
     """Find machine traces using fresh Hex-Rays ctrees, database types and instructions.
     instruction_context explains single-instruction x87 and scalar comparison leaves without dismissing warnings.
@@ -3420,7 +3425,10 @@ def decomp_scan(
     digests, unstable, changed_ctrees = {}, [], []
     changed_findings, page_keys, updates = [], [], {}
     observed, rejected = {}, set()
-    selection = fingerprint([sorted(selected), sorted(visible_remnants)])
+    selector_key = [sorted(selected), sorted(visible_remnants)]
+    if include_local_ids:
+        selector_key.append("local_ids")
+    selection = fingerprint(selector_key)
     # Keep one full scan and the last custom selection per function.
     bucket = "all_rows" if selectors == {"all"} and not include_remnants else "custom_rows"
     counts = Counter()
@@ -3501,6 +3509,8 @@ def decomp_scan(
                 continue
             operation_progress(addr, offset=i, total=total, phase="inspect", pass_number=1)
             scan = Inspection(func, selected, visible_remnants)
+            if include_local_ids:
+                scan.include_local_ids = True
             failure = scan.inspect(use_cache=use_cache)
             digest = None
             changed = inconsistent = row_change = False
@@ -3524,6 +3534,8 @@ def decomp_scan(
                     break
                 operation_progress(addr, phase="inspect", pass_number=2)
                 repeat = Inspection(func, selected, visible_remnants)
+                if include_local_ids:
+                    repeat.include_local_ids = True
                 repeated_failure = repeat.inspect(use_cache=False)
                 second = _ctree_digest(repeat.cf) if getattr(repeat, "cf", None) else None
                 second_raw = fingerprint(list(repeat.rows.values()))

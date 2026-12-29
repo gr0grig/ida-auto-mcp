@@ -1774,6 +1774,10 @@
         "compact": {
           "type": "boolean",
           "description": "Prefer for bulk reads. If finding_columns is present, zip it with each findings row, resolve zero-based indexes via finding_values[column] where listed, then merge any trailing object. Otherwise ordinary objects."
+        },
+        "include_local_ids": {
+          "type": "boolean",
+          "description": "Add local_id to local_name and argument_name findings for guarded rename, set_type and review_batch. Keep unchanged while paging."
         }
       },
       "required": []
@@ -1994,6 +1998,9 @@
                     "type": "string"
                   },
                   "subject": {
+                    "type": "string"
+                  },
+                  "local_id": {
                     "type": "string"
                   },
                   "unnamed_cases": {
