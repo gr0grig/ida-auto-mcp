@@ -1415,6 +1415,18 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
     state[0] = original
     assert read() == json.loads(original)
     assert decode.saved is None
+    # Cold IDB load with one changed record. Only its block needs normalizing.
+    data = read()
+    data["256"] = {"note": "Новое", "shape": (1, 2), "related": [42]}
+    expected = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    from unittest.mock import patch
+    with patch.object(json, "loads", wraps=json.loads) as loads:
+        save(data, replaced={"256"})
+        assert loads.call_count == 1
+        assert list(json.JSONDecoder().decode(loads.call_args.args[0].decode())) == [str(i) for i in range(256, 384)]
+    data["256"]["related"].clear()
+    assert state[0] == expected and read() == json.loads(expected)
+    state[0] = original
     check(read())
     snapshot = decode.saved
     node.setblob.side_effect = lambda *_: True

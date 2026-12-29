@@ -58,7 +58,7 @@ def _records():
     return current
 
 
-def _save_batch(records):
+def _save_batch(records, *, replaced=None):
     """Reuse unchanged JSON blocks for large batches without changing the IDB format.
 
     _record_many replaces complete records. Only reuse blocks whose ordered
@@ -83,7 +83,13 @@ def _save_batch(records):
         else:
             part = json.dumps({key: records[key] for key in chunk},
                               ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            normalized.update(json.loads(part))
+            # On the first write after open, the other records were already
+            # decoded from the IDB. Only newly built records can contain tuples
+            # or references to request data. Always verify the full blob below.
+            if replaced is not None and replaced.isdisjoint(chunk):
+                normalized.update((key, records[key]) for key in chunk)
+            else:
+                normalized.update(json.loads(part))
             blocks.append((chunk, part[1:-1]))
     payload = b"{" + b",".join(block for _, block in blocks) + b"}"
     _save(records, payload)
@@ -760,7 +766,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             changed = changed or previous != records[key]
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     if persist and seen and (changed or not ida_netnode.netnode(_NODE).altval(0)):
-        _save_batch(records)
+        _save_batch(records, replaced=seen)
     return result
 
 

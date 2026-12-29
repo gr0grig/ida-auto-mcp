@@ -1505,3 +1505,31 @@ for i in range(170):
         result = c.call("review_batch", items=items[:5], reconfirm=[key], partial=True, failures_only=True)
         assert result["saved"] == 5 and result["skipped"] == 1
         assert result["reviews"][0]["index"] == 5 and result["reviews"][0]["status"] == "stale"
+
+
+def test_review_batch_cold_large_store_keeps_untouched_records(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        item = dict(row, note="Первичная проверка")
+        key = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        # Simulate opening a large store with a real finding after six full blocks.
+        c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+original = json.loads(node.getblob(0, "R"))
+data = {{f"{{i:032x}}": {{"note": "Сохранить", "related": [i]}} for i in range(769)}}
+data[{key!r}] = original[{key!r}]
+assert node.setblob(json.dumps(data).encode(), 0, "R")
+""")
+        for note in ("Вторая проверка", "Последняя проверка"):
+            result = c.call("review_batch", items=[dict(item, note=note)], failures_only=True)
+            assert result == dict(saved=1, skipped=0, total=1, reviews=[])
+            c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+data = json.loads(node.getblob(0, "R"))
+assert data.pop({key!r})["note"] == {note!r}
+assert data == {{f"{{i:032x}}": {{"note": "Сохранить", "related": [i]}} for i in range(769)}}
+""")
