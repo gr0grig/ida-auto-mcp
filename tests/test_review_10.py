@@ -1618,3 +1618,24 @@ def test_prototype_audit_does_not_infer_missing_bindings(positions):
     nalt.get_tinfo = lambda *_: True
     typ.get_func_details = lambda _: False
     assert audit(lambda: None, cf)["status"] == "unreadable"
+
+
+@pytest.mark.parametrize("name,argument,width,expected", [
+    ("", True, 8, "defect"), ("v20", False, 8, "defect"), ("a2", True, 4, "defect"),
+    ("items[4]", False, 4, "defect"), ("RCX0", True, 8, "review"),
+    ("ecx0", True, 4, "review"), ("rcx0", True, 4, None),
+    ("rcx0", False, 8, None), ("rcx0Used", True, 8, None),
+    ("ecx0", True, 8, None), ("index", True, 8, None),
+])
+def test_local_name_issue_is_shared_by_scan_and_evidence(name, argument, width, expected):
+    import re
+    from types import SimpleNamespace as Obj
+
+    env = dict(re=re, ida_ida=Obj(inf_get_procname=lambda: "metapc"),
+               hx=Obj(mreg2reg=lambda reg, size: reg),
+               ida_idp=Obj(get_reg_name=lambda reg, size: {8: "rcx", 4: "ecx"}[size]))
+    _worker_function("utils.py", "has_subscript_in_name", env)
+    _worker_function("api_decomp_scan.py", "_register_placeholder", env)
+    issue = _worker_function("api_decomp_scan.py", "_local_name_issue", env)
+    var = Obj(name=name, is_arg_var=argument, width=width, is_reg_var=lambda: True, get_reg1=lambda: 1)
+    assert issue(var) == expected

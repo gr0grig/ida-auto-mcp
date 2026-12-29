@@ -2154,10 +2154,20 @@ def test_argument_register_placeholder_requires_matching_storage(build):
             c.edit("set_type", edits=dict(kind="function", addr=addr, signature=(
                 f"int __fastcall sample(__int64 {name}, int second, int third)")))
             rows = c.scan(addrs=addr, kinds="argument_name", verify_stability=True, include_reviewed=True)["findings"]
+            batch = c.call("local_evidence", addrs=addr, include_placeholders=True, detail="bindings")
+            assert not batch["partial"], batch
+            evidence = batch["functions"][addr]
+            protected = [r for r in evidence["rows"] if r[0] in evidence["protected_ids"]]
             if name == "rcx0":
+                assert [r[1] for r in protected] == [name], evidence
+                assert not any(r[1] == name for r in c.call(
+                    "local_evidence", addrs=addr)["functions"][addr]["rows"])
+                filtered = c.call("local_evidence", addrs=addr, include_placeholders=True,
+                                  names=["second"])["functions"][addr]
+                assert not filtered["protected_ids"]
                 row, = rows
                 assert row["status"] == "review" and "rcx0" in row["evidence"]
                 result = c.call("review_batch", items=[dict(row, note="fixture input in RCX")])
                 assert result["saved"] == 1
             else:
-                assert not rows, rows
+                assert not rows and not protected, (rows, protected)

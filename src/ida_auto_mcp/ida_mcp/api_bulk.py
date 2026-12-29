@@ -22,7 +22,7 @@ import ida_hexrays as hx
 import ida_lines
 
 from . import api_pseudocode, compat
-from .api_decomp_scan import _children, _unnamed_global, _page_revision, _warm_state
+from .api_decomp_scan import _children, _local_name_issue, _unnamed_global, _page_revision, _warm_state
 from .rpc import tool
 from .sync import CancelledError, IDAError, IDASyncError, idasync, operation_progress, scan_loop
 from .utils import iter_function_entries, local_id, parse_address
@@ -87,7 +87,7 @@ def _local_rows(check, cf, plain, all_locals, context_lines, include_placeholder
     by_name = defaultdict(list)
     for i, v in enumerate(cf.get_lvars()):
         check()
-        placeholder = include_placeholders and re.fullmatch(r"[av]\d+", v.name)
+        placeholder = include_placeholders and _local_name_issue(v)
         if placeholder and (v.has_user_name or v.is_arg_var):
             protected.append(local_id(cf.entry_ea, v))
         if not all_locals and not placeholder and (v.has_user_name or v.is_arg_var or
@@ -226,7 +226,7 @@ def local_evidence(
     all_locals: Annotated[bool, "Include arguments and named locals. Default selects generated non-arguments."] = False,
     context_lines: Annotated[int, "First 0..10 body lines mentioning each name. Falls back to a header line for names without a body match. Text matches can be ambiguous."] = 2,
     offset: int = 0, count: int = 10, timeout_sec: int = 120,
-    include_placeholders: Annotated[bool, "Also inspect saved aN/vN names and numbered arguments. protected_ids lists these saved or argument IDs for manual review."] = False,
+    include_placeholders: Annotated[bool, "Include unnamed, aN/vN and bracketed names plus matching x86 register arguments like rcx0. protected_ids lists saved or argument placeholders for manual review."] = False,
     detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."] = "full",
     include_code: Annotated[bool, "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."] = False,
     names: Annotated[list[str] | None, "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."] = None,

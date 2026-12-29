@@ -4725,7 +4725,7 @@
         },
         "include_placeholders": {
           "type": "boolean",
-          "description": "Also inspect saved aN/vN names and numbered arguments. protected_ids lists these saved or argument IDs for manual review."
+          "description": "Include unnamed, aN/vN and bracketed names plus matching x86 register arguments like rcx0. protected_ids lists saved or argument placeholders for manual review."
         },
         "detail": {
           "type": "string",

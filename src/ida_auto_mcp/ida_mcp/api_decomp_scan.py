@@ -1252,6 +1252,26 @@ def _guarded_null_return_casts(block):
             yield cast.index
 
 
+def _register_placeholder(v):
+    # A trailing zero alone is not evidence. Match the actual x86 argument
+    # location, including width, without guessing from a calling convention.
+    if (not v.name or not v.name.endswith("0") or v.width not in (1, 2, 4, 8)
+            or ida_ida.inf_get_procname() != "metapc" or not v.is_reg_var()):
+        return False
+    reg = hx.mreg2reg(v.get_reg1(), v.width)
+    if reg < 0:
+        return False
+    name = ida_idp.get_reg_name(reg, v.width)
+    return bool(name and v.name.casefold() == name.casefold() + "0")
+
+def _local_name_issue(v):
+    if not v.name or re.fullmatch(r"[av]\d+", v.name) or has_subscript_in_name(v.name):
+        return "defect"
+    if v.is_arg_var and _register_placeholder(v):
+        return "review"
+    return None
+
+
 class Inspection:
     def __init__(self, func, selected, visible_remnants):
         self.func = func
@@ -2883,38 +2903,20 @@ class Inspection:
                     and dest.reg == hx.mreg2reg(var.get_reg1(), var.width))
         return False
 
-    @staticmethod
-    def _register_placeholder(v):
-        # A trailing zero alone is not evidence. Match the actual x86 argument
-        # location, including width, without guessing from a calling convention.
-        if (not v.name or not v.name.endswith("0") or v.width not in (1, 2, 4, 8)
-                or ida_ida.inf_get_procname() != "metapc" or not v.is_reg_var()):
-            return False
-        reg = hx.mreg2reg(v.get_reg1(), v.width)
-        if reg < 0:
-            return False
-        name = ida_idp.get_reg_name(reg, v.width)
-        return bool(name and v.name.casefold() == name.casefold() + "0")
-
     def finish(self):
         local_names = Counter(v.name for v in self.locals) if "uninitialized_local" in self.selected else {}
         for idx, v in enumerate(self.locals):
             used = self.reads.get(idx, [])
-            if v.is_arg_var or used:
-                if not v.name or re.fullmatch(r"[av]\d+", v.name) or has_subscript_in_name(v.name):
-                    rule = "argument_name" if v.is_arg_var else "local_name"
-                    self.add(
-                        rule,
-                        v.defea,
-                        (f"Square brackets in local identifier {v.name!r}; declared type {v.type()}"
-                         if has_subscript_in_name(v.name) else f"{v.name or '(unnamed)'}: {v.type()}"),
-                        status="defect",
-                        subject=f"lvar {idx}",
-                    )
-                elif v.is_arg_var and "argument_name" in self.selected and self._register_placeholder(v):
-                    self.add("argument_name", v.defea,
-                             f"{v.name}: {v.type()} (incoming register name with zero suffix)",
-                             status="review", subject=f"lvar {idx}")
+            rule = "argument_name" if v.is_arg_var else "local_name"
+            if rule in self.selected and (v.is_arg_var or used):
+                issue = _local_name_issue(v)
+                if issue:
+                    evidence = f"{v.name or '(unnamed)'}: {v.type()}"
+                    if issue == "review":
+                        evidence += " (incoming register name with zero suffix)"
+                    elif v.name and has_subscript_in_name(v.name):
+                        evidence = f"Square brackets in local identifier {v.name!r}; declared type {v.type()}"
+                    self.add(rule, v.defea, evidence, status=issue, subject=f"lvar {idx}")
             if ("uninitialized_local" in self.selected and used and idx not in self.writes
                     and not v.is_arg_var and v.is_reg_var() and not self.has_machine_register_source(v)):
                 read = used[0]
