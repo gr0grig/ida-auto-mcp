@@ -862,6 +862,17 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900)."
+        },
+        "expected_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Use preview_digest from preview_switch_enum. Restore original formats on a mismatch. On success return verified counts instead of repeated cases."
         }
       },
       "required": []
@@ -5429,6 +5440,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900)."
+        },
+        "include_digest": {
+          "type": "boolean",
+          "description": "Return preview_digest covering all ordered switches, original and proposed labels, values, targets and residual bits."
         }
       },
       "required": []

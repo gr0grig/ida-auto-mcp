@@ -2,6 +2,8 @@
 from collections import Counter
 from contextlib import contextmanager
 from difflib import unified_diff
+import hashlib
+import json
 import re
 from typing import Annotated
 
@@ -272,9 +274,10 @@ def preview_switch_enum(
     items: Annotated[list[dict] | None, "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."] = None,
     changes_only: Annotated[bool, "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
+    include_digest: Annotated[bool, "Return preview_digest covering all ordered switches, original and proposed labels, values, targets and residual bits."] = False,
 ) -> dict:
     """Preview switch case labels and targets, including explicit defaults. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function."""
-    return _switch_enum(addr, enum_name, False, compact, items, changes_only)
+    return _switch_enum(addr, enum_name, False, compact, items, changes_only, include_digest=include_digest)
 
 
 @tool
@@ -286,9 +289,10 @@ def apply_switch_enum(
     items: Annotated[list[dict] | None, "1..64 distinct {addr, enum_name} switches in one function. Returns results in input order."] = None,
     changes_only: Annotated[bool, "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
+    expected_digest: Annotated[str | None, "Use preview_digest from preview_switch_enum. Restore original formats on a mismatch. On success return verified counts instead of repeated cases."] = None,
 ) -> dict:
     """Apply reviewed enum formats at exact switch addresses. Verify every case value and target. Use items for one atomic function edit with two fresh decompilations. Restore all original formats on failure."""
-    return _switch_enum(addr, enum_name, True, compact, items, changes_only)
+    return _switch_enum(addr, enum_name, True, compact, items, changes_only, expected_digest=expected_digest)
 
 
 def _switches(cf, addresses):
@@ -303,7 +307,12 @@ def _switches(cf, addresses):
     return found
 
 
-def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only=False):
+def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only=False, *,
+                 include_digest=False, expected_digest=None):
+    if expected_digest is not None and (
+        not isinstance(expected_digest, str) or not re.fullmatch("[0-9a-f]{64}", expected_digest)
+    ):
+        raise IDAError("Expected a lowercase SHA-256 preview_digest")
     if changes_only and not compact:
         raise IDAError("changes_only requires compact=true")
     if items is None:
@@ -349,17 +358,34 @@ def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only
         after = _fresh(entry)
         proposed = _switches(after, plan)
         results = []
+        verified = []
         for ea, (name, enum_type) in plan.items():
             if proposed[ea].mvnf.nf.type_name != name:
                 raise IDAError(f"Hex-Rays did not display the requested switch enum at {ea:#x}")
             cases = _switch_cases(proposed[ea], enum_type)
             results.append(_switch_result(ea, name, before[ea], cases, compact))
+            if include_digest or expected_digest:
+                verified.append((ea, name, before[ea], cases))
+        if verified:
+            # Hash the complete plan before any presentation-only filtering.
+            digest = hashlib.sha256(json.dumps(verified, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            if expected_digest:
+                if digest != expected_digest:
+                    raise IDAError("Switch preview changed. Preview again before applying.")
+                summary = dict(applied=True, preview_digest=digest, switches=len(verified),
+                               cases=sum(len(new) for _, _, _, new in verified),
+                               changed=sum(a["label"] != b["label"] for _, _, old, new in verified
+                                           for a, b in zip(old, new)))
+                keep = apply
+                return summary
         if changes_only:
             for row in results:
                 full = row["rows"]
                 row["rows"] = [r for r in full if r[0] is None or r[2] != r[3]]
                 row["omitted_unchanged"] = len(full) - len(row["rows"])
         result = results[0] if items is None else {"results": results}
+        if include_digest:
+            result["preview_digest"] = digest
         keep = apply
         return result
     finally:

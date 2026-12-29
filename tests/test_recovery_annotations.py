@@ -946,3 +946,48 @@ ann._switch_cases = drift
         reversed_plan = [dict(items[1], enum_name="FirstCodes"), dict(items[0], enum_name="NextCodes")]
         assert c.call("preview_switch_enum", items=reversed_plan)["results"][0]["addr"] == second
         assert c.code("two_codes") == after
+
+
+def test_switch_preview_digest_guards_all_rows(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        c.declare("enum DigestCodes { DigA=65, DigB=66 };",
+                  "enum OtherCodes { OtherA=65, OtherB=66 };")
+        c.types(two_codes="unsigned int __cdecl two_codes(int key, int next, unsigned int value)")
+        sites = c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({c.exports['two_codes']})
+cf.get_pseudocode()
+print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
+""").split()
+        assert len(sites) == 2
+        items = [dict(addr=site, enum_name="DigestCodes") for site in sites]
+        c.call("apply_switch_enum", **items[1])
+        original = c.code("two_codes")
+        preview = c.call("preview_switch_enum", items=items, include_digest=True)
+        digest = preview["preview_digest"]
+        assert len(digest) == 64
+        short = c.call("preview_switch_enum", items=items, compact=True, changes_only=True,
+                       include_digest=True)
+        assert short["preview_digest"] == digest
+        assert any(row["omitted_unchanged"] for row in short["results"])
+        assert c.code("two_codes") == original
+        for plan in (items[::-1], [items[0], dict(items[1], enum_name="OtherCodes")]):
+            with pytest.raises(AssertionError, match="Switch preview changed"):
+                c.call("apply_switch_enum", items=plan, expected_digest=digest)
+            assert c.code("two_codes") == original
+        for invalid in ("bad", ""):
+            with pytest.raises(AssertionError, match="SHA-256"):
+                c.call("apply_switch_enum", items=items, expected_digest=invalid)
+        assert c.code("two_codes") == original
+        applied = c.call("apply_switch_enum", items=items, expected_digest=digest)
+        assert applied == dict(applied=True, switches=2, preview_digest=digest,
+                               cases=sum(len(x["cases"]) for x in preview["results"]),
+                               changed=sum(a["label"] != b["label"] for row in preview["results"]
+                                           for a,b in zip(row["before"], row["cases"])))
+        after = c.code("two_codes")
+        assert "DigA" in after and original != after
+        with pytest.raises(AssertionError, match="Switch preview changed"):
+            c.call("apply_switch_enum", items=items, expected_digest=digest)
+        assert c.code("two_codes") == after
+        one = c.call("preview_switch_enum", **items[0], include_digest=True)
+        assert c.call("apply_switch_enum", **items[0], expected_digest=one["preview_digest"])["changed"] == 0
