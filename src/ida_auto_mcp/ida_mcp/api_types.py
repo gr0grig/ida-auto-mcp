@@ -1623,6 +1623,66 @@ def _union_groups(cf, addresses, hints):
     return groups
 
 
+def _union_store_proofs(cf, sites):
+    """Capture direct constant stores by stack identity before the cfunc is dirtied."""
+    if not sites or ida_ida.inf_is_be():
+        return {}
+    h = ida_hexrays
+    stores = {}
+    locals_ = cf.get_lvars()
+    for item in cf.treeitems:
+        if item.op != h.cit_block:
+            continue
+        for pos, stmt in enumerate(item.cinsn.cblock):
+            if stmt.op != h.cit_expr:
+                continue
+            expr = stmt.cexpr
+            if expr.op != h.cot_asg or expr.ea not in sites:
+                continue
+            lhs, rhs = expr.x, expr.y
+            width = lhs.type.get_size()
+            if width not in (4, 8) or lhs.type.is_bitfield():
+                continue
+            if rhs.op == h.cot_cast and rhs.type.get_size() == width:
+                rhs = rhs.x
+            if rhs.op != h.cot_num or rhs.type.get_size() > width:
+                continue
+            value = rhs.numval()
+            if not 0 <= value < 1 << (8 * width):
+                continue
+            if rhs.type.get_size() < width and value >= 1 << (rhs.type.get_size() * 8 - 1):
+                continue
+            offset = 0
+            while lhs.op == h.cot_memref:
+                base = lhs.x
+                if not base.type.is_union():
+                    offset += lhs.m
+                elif base.op == h.cot_var:
+                    var = locals_[base.v.idx]
+                    if var.is_stk_var():
+                        stores.setdefault(expr.ea, []).append((
+                            lhs.index, local_id(cf.entry_ea, var), offset, width, value, item.index, pos))
+                lhs = base
+    return stores
+
+
+def _verified_union_split(before, after, matches, index):
+    # Hex-Rays can render a single qword initialization as two dword assignments.
+    # Require exact coverage on the same local, adjacent in one block, without
+    # any extra accesses or changes to the constant's little-endian bytes.
+    if len(before) != 1 or len(after) != 2 or len(matches) != 2:
+        return False
+    original = before[0]
+    lo, hi = after
+    return (original[3] == 8 and lo[3] == hi[3] == 4
+            and original[1] == lo[1] == hi[1]
+            and original[2] == lo[2] == hi[2] - 4
+            and lo[5] == hi[5] and lo[6] + 1 == hi[6]
+            and original[4] == lo[4] | (hi[4] << 32)
+            and {m[3][0] for m in matches} == {lo[0], hi[0]}
+            and all(m[0]["selected"] == index for m in matches))
+
+
 def _apply_union_batch(cf, edits):
     """Validate all tokens on one snapshot and verify all choices after a single save."""
     if not isinstance(edits, list) or not 1 <= len(edits) <= 100:
@@ -1675,6 +1735,7 @@ def _apply_union_batch(cf, edits):
             previous[site] = prior if cf.get_user_union_selection(site, prior) else None
     if not changes:
         return {"changed": 0, "verified": len(checks)}
+    proofs = _union_store_proofs(cf, changes)
     verified = False
     try:
         for site, choice in changes.items():
@@ -1683,6 +1744,7 @@ def _apply_union_batch(cf, edits):
         ida_hexrays.mark_cfunc_dirty(entry)
         fresh = decompile_checked(entry, fresh=True)
         after = _union_groups(fresh, requested, None)
+        fresh_stores = None
         for site, (key, occurrence, neighbors, index, count) in checks.items():
             matches = [a for a in after[site] if a[1] == key]
             if occurrence is None:
@@ -1691,6 +1753,12 @@ def _apply_union_batch(cf, edits):
                         or any(a[0]["selected"] != index for a in matches)):
                     raise IDAError(f"Repeated union accesses did not verify at {site:#x}")
                 continue
+            if (not neighbors and len(matches) == len(after[site]) == 2 and site in proofs
+                    and proofs[site][0][0] in {a[3][0] for a in groups[site] if a[1] == key}):
+                if fresh_stores is None:
+                    fresh_stores = _union_store_proofs(fresh, changes)
+                if _verified_union_split(proofs[site], fresh_stores.get(site, ()), matches, index):
+                    continue
             if occurrence >= len(matches):
                 raise IDAError(f"Union expression disappeared at {site:#x}")
             actual, _, _, chain = matches[occurrence]
@@ -1794,6 +1862,7 @@ def union_selection(
     neighbors = [(k, row["selected"]) for row, k, _, chain in accesses
                  if ancestors[0] not in chain and chain[0] not in ancestors]
     occurrence = [a[0]["expression_id"] for a in accesses if a[1] == key].index(expression_id)
+    proof = _union_store_proofs(cf, {ea}).get(ea, ())
     previous = ida_pro.intvec_t()
     had_selection = cf.get_user_union_selection(ea, previous)
     choice = ida_pro.intvec_t()
@@ -1807,6 +1876,11 @@ def union_selection(
         fresh = decompile_checked(entry, fresh=True)
         current = _union_accesses(fresh, ea)
         matching = [a for a in current if a[1] == key]
+        if (not neighbors and len(matching) == len(current) == 2 and proof and proof[0][0] == ancestors[0]
+                and _verified_union_split(proof, _union_store_proofs(fresh, {ea}).get(ea, ()), matching, member_index)):
+            verified = True
+            return {"changed": True, "line": matching[0][0]["line"], "line_number": matching[0][0]["line_number"],
+                    "member": matching[0][0]["members"][member_index], "lines": [m[0]["line"] for m in matching]}
         if occurrence < len(matching):
             actual, _, _, chain = matching[occurrence]
             remaining = [(k, row["selected"]) for row, k, _, other in current

@@ -209,7 +209,7 @@ def test_union_batch_restores_explicit_and_implicit_choices(failure):
     apply = load_operation("api_types.py", "_apply_union_batch", parse_address=int,
         ida_funcs=SimpleNamespace(get_func=lambda ea: SimpleNamespace(start_ea=90)),
         ida_pro=SimpleNamespace(intvec_t=Vector), ida_hexrays=hx, IDAError=ValueError,
-        _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
+        _union_store_proofs=lambda cf, sites: {}, _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
     with pytest.raises(ValueError, match="isolated|disappeared|decompiler failed"):
         apply(cf, [dict(addr=str(i), expression_id=str(i), member_index=1) for i in [100, 101]])
     assert saved == [{100: [2, 1], 101: [2, 1]}, {100: [2, 0]}]
@@ -242,7 +242,7 @@ def test_union_batch_repeated_accesses(failure):
     apply = load_operation("api_types.py", "_apply_union_batch", parse_address=int,
         ida_funcs=SimpleNamespace(get_func=lambda ea: SimpleNamespace(start_ea=90)),
         ida_pro=SimpleNamespace(intvec_t=Vector), ida_hexrays=hx, IDAError=ValueError,
-        _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
+        _union_store_proofs=lambda cf, sites: {}, _union_groups=groups, decompile_checked=lambda entry, fresh: cf)
     ids = ["0", "1"] if failure == "partial" else ["0", "1", "2"]
     edits = [dict(addr="100", expression_ids=ids, member_index=1)]
     if failure == "success":
@@ -252,3 +252,27 @@ def test_union_batch_repeated_accesses(failure):
         with pytest.raises(ValueError, match="every occurrence|did not verify"):
             apply(cf, edits)
         assert not state
+
+
+@pytest.mark.parametrize("change", ["valid", "missing", "extra", "width", "low", "high", "gap", "overlap",
+                                    "adjacency", "block", "local", "wrong_member", "wrong_expression"])
+def test_split_union_store_requires_exact_equivalence(change):
+    verify = load_operation("api_types.py", "_verified_union_split")
+    before = [(2, "stack", 0, 8, 0x1122334455667788, 3, 5)]
+    after = [[11, "stack", 0, 4, 0x55667788, 6, 8], [17, "stack", 4, 4, 0x11223344, 6, 9]]
+    matches = [(dict(selected=1), None, None, [i]) for i in (11, 17)]
+    if change == "missing":
+        after.pop()
+    elif change == "extra":
+        after.append(after[1])
+    elif change == "wrong_member":
+        matches[1][0]["selected"] = 0
+    elif change == "wrong_expression":
+        matches[1][3][0] = 18
+    elif change == "low":
+        after[0][4] += 1
+    elif change != "valid":
+        field, value = {"width": (3, 2), "high": (4, 0), "gap": (2, 5), "overlap": (2, 3),
+                        "adjacency": (6, 10), "block": (5, 7), "local": (1, "other")}[change]
+        after[1][field] = value
+    assert verify(before, after, matches, 1) == (change == "valid")

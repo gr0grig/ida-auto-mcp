@@ -1693,3 +1693,54 @@ ida_auto.auto_wait()
         c.python("import idc\nassert idc.SetType(0x30000300, 'unsigned __int64 words[16];')")
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 0
         assert "firstPairs" in c.call("decompile", addr=addr)["code"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_union_qword_to_two_dwords(build, batch):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("struct TestPair { unsigned int mode; unsigned int variant; unsigned __int64 payload; };",
+                  "struct TestHandle { void *ops; };",
+                  "union TestScratch { TestPair decoded; TestHandle context; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto, ida_hexrays as h, ida_pro
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_split", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# Reserve a stack slot, initialize a qword to 1, pass its address, return.
+code=bytes.fromhex("48 83 ec 38 48 c7 44 24 20 01 00 00 00 48 8d 4c 24 20 e8 09 00 00 00 48 83 c4 38 c3")
+for addr, data in [(start+32,b'\\xc3'),(start,code)]:
+    ida_bytes.put_bytes(addr,data)
+    pos=addr
+    while pos<addr+len(data):
+        size=ida_ua.create_insn(pos)
+        assert size>0
+        pos+=size
+    assert ida_funcs.add_func(addr,pos)
+assert idc.SetType(start+32, "void __fastcall accept_pair(TestScratch *p);")
+ida_auto.auto_wait()
+cf=h.decompile(start)
+cf.get_pseudocode()
+v=ida_pro.intvec_t()
+v.push_back(1)
+cf.set_user_union_selection(start+4,v)
+cf.save_user_unions()
+h.mark_cfunc_dirty(start)
+""")
+        addr = "0x30000004"
+        before = c.call("union_selection", addr=addr)["expressions"]
+        assert len(before) == 1 and before[0]["selected"] == 1, before
+        choice = dict(addr=addr, expression_id=before[0]["expression_id"], member_index=0)
+        if batch:
+            assert c.call("union_selection", addr=addr, edits=[choice]) == {"changed": 1, "verified": 1}
+        else:
+            assert c.call("union_selection", **choice)["changed"]
+        after = c.call("union_selection", addr=addr)["expressions"]
+        version = c.python("import ida_kernwin; print(ida_kernwin.get_kernel_version())").strip()
+        if version.startswith("9.2") or (not version.startswith("9.5") and len(after) == 1):
+            assert [x["selected"] for x in after] == [0]
+            assert "*(_QWORD *)&p.decoded.mode = 1;" in after[0]["line"]
+            return
+        assert [x["selected"] for x in after] == [0, 0]
+        assert ".mode = 1" in after[0]["line"] and ".variant = 0" in after[1]["line"]
