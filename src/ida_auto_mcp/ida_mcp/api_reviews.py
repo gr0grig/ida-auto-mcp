@@ -71,7 +71,7 @@ def _save_batch(records, *, replaced=None):
     saved = getattr(_decoded_reviews, "saved", None)
     old = saved[1] if saved else {}
     blocks = []
-    normalized = {}
+    normalized = records.copy()
     keys = list(records)
     for start in range(0, len(keys), 128):
         chunk = keys[start:start + 128]
@@ -79,19 +79,22 @@ def _save_batch(records, *, replaced=None):
         if (saved and index < len(saved[2]) and saved[2][index][0] == chunk
                 and all(records[key] is old[key] for key in chunk)):
             blocks.append(saved[2][index])
-            normalized.update((key, old[key]) for key in chunk)
         else:
             part = json.dumps({key: records[key] for key in chunk},
                               ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             # On the first write after open, the other records were already
             # decoded from the IDB. Only newly built records can contain tuples
             # or references to request data. Always verify the full blob below.
-            if replaced is not None and replaced.isdisjoint(chunk):
-                normalized.update((key, records[key]) for key in chunk)
-            else:
+            if replaced is None or not replaced.isdisjoint(chunk):
                 normalized.update(json.loads(part))
             blocks.append((chunk, part[1:-1]))
-    payload = b"{" + b",".join(block for _, block in blocks) + b"}"
+    # Assemble once. Concatenating the braces separately copies the full IDB
+    # payload twice, even if a single note changed.
+    parts = [b"{"]
+    for _, block in blocks:
+        parts.extend((block, b","))
+    parts[-1] = b"}"
+    payload = b"".join(parts)
     _save(records, payload)
     _decoded_reviews.cache_clear()
     _decoded_reviews.saved = None

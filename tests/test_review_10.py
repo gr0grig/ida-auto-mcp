@@ -1402,6 +1402,16 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
     original = state[0]
     source["0"]["note"] = "mutated input"
     assert read()["0"]["note"] == "Пример 🔎"
+    # A warm write may reuse both neighbors of a changed block. The saved
+    # snapshot must detach the outer mapping and the new nested input.
+    patch = read()
+    patch["240"] = {"note": "☀", "related": [1, 2]}
+    expected_patch = json.dumps(patch, ensure_ascii=False, separators=(",", ":")).encode()
+    save(patch, replaced={"240"})
+    patch["240"]["related"].append(3)
+    patch.clear()
+    assert state[0] == expected_patch
+    assert read() == json.loads(expected_patch)
     for i in (0, 127, 128, 511, 768, 769):
         data = read()
         data[str(i)] = {"note": f"changed {i}", "related": [0x1000+i]}
