@@ -197,7 +197,7 @@ def resolve_virtual_call(site: str, table: str, preview: bool = True) -> dict:
 @tool
 @idasync
 def repair_status(addrs: str | list[str]) -> dict:
-    """Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Requires the plugin after reopening. Does not rewrite the saved records."""
+    """Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Optional site_warnings lists Hex-Rays warnings at saved addresses even when the repair is active. Requires the plugin after reopening. Does not rewrite the saved records."""
     from . import api_workflow, ctree_repairs
 
     items = [addrs] if isinstance(addrs, str) else addrs

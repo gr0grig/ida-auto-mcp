@@ -1602,6 +1602,7 @@ ida_auto.auto_wait()
 
 @pytest.mark.parametrize("base", [False, True, "different_slot"])
 def test_stack_lea_address_repair(build, tmp_path, base):
+    import json
     source = tmp_path / "copy.c"
     source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
     with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
@@ -1664,8 +1665,19 @@ ida_auto.auto_wait()
         else:
             assert after.count("&digits[23]") == 2 and "return (int)&digits[23] - " in after
         assert saved["applied"] and preview["indexes"] == saved["indexes"]
-        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        status = c.call("repair_status", addrs=addr)["rows"][0]
+        assert status["active"] == 1 and not status["inactive"]
+        warnings = json.loads(c.python("""
+import ida_hexrays as h, json
+cf=h.decompile(0x30000000, flags=h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+print(json.dumps([dict(site=hex(x.ea), id=x.id, text=x.text or "") for x in cf.get_warnings()
+                  if x.ea == 0x30000013]))
+"""))
+        assert any(w["id"] == 42 for w in warnings)
+        assert status["site_warnings"] == warnings
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert "site_warnings" not in c.call("repair_status", addrs=addr)["rows"][0]
         assert c.call("decompile", addr=addr)["code"] == original
 
 

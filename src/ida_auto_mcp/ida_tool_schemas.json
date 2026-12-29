@@ -6526,7 +6526,7 @@
   },
   {
     "name": "repair_status",
-    "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Requires the plugin after reopening. Does not rewrite the saved records.",
+    "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Optional site_warnings lists Hex-Rays warnings at saved addresses even when the repair is active. Requires the plugin after reopening. Does not rewrite the saved records.",
     "inputSchema": {
       "type": "object",
       "properties": {

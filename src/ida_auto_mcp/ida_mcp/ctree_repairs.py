@@ -974,6 +974,13 @@ def status(ea):
             for key, record in edits.get("separate", {}).items():
                 if separated(cf, record):
                     seen.add(("separate", key))
+            # A late ctree edit may succeed after Hex-Rays has emitted a
+            # warning. Keep the two facts independent and preserve each ID.
+            sites = {int(key, 0) for _, key in records}
+            warnings = [dict(site=hex(w.ea), id=w.id, text=w.text or "")
+                        for w in cf.get_warnings() if w.ea in sites]
+            if warnings:
+                result["site_warnings"] = warnings
         except (IDAError, RuntimeError, ValueError) as exc:
             seen.clear()
             reason = str(exc)
