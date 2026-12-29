@@ -1,6 +1,6 @@
 # Tool Reference
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 [Documentation index](README.md) · [All tools by task](tool-index.md) · [Session checklist](recovery-workflows.md#session-checklist)
 
@@ -323,6 +323,8 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 - **`compare_functions(a, b)`** — direct pairwise similarity between two functions (optionally across instances).
 
 A `type_conflict` cast review checks whether one record contains the other at offset zero. Members of anonymous or named unions and the first element of an embedded array participate. A pointer field or a member starting at a nonzero offset does not establish that relationship.
+
+For a variadic prototype, `call_signature` checks the minimum number of visible fixed parameters. Hidden ABI arguments do not raise that minimum. Additional arguments are valid. A missing optional argument requires independent evidence, such as a known operation-specific signature. Check the registers on every incoming path before applying a call-site type. `set_type` rejects a variadic operand override if the freshly rendered call lacks required visible arguments.
 
 On 32-bit x86, the `noreturn` and `call_signature` checks inspect the predecessors of a return block. An isolated epilogue directly after a call to a known nonreturning function can remain in the IDB. A branch, independent code or data reference, user label or recorded exception range keeps the return eligible for review. Native Hex-Rays prototype warnings remain visible.
 

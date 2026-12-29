@@ -172,7 +172,12 @@ def call_analysis(cf, call):
     a, b = cc(original), cc(current)
     if a in choices and b in choices and a != b:
         reasons.append(f"declared {choices[a]}, effective {choices[b]}")
-    if not original.is_vararg_cc() and len(call.a) != len(original):
+    if original.is_vararg_cc():
+        if len(call.a) < len(original):
+            minimum = compat.variadic_minimum(original)
+            if len(call.a) < minimum:
+                reasons.append(f"at least {minimum} declared vs {len(call.a)} passed (variadic)")
+    elif len(call.a) != len(original):
         hidden = [i for i, p in enumerate(original) if p.flags & ti.FAI_HIDDEN]
         if len(original) - len(hidden) != len(call.a):
             reasons.append(f"{len(original)} declared vs {len(call.a)} passed, hidden={hidden}")

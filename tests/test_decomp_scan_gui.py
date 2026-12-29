@@ -3428,3 +3428,49 @@ print(hex(next(a for a in idautils.FuncItems({ea}) if idc.print_insn_mnem(a)=='m
         row, = c.call("set_type", edits=dict(addr=ea, kind="local", local_id=result["original"], ty="NodeRef"))
         assert not row["ok"] and "overlapping locals" in row["error"] and row["rolled_back"], row
         assert c.code("reused_iterator") == before
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_variadic_required_arguments(build, architecture):
+    """Replay a one-argument ctree against revised prototypes without rewriting the IDB."""
+    with live_session(build("decomp_callsite", architecture)) as c:
+        caller = c.exports["enum_caller"]
+        result = c.python(f"""
+import ida_funcs, ida_typeinf as ti, ida_hexrays as hx
+from ida_auto_mcp.ida_mcp import api_decomp_scan as scan, recovery_extended as abi, api_types
+cf = hx.decompile({caller})
+cf.get_pseudocode()
+original, = [item.cexpr for item in cf.treeitems if item.op == hx.cot_call]
+assert len(original.a) == 1
+def replay(parameters, extra=False):
+    expr = hx.cexpr_t(original)
+    if extra:
+        expr.a.push_back(original.a[0])
+    ptr = ti.tinfo_t()
+    assert ti.parse_decl(ptr, None, "int (__cdecl *p)(" + parameters + ");", ti.PT_SIL)
+    expr.x.type = ptr
+    inspection = scan.Inspection(ida_funcs.get_func({caller}), {{"call_signature"}}, False)
+    inspection.cf = cf
+    inspection.call(expr)
+    evidence = [row['evidence'] for row in inspection.rows.values()]
+    reasons = abi.call_analysis(cf, expr)['reasons']
+    return evidence, reasons, ptr.get_pointed_object()
+for params, extra, wrong in [('int, int, ...', False, True), ('int, ...', False, False),
+                             ('int, ...', True, False), ('int, int', False, True),
+                             ('int', True, True)]:
+    evidence, reasons, signature = replay(params, extra)
+    assert api_types._callsite_count_mismatch(signature, 1 + extra, True) == wrong
+    if signature.is_vararg_cc():
+        assert api_types._callsite_count_mismatch(signature, 1 + extra, False) == wrong
+    assert bool(evidence) == wrong, (params, extra, evidence)
+    assert any('declared vs' in r for r in reasons) == wrong, (params, reasons)
+    if wrong and '...' in params:
+        assert 'at least 2' in evidence[0] and 'ctree passes 1' in evidence[0], evidence
+assert len(original.a) == 1
+details = ti.func_type_data_t()
+assert signature.get_func_details(details)
+details[0].flags |= ti.FAI_HIDDEN
+assert scan.compat.variadic_minimum(details) == 0
+print('verified')
+""")
+        assert result == "verified"

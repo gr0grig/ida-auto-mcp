@@ -1,6 +1,6 @@
 # Contracts Index (Authoritative SSOT)
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Status: Active
 
 ## Authority
@@ -10,7 +10,7 @@ Other documents do not redefine contracts; they only link to or reference them.
 ## Contract Set
 - [Routing v2.8](routing_contract.md)
 - [Registry v1.10](registry_contract.md)
-- [Tool federation v1.146](tool_contract.md)
+- [Tool federation v1.147](tool_contract.md)
 
 - [Reuse v1](reuse.md)
 

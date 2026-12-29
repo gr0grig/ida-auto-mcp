@@ -1316,6 +1316,13 @@ def _discarded_scalar_return(cf, call, requested):
     return discarded.create_func(details) and discarded.equals_to(effective)
 
 
+def _callsite_count_mismatch(requested, count, verify_fixed):
+    if not requested.is_vararg_cc():
+        return verify_fixed and count != requested.get_nargs()
+    params = ida_typeinf.func_type_data_t()
+    return not requested.get_func_details(params) or count < compat.variadic_minimum(params)
+
+
 def _calls_by_site(cf, selected):
     """Keep every rendering of each requested instruction, including duplicate branches."""
     by_site = {}
@@ -1388,10 +1395,13 @@ def _set_callsite_group(edits):
                 calls = calls[:1]
             exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
             discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
-            wrong_count=(len(calls)==1 and not requested.is_vararg_cc() and
-                         calls[0].a.size()!=requested.get_nargs() and edit.get("verify_arity"))
+            wrong_count = len(calls) == 1 and _callsite_count_mismatch(
+                requested, calls[0].a.size(), bool(edit.get("verify_arity"))
+            )
             if not saved or not stored.equals_to(pointer) or not (exact or discarded) or wrong_count:
                 details = [f"Requested {requested}"]
+                if wrong_count:
+                    details.append(f"Unexpected argument count {calls[0].a.size()}")
                 if not saved or not stored.equals_to(pointer):
                     details.append(f"Stored {stored}" if saved else "No stored operand type")
                 if len(calls) == 1:

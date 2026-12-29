@@ -253,3 +253,8 @@ def assert_supported_ida() -> None:
             f"{', '.join(missing)}. If this is IDA 9.0, upgrade to 9.0 SP1 "
             f"(build 241217) or later."
         )
+
+
+def variadic_minimum(details):
+    """Count mandatory visible parameters, excluding SDK-hidden ABI arguments."""
+    return sum(1 for arg in details if not (arg.flags & ida_typeinf.FAI_HIDDEN))

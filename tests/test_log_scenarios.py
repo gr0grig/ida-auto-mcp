@@ -39,10 +39,13 @@ def test_four_callers_eight_nodes_seven_physical_sites(monkeypatch):
     assert setter.call_count == 1
 
 
-@pytest.mark.parametrize("difference", ["", "type", "expression"])
+@pytest.mark.parametrize("difference", ["", "type", "expression", "missing_required"])
 def test_verify_every_ctree_copy_before_accepting_operand(difference):
     ptr = Mock()
-    ptr.get_pointed_object.return_value = Obj(is_vararg_cc=lambda: False, get_nargs=lambda: 0)
+    ptr.get_pointed_object.return_value = Obj(
+        is_vararg_cc=lambda: difference == "missing_required",
+        get_nargs=lambda: 0, get_func_details=lambda params: True,
+    )
     stored = Mock()
     stored.equals_to.return_value = True
     def node(second):
@@ -60,6 +63,10 @@ def test_verify_every_ctree_copy_before_accepting_operand(difference):
                ida_hexrays=Obj(cot_call=1, mark_cfunc_dirty=lambda ea: None),
                ida_typeinf=Obj(tinfo_t=lambda: stored), ida_nalt=nalt,
                decompile_checked=lambda *a, **k: tree, IDAError=ValueError)
+    env["ida_typeinf"].func_type_data_t = lambda: [Obj(flags=0)]
+    env["ida_typeinf"].FAI_HIDDEN = 1
+    env["compat"] = Obj(variadic_minimum=_worker_function("compat.py", "variadic_minimum", env))
+    env["_callsite_count_mismatch"] = _worker_function("api_types.py", "_callsite_count_mismatch", env)
     env["_calls_by_site"] = _worker_function("api_types.py", "_calls_by_site", env)
     group = _worker_function("api_types.py", "_set_callsite_group", env)
     row, = group([dict(kind="callsite", addr="0xa", ty="callback")])
@@ -68,6 +75,8 @@ def test_verify_every_ctree_copy_before_accepting_operand(difference):
         nalt.del_op_tinfo.assert_called_once_with(10, 0)
         assert row["applied"] is False and row["status"] == "failed"
         assert "Fresh pseudocode" in row["error"]
+        if difference == "missing_required":
+            assert "Unexpected argument count 0" in row["error"]
     else:
         nalt.del_op_tinfo.assert_not_called()
 

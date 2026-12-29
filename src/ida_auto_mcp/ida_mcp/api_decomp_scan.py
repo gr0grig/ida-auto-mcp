@@ -2808,7 +2808,14 @@ class Inspection:
         tif = _target_type(operand if operand is not None else target.type)
         details = ida_typeinf.func_type_data_t()
         if tif.is_func() and tif.get_func_details(details):
-            if not tif.is_vararg_cc() and len(details) != len(e.a):
+            variadic = tif.is_vararg_cc()
+            if variadic:
+                if len(e.a) >= len(details):
+                    return
+                minimum = compat.variadic_minimum(details)
+                if len(e.a) >= minimum:
+                    return
+            if len(details) != len(e.a):
                 hidden = [i for i,a in enumerate(details) if a.flags & ida_typeinf.FAI_HIDDEN]
                 visible = [a.type for i,a in enumerate(details) if i not in hidden]
                 if (hidden and len(visible)==len(e.a) and
@@ -2820,11 +2827,12 @@ class Inspection:
                 extras = unwritten_extra_registers(self.anchor(e), len(details), e.a) if not hidden else []
                 hint = (f". Possible stale register {', '.join(extras)}. No write in the call block. Check incoming values"
                         if extras else "")
+                required = f"at least {minimum}" if variadic else str(len(details))
                 actual = ", ".join(str(a.type) for a in e.a)
                 self.add(
                     "call_signature",
                     self.anchor(e),
-                    f"Declared {len(details)} arguments, ctree passes {len(e.a)}. Target {tif}. "
+                    f"Declared {required} arguments, ctree passes {len(e.a)}. Target {tif}. "
                     f"Effective arguments ({actual}), hidden indices {hidden}. Call: {_text(e,self.cf)}. "
                     f"Effective type {e.a.functype}, member {abi.get('origin')}, ABI evidence {abi.get('reasons')}, stack {abi.get('stack_slots')}{hint}",
                 )
