@@ -1549,6 +1549,27 @@ def _out_argument_binding(cf, site, target, typ):
     return matches[0] if len(matches) == 1 else None
 
 
+def _output_split_changes(before, current):
+    """Report inference changes outside the new binding without pinning guesses."""
+    changes = []
+    for key, old in before.items():
+        now = current.get(key)
+        if now is None:
+            if old.has_user_type or old.has_user_name:
+                return None
+            changes.append(dict(local_id=key, before=str(old.type()), after=None))
+            continue
+        if ((old.has_user_name and (not now.has_user_name or old.name != now.name))
+                or (now.is_overlapped_var and not old.is_overlapped_var)):
+            return None
+        different = not now.type().equals_to(old.type())
+        if old.has_user_type and (different or not now.has_user_type):
+            return None
+        if different:
+            changes.append(dict(local_id=key, before=str(old.type()), after=str(now.type())))
+    return changes
+
+
 def _split_storage(addr, local, at, preview, mode, new_type=""):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
@@ -1780,6 +1801,11 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         result = dict(ok=True, preview=preview, original=local, new=api_types._local_row(ea, added[0]))
         if mode == "out_argument":
             result["argument_index"] = binding[0]
+            changes = _output_split_changes(before, current)
+            if changes is None:
+                return dict(ok=False, reason="Another named or typed binding was lost or a local became overlapped. Saved settings restored.")
+            if changes:
+                result["inferred_changes"] = changes
         keep = not preview
         return result
     finally:

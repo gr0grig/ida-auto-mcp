@@ -1742,3 +1742,29 @@ def test_review_id_cached_conversion_matches_original_json():
     before = key(row)
     row["global_ea"] = "0x1234"
     assert key(row) != before
+
+
+def test_out_argument_split_inference_and_explicit_bindings():
+    from types import SimpleNamespace
+    check = _worker_function("api_workflow.py", "_output_split_changes", {})
+
+    class Type(str):
+        def equals_to(self, other):
+            return self == other
+
+    def var(ty="__int64", name="", explicit=False, red=False):
+        return SimpleNamespace(name=name, has_user_name=bool(name), has_user_type=explicit,
+                               type=lambda: Type(ty), is_overlapped_var=red)
+
+    before = {"s30": var(), "r72": var()}
+    after = {"s30": var(), "new": var("Window *", explicit=True), "r72": var("Window *")}
+    assert check(before, after) == [dict(local_id="r72", before="__int64", after="Window *")]
+    assert check(before, before) == []
+    assert check(before, {"s30": var()}) == [dict(local_id="r72", before="__int64", after=None)]
+    assert check(before, dict(after, r72=var(red=True))) is None
+    for protected in (var(name="offset"), var(explicit=True)):
+        saved = dict(before, r72=protected)
+        assert check(saved, after) is None
+        assert check(saved, {"s30": var()}) is None
+        assert check(saved, before) is None
+        assert check(saved, dict(after, r72=protected)) == []

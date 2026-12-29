@@ -1834,6 +1834,7 @@ ida_auto.auto_wait()
         assert preview["ok"] and preview["argument_index"] == 1 and slots() == before, preview
         applied = c.call("split_stack_local", **args)
         assert applied["ok"] and applied["new"] == preview["new"]
+        assert applied.get("inferred_changes") == preview.get("inferred_changes")
         assert applied["new"]["split_at"] == args["at"] and len(slots()) == 2
         assert c.call("split_stack_local", **args)["already_split"]
 

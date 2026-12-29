@@ -1,7 +1,9 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.239
+Version: v1.240
+
+For [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with `boundary="out_argument"`, inspect `inferred_changes` in the preview and applied result. Each entry gives the previous local ID and types before and after the split. A null result type means the original binding is no longer visible. These are inferred changes and require review. The operation restores previous settings if it loses an explicit local name or type or introduces an overlap on an existing binding. [Tests](../../../tests/test_review_10.py) cover both outcomes.
 
 For C-style string items, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) global previews include `items[].string_layout` at the item head when the physical extent contains whole code units. `unit_bytes` is 1, 2 or 4. `units` includes the final unit. `ends_in_nul` tests only that last unit inside the existing item and is null if unreadable. It does not check for embedded zeros or imply that adjacent bytes belong to the string. [Live tests](../../../tests/test_log_scenarios_live.py) cover terminated and unterminated arrays at each width.
 
