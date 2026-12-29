@@ -1237,3 +1237,38 @@ def test_review_groups_require_exact_subject_and_keep_first_note(build, tmp_path
         findings = c.scan(addrs=addr, kinds="argument_name", include_reviewed=True)["findings"]
         current, = [x for x in findings if x.get("review_state") == "reviewed"]
         assert current["subject"] == row["subject"] and current["review_note"] == "Проверено"
+
+
+def test_reconfirm_requires_original_scope(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["three_values"]
+        row = c.scan(addrs=addr, kinds="argument_name")["findings"][0]
+        assert row["subject"]
+        saved = c.call("review_batch", items=[dict(row, note="Older finding")])
+        key = saved["reviews"][0]["review_id"]
+        # Model a previous scanner that supplied the same evidence without
+        # a subject, or attached it to a different global at the same site.
+        for change in ({"subject": ""}, {"global_ea": addr}):
+            import hashlib
+            import json
+            prior = dict(row, **change)
+            identity = [prior.get(k) for k in ("function", "rule", "ea", "global_ea")]
+            identity.append(prior.get("subject") or prior["evidence"])
+            old = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+            c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+record = json.loads(node.getblob(0, "R")).popitem()[1]
+record["finding"] = {prior!r}
+assert node.setblob(json.dumps({{{old!r}: record}}).encode(), 0, "R")
+""")
+            assert old != key
+            before = c.call("review_finding", action="list")
+            result = c.call("review_batch", reconfirm=[old], partial=True, failures_only=True)
+            assert result["saved"] == 0 and result["reviews"][0]["status"] == "stale", result
+            for tool, args in [("review_finding", dict(action="reconfirm", review_id=old)),
+                               ("review_batch", dict(reconfirm=[old]))]:
+                reply = c.server.router.route_request("tools/call", {"name": tool, "arguments": {
+                    "instance_id": c.instance, **args}})
+                assert reply["isError"], reply
+            assert c.call("review_finding", action="list") == before

@@ -628,8 +628,13 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
         if expected_ids and i in expected_ids:
             matches = [r for r in matches if _key(r) == expected_ids[i]]
-        if not matches and reconfirm_ids:
-            matches = [r for r in candidates if _extended(item, r)]
+        if reconfirm_ids:
+            # Missing subjects are wildcards only for fresh, manually supplied
+            # selectors. Saved decisions belong to one precise object and site.
+            scope = _scope(item)
+            matches = [r for r in matches if _scope(r) == scope]
+            if not matches:
+                matches = [r for r in candidates if _extended(item, r)]
         if len(matches) != 1:
             if not partial:
                 raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "
@@ -674,7 +679,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
 def _reconfirm(ids, records, **options):
     items = []
     for key in ids:
-        if key not in records:
+        if not isinstance(key, str) or key not in records:
             raise IDAError("Unknown review ID")
         old = records[key]
         items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
