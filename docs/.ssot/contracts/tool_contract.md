@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.253
+Version: v1.254
 
 [list_locals](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `local_ids` for 1–100 distinct locators with default pagination settings. It searches all current bindings after fresh decompilation. The result contains full rows for unique matches in request order, the original function-wide `position`, function-wide `total`, `missing` and `ambiguous` ID lists and a null `next_offset`. Do not reuse stale positions after splitting or merging stack slots. See the [split regression test](../../../tests/test_log_scenarios_live.py).
 
@@ -11,7 +11,7 @@ For [split_stack_local](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) with 
 
 [Switch diagnostics](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) count distinct labels at the width of the actual selector expression. When different raw case values coincide at that width, a separate `untyped_constant` finding with subject `case aliases` preserves both counts and up to four pairs for branch review. The jump table range check still examines the raw values. See [live regressions](../../../tests/test_log_scenarios_live.py).
 
-For a global array declared across a smaller physical structure, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) refuses another array that still extends beyond that structure before writing. Preview reports `can_apply=false` and `original_layout.type=split_array` even for identical type text. `size_matches` compares the proposed declaration with `expected_size` only. Inspect the physical records with a `define_records` preview before considering reconstruction. [Live tests](../../../tests/test_log_scenarios_live.py) verify that refusal preserves individual types and metadata.
+For a global array declared across a smaller physical structure, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) refuses another array that still extends beyond that structure before writing. Shortening a pointer array declared across separate items is also refused, including when the proposed array fits exactly in the first item. Preview reports `can_apply=false` and `original_layout.type=split_array` even for identical type text. `size_matches` compares the proposed declaration with `expected_size` only. Inspect the physical records with a `define_records` preview before considering reconstruction. [Live tests](../../../tests/test_log_scenarios_live.py) verify that refusal preserves individual types and metadata.
 
 For C-style string items, [set_type](../../../src/ida_auto_mcp/ida_mcp/api_types.py) global previews include `items[].string_layout` at the item head when the physical extent contains whole code units. `unit_bytes` is 1, 2 or 4. `units` includes the final unit. `ends_in_nul` tests only that last unit inside the existing item and is null if unreadable. It does not check for embedded zeros or imply that adjacent bytes belong to the string. [Live tests](../../../tests/test_log_scenarios_live.py) cover terminated and unterminated arrays at each width.
 

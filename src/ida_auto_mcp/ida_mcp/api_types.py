@@ -2914,16 +2914,21 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 # A declaration can span individually defined records. A
                 # same-size replacement may change the first element's TID
                 # before IDA reports that it kept the old physical extent.
-                if (not blocked and has_type and current_type.is_array() and tif.is_array()
-                        and ida_bytes.is_struct(ida_bytes.get_flags(ea))):
+                if not blocked and has_type and current_type.is_array() and tif.is_array():
                     physical = ida_bytes.get_item_size(ea)
-                    if physical < min(current_type.get_size(), tif.get_size()):
+                    declared, requested = current_type.get_size(), tif.get_size()
+                    # A one-pointer request can match the head exactly while
+                    # silently removing the rest of the declared pointer table.
+                    shrinking_pointers = (physical < declared and requested < declared
+                                          and current_type.get_array_element().is_ptr())
+                    if shrinking_pointers or (physical < min(declared, requested)
+                                              and ida_bytes.is_struct(ida_bytes.get_flags(ea))):
                         blocked = True
                         layout = {"type": "split_array", "physical": physical,
                                   "declared": current_type.get_size(), "requested": tif.get_size()}
                         reason = (f"Array declaration at {ea:#x} spans {current_type.get_size()} bytes "
                                   f"but the first physical record occupies {physical} bytes. "
-                                  "Changing the array can replace individual record types. "
+                                  "Changing the array can detach elements or replace their types. "
                                   "Preview define_records before rebuilding the layout.")
                 if edit.get("preview"):
                     preview = _global_resize_preview(ea, tif, edit.get("offset", 0))

@@ -2744,3 +2744,77 @@ assert _switch_values(labels, 0) == (labels, None)
 print("verified")
 """)
         assert result == "verified"
+
+
+def test_global_split_pointer_array_shrink(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("struct PointerRow { unsigned index; };")
+        c.python("""
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as na, ida_segment, ida_name, ida_xref as xr
+base = 0x30000000
+assert ida_segment.add_segm(0,base,base+4096,"split_ptr","DATA")
+row = ti.tinfo_t()
+assert row.get_named_type(ti.get_idati(),"PointerRow")
+row.set_const()
+ptr = ti.tinfo_t()
+assert ptr.create_ptr(row) and ptr.get_size()==4
+ptr.set_const()
+for count in (2,3,4):
+    for refs in (0,1):
+        ea = base + count*256 + refs*64
+        for i in range(count):
+            slot = ea + i*4
+            b.put_dword(slot, base+32)
+            assert b.create_dword(slot,4)
+            assert na.set_tinfo(slot, ptr)
+            if refs:
+                assert xr.add_dref(slot,base+32,xr.dr_O | xr.XREF_USER)
+        arr = ti.tinfo_t()
+        assert arr.create_array(ptr,count) and na.set_tinfo(ea,arr)
+        na.set_userti(ea)
+        assert ida_name.set_name(ea,"rows%d%d"%(count,refs))
+        assert b.set_cmt(ea+4,"keep",False)
+""")
+        for count in (2, 3, 4):
+            for refs in (0, 1):
+                ea = 0x30000000 + count*256 + refs*64
+                inspect = f"""
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as na, ida_name, idautils, ida_auto
+ida_auto.auto_wait()
+for addr in range({ea},{ea+4*count},4):
+    t = ti.tinfo_t()
+    print(b.get_item_head(addr), b.get_item_size(addr), b.get_flags(addr),
+          t.serialize() if na.get_tinfo(t,addr) else None, na.is_userti(addr),
+          ida_name.get_name(addr), b.get_cmt(addr,False), list(idautils.DataRefsFrom(addr)))
+"""
+                before = c.python(inspect)
+                edit = dict(kind="global", addr=hex(ea), ty=f"const PointerRow *const [{count-1}]",
+                            expected_size=(count-1)*4)
+                preview, = c.call("set_type", edits=dict(edit, preview=True))
+                assert preview["physical_size"] == 4 and preview["declared_size"] == 4*count
+                assert preview["size_matches"] and before == c.python(inspect)
+                result, = c.call("set_type", edits=edit)
+                after = c.python(inspect)
+                assert preview["can_apply"] is False and not preview["applied"]
+                assert preview["original_layout"] == result["original_layout"] == {
+                    "type": "split_array", "physical": 4, "declared": 4*count, "requested": 4*(count-1)}
+                assert result["applied"] is False and not result["ok"]
+                assert preview["warning"] == result["error"]
+                assert before == after and "keep" in after and "rows" in after
+        # A single physical pointer array has no separate tail to detach.
+        c.python("""
+import ida_typeinf as ti, ida_bytes as b
+ea = 0x30000800
+t = ti.tinfo_t()
+assert ti.parse_decl(t, None, "const PointerRow *const whole[3];", ti.PT_SIL)
+import ida_nalt as na
+import ida_idaapi
+b.put_bytes(ea, bytes(12))
+b.del_items(ea, 0, 12)
+assert b.create_data(ea, b.FF_DWORD, 12, ida_idaapi.BADADDR)
+assert na.set_tinfo(ea, t)
+assert b.get_item_size(ea) == 12
+""")
+        whole, = c.call("set_type", edits=dict(edit, addr="0x30000800", preview=True,
+                                                ty="const PointerRow *const [2]", expected_size=8))
+        assert whole["size_matches"] and whole.get("can_apply", True)
