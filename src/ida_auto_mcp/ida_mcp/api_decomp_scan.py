@@ -131,6 +131,7 @@ class Finding(TypedDict):
     subject: NotRequired[str]
     unnamed_cases: NotRequired[Annotated[int, "Exact number of distinct case values without a symbolic label on an enum switch. Evidence lists at most 12 examples."]]
     callback_stub: NotRequired[CallbackStub]
+    callback_uses: NotRequired[Annotated[list[str], "Observed triggers for this finding: assignment, cast, indirect_call or argument. Assignment alone does not establish a call."]]
     instruction_context: NotRequired[str]
     review_id: NotRequired[str]
     review_state: NotRequired[str]
@@ -1277,7 +1278,7 @@ class Inspection:
         self.global_objects = {}
         self.jump_warnings = set()
         self.undefined_warnings = {}
-        self.callback_subjects = set()
+        self.callback_subjects = {}
         self.null_return_casts = set()
         self.opd = None
         if ida_ida.inf_get_procname().lower() == "ppc" and ida_ida.inf_is_be():
@@ -2324,7 +2325,7 @@ class Inspection:
                     or (right.op == hx.cot_call and expected.get_final_type_name() == "FARPROC")
                 ):
                     expected = None
-                row = self.check_callback(left, e, expected, assigned_from=source)
+                row = self.check_callback(left, e, expected, trigger="assignment", assigned_from=source)
                 target = _bare(right.x) if right.op == hx.cot_ref else right
                 if row and left.op in (hx.cot_memptr, hx.cot_memref) and target.op == hx.cot_obj:
                     cleanup = _zero_return_cleanup(target.obj_ea)
@@ -2572,7 +2573,7 @@ class Inspection:
         source = _bare(e.x)
         if ("callback_prototype" in self.selected and e.type.is_funcptr()
                 and not self.callback_cast_only_compares(e)):
-            self.check_callback(source, e)
+            self.check_callback(source, e, trigger="cast")
         if e.type.is_ptr() and _target_type(e.type).is_udt():
             if (
                 source.op == hx.cot_call
@@ -2671,7 +2672,7 @@ class Inspection:
             return subject, None
         return subject, ida_typeinf.tinfo_t(declared)
 
-    def check_callback(self, expr, use, expected=None, *, assigned_from="", storage=None):
+    def check_callback(self, expr, use, expected=None, *, trigger, assigned_from="", storage=None):
         subject, declared = self.callback_storage(expr) if storage is None else storage
         if not subject:
             return
@@ -2688,9 +2689,16 @@ class Inspection:
                 f"{subject} used as a callback without an applied callable prototype"
             )
         key = subject, evidence
-        if key not in self.callback_subjects:
-            self.callback_subjects.add(key)
-            return self.add("callback_prototype", self.anchor(use), evidence, subject=subject)
+        previous = self.callback_subjects.get(key)
+        if previous is not None:
+            if trigger not in previous["callback_uses"]:
+                previous["callback_uses"].append(trigger)
+            return
+        row = self.add("callback_prototype", self.anchor(use), evidence, subject=subject)
+        if row is not None:
+            row["callback_uses"] = [trigger]
+            self.callback_subjects[key] = row
+        return row
 
     def global_write_extent(self, e, target):
         if target.op != hx.cot_obj:
@@ -2785,13 +2793,13 @@ class Inspection:
             indirect = func is None or func.start_ea != callee.obj_ea
             storage = self.callback_storage(callee) if indirect or operand is None else None
             if indirect:
-                self.check_callback(callee, e, storage=storage)
+                self.check_callback(callee, e, trigger="indirect_call", storage=storage)
             callee_type = operand if operand is not None else storage[1]
             params = _function_details(callee_type) if callee_type is not None else None
             if params is not None:
                 for arg, param in zip(e.a, params):
                     if param.type.is_funcptr():
-                        self.check_callback(arg, e, param.type)
+                        self.check_callback(arg, e, param.type, trigger="argument")
         if target.op == hx.cot_ptr:
             addr = _bare(target.x)
             base = _bare(addr.x) if addr.op in (hx.cot_add, hx.cot_idx) else addr

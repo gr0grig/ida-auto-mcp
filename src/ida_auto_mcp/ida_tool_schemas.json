@@ -2009,6 +2009,13 @@
                     ],
                     "additionalProperties": false
                   },
+                  "callback_uses": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Observed triggers for this finding: assignment, cast, indirect_call or argument. Assignment alone does not establish a call."
+                  },
                   "instruction_context": {
                     "type": "string"
                   },

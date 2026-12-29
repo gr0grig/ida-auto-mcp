@@ -3023,6 +3023,12 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
             ("via_factory", "return of choose_callback"),
         ):
             assert subject in subjects(c, name), (name, subjects(c, name), c.code(name))
+        for name, kind in (("wire_default", "assignment"), ("via_argument", "indirect_call")):
+            findings = c.scan(addrs=c.exports[name], kinds="callback_prototype")["findings"]
+            assert any(kind in r["callback_uses"] for r in findings), (name, findings)
+            assert all(len(r["callback_uses"]) == len(set(r["callback_uses"])) for r in findings)
+            if name == "wire_default":
+                assert all("indirect_call" not in r["callback_uses"] for r in findings)
         assert any(s.startswith("slot ") for s in subjects(c, "via_array"))
         assert any(subject.startswith("local ") for subject in subjects(c, "via_local"))
         for control in ("ordinary_scalar", "direct_call", "read_tag"):
@@ -3035,6 +3041,8 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         c.types(via_argument=typed_arg)
         assert not subjects(c, "via_argument")
         assert "argument cb" in subjects(c, "pass_argument")
+        passed = c.scan(addrs=c.exports["pass_argument"], kinds="callback_prototype")["findings"]
+        assert any("argument" in r["callback_uses"] for r in passed if r["subject"] == "argument cb"), passed
         c.types(
             pass_argument=typed_arg,
             choose_callback="Callback __cdecl f(unsigned choose)",
