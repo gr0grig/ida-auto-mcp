@@ -326,10 +326,14 @@ def _scope(row):
     return tuple(row.get(k) or None for k in ("function", "rule", "ea", "global_ea", "subject"))
 
 
+def _extension_suffix(rule):
+    return {"warning": ". Reaching comparisons and input writes",
+            "call_signature": ". Target "}.get(rule)
+
+
 def _extended(old, row):
     # A mere text prefix such as "passes 1" vs "passes 10" is not a match.
-    suffix = {"warning": ". Reaching comparisons and input writes",
-              "call_signature": ". Target "}.get(row["rule"])
+    suffix = _extension_suffix(row["rule"])
     return bool(suffix and old.get("evidence") and _scope(old) == _scope(row)
                 and row["evidence"].startswith(old["evidence"] + suffix))
 
@@ -514,6 +518,32 @@ def _review_matches(candidates, item, site, indexes, *, exact_subject=False):
     return indexes[key].get((subject or None, evidence or None), ())
 
 
+def _saved_matches(candidates, item, site, indexes):
+    """Use the ordinary exact lookup first. Index legacy extensions only on a miss."""
+    matches = _review_matches(candidates, item, site, indexes, exact_subject=True)
+    scope = _scope(item)
+    exact = [row for row in matches if _scope(row) == scope]
+    if exact or not candidates:
+        return exact
+    suffix = _extension_suffix(item["rule"])
+    if not suffix or not item.get("evidence"):
+        return []
+    if site is not None and len(candidates) >= 8:
+        key = ("legacy", site)
+        if key not in indexes:
+            buckets = {}
+            for row in candidates:
+                prefix, marker, _ = row["evidence"].partition(suffix)
+                if marker:
+                    buckets.setdefault((_scope(row), prefix), []).append(row)
+            indexes[key] = buckets
+        # The suffix may also occur inside the original evidence. Always
+        # recheck the complete prefix and boundary, including duplicate hits.
+        prefix = item["evidence"].partition(suffix)[0]
+        candidates = indexes[key].get((scope, prefix), ())
+    return [row for row in candidates if _extended(item, row)]
+
+
 def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False, exact_entries=False, expected_ids=None):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
@@ -638,16 +668,12 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if site is not None and entry is None and site not in standalone:
             standalone[site] = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
         candidates = rows if entry is not None or site is None else standalone[site]
-        matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
-        if expected_ids and i in expected_ids:
-            matches = [r for r in matches if _key(r) == expected_ids[i]]
         if reconfirm_ids:
-            # Missing subjects are wildcards only for fresh, manually supplied
-            # selectors. Saved decisions belong to one precise object and site.
-            scope = _scope(item)
-            matches = [r for r in matches if _scope(r) == scope]
-            if not matches:
-                matches = [r for r in candidates if _extended(item, r)]
+            matches = _saved_matches(candidates, item, site, indexes)
+        else:
+            matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
+            if expected_ids and i in expected_ids:
+                matches = [r for r in matches if _key(r) == expected_ids[i]]
         if len(matches) != 1:
             if not partial:
                 raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "

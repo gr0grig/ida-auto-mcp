@@ -144,3 +144,31 @@ def test_review_exact_empty_subject_with_shared_index(size):
     assert list(match(rows, item, site, indexes, exact_subject=True)) == rows[-1:]
     assert list(match(rows, dict(item, subject="lvar 0"), site, indexes, exact_subject=True)) == rows[:1]
     assert list(match(rows, item, site, indexes)) == rows
+
+
+@pytest.mark.parametrize("size", [3, 8, 500])
+@pytest.mark.parametrize("rule,suffix", [("warning", ". Reaching comparisons and input writes"),
+                                         ("call_signature", ". Target "), ("local_name", ". Target ")])
+def test_saved_scope_index_matches_previous_selection(size, rule, suffix):
+    env = {}
+    for name in ("_scope", "_extension_suffix", "_extended", "_review_matches", "_saved_matches"):
+        env[name] = _worker_function("api_reviews.py", name, env)
+    base = dict(function="0x1", ea="0x2", rule=rule, evidence="passes 1")
+    rows = [dict(base, subject=f"v{i}", evidence="passes 1" + suffix + str(i)) for i in range(size)]
+    rows += [dict(base, global_ea="0x4"), dict(base, subject="v1"), dict(rows[0])]
+    rows += [dict(base, evidence=f"passes {i}") for i in range(10, 25)]
+    site, indexes = (1, 2, rule), {}
+    for item in [base, dict(base, subject=""), dict(base, subject="v0"), dict(base, subject="v1"),
+                 dict(base, subject="v2"), dict(base, subject="missing"), dict(base, evidence="passes 10"),
+                 dict(base, global_ea="0x4"), dict(base, global_ea="0x5"), rows[0]]:
+        for candidates, key in [(rows, site), (rows[:3], None)]:
+            old = env["_review_matches"](candidates, item, key, {})
+            expected = [r for r in old if env["_scope"](r) == env["_scope"](item)]
+            if not expected:
+                expected = [r for r in candidates if env["_extended"](item, r)]
+            assert list(env["_saved_matches"](candidates, item, key, indexes)) == expected
+    assert (("legacy", site) in indexes) == (rule != "local_name")
+    nested = dict(base, evidence="passes 1" + suffix + "first")
+    updated = dict(base, evidence=nested["evidence"] + suffix + "more")
+    assert env["_saved_matches"]([updated, updated] + rows, nested, site, {}) == (
+        [] if rule == "local_name" else [updated, updated])
