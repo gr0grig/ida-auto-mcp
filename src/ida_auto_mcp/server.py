@@ -872,7 +872,19 @@ class IdaAutoMcpServer:
                                 summary["imprint_errors_total"] = len(structured["imprint"]["errors"])
                         return {"content": [{"type": "text", "text": _json_text(summary)}] + analysis_note,
                                 "structuredContent": summary, "isError": False}
-                    preview_structured = _schema_preserving_preview(structured, max_output)
+                    if name == "py_eval" and isinstance(structured, dict):
+                        # Structured-only clients never see the text continuation notice.
+                        # Reserve the cache handle even at tiny limits. Keep the final
+                        # exception line ahead of potentially very large stdout.
+                        meta = dict(truncated=True, cache_id=cache_id, total_chars=total_chars)
+                        fields = structured
+                        if isinstance(structured.get("stderr"), str) and structured["stderr"]:
+                            fields = {"stderr": "", **structured}
+                            fields["stderr"] = structured["stderr"][-min(320, max_output):]
+                        budget = max(1, max_output - len(_json_text(meta)))
+                        preview_structured = {**_schema_preserving_preview(fields, budget), **meta}
+                    else:
+                        preview_structured = _schema_preserving_preview(structured, max_output)
 
                     truncation_notice = (
                         f"\n\n--- TRUNCATED ---\n"

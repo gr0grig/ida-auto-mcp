@@ -108,8 +108,8 @@ class Client:
         return result["structuredContent"]
 
     def python(self, code):
-        result = self.call("py_eval", code=code)
-        assert not result["stderr"], result
+        result = self.call("py_eval", code=code, max_output_chars=0)
+        assert not result.get("truncated") and not result["stderr"], result
         return result["stdout"].strip()
 
     def scan(self, **args):

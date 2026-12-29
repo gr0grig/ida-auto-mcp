@@ -409,6 +409,8 @@ See [Tool Federation v1.60](.ssot/contracts/tool_contract.md#diagnostics-for-rec
 {"instance_id":"abcd","code":"[ida_funcs.get_func_name(ida_funcs.getn_func(i).start_ea) for i in range(ida_funcs.get_func_qty())]","json_result":true,"if_digest":"new"}
 ```
 
+Check `structuredContent.truncated` before parsing printed JSON. Plain `py_eval` previews include `cache_id` and `total_chars` when truncated. Read from offset zero to recover the complete JSON response. A preview of `stdout` can end inside a string. Avoid rerunning code with side effects.
+
 Save the output and its digest together. If truncated, read `get_cached_output(cache_id=..., offset=0, size=0)` or page through the cache. Pass the digest in place of `"new"` for the same query. Reuse your previous output only when `unchanged=true`. The digest covers output only. Every call still executes, so avoid replaying edits. For small results omit `if_digest` to save the digest overhead. Check `stderr` for script or conversion errors before proceeding.
 
 Pass an object or array as `data` and access it as `mcp_data`. Imports include `json` and `re`. Built-in `print` output is captured per evaluation. Direct IDA console output is separate. The supported `set_name` wrappers automatically add `SN_NOWARN` during evaluation. Inspect their return value. Use `timeout_sec` from 1 to 900 seconds. For budgeted scripts, `time.monotonic()`, `time.perf_counter()` and `time.time()` are available. Call `sorted(__builtins__)` to inspect the available builtins.

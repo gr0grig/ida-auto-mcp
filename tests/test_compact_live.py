@@ -91,3 +91,22 @@ def test_compact_round_trip(build, tmp_path):
         plain, _ = request(c, "decomp_scan", **opts)
         packed, _ = request(c, "decomp_scan", compact=True, **opts)
         assert plain["page_reused"] and unpack(packed) == plain
+
+
+def test_plain_py_eval_preview_reports_truncation(build):
+    with live_session(build("decomp_callsite")) as c:
+        code = "import json\nprint(json.dumps(['abc' * 6000, 'конец'], ensure_ascii=False))"
+        original = c.call("py_eval", code=code, max_output_chars=0)
+        assert not original.get("truncated") and not original["stderr"]
+        for limit in (10000, 256, 1):
+            preview = c.call("py_eval", code=code, max_output_chars=limit)
+            assert preview["truncated"] and preview["cache_id"]
+            assert original["stdout"].startswith(preview["stdout"])
+            if limit >= 256:
+                assert preview["stdout"]
+            full = c.call("get_cached_output", cache_id=preview["cache_id"], offset=0, size=0)
+            assert len(full["chunk"]) == preview["total_chars"]
+            assert json.loads(full["chunk"]) == original
+        failed = c.call("py_eval", code="print('x'*12000)\nraise ValueError('bad value')",
+                        max_output_chars=512)
+        assert failed["truncated"] and "bad value" in failed["stderr"]
