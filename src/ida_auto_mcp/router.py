@@ -60,6 +60,10 @@ class InstanceRouter:
         """
         started = time.monotonic_ns()
         args = params.get("arguments") or {}
+        if method == "tools/call" and params.get("name") == "set_type" and "preview" in args:
+            return {"error": "Invalid params: set_type does not accept top-level preview",
+                    "hint": "Put preview inside each object in edits. Use preview=true on every edit for a preview.",
+                    "applied": False}
         seconds = args.get("timeout_sec", 120)
         if (method == "tools/call" and params.get("name") == "set_type"
                 and type(seconds) is int and 1 <= seconds <= 900):

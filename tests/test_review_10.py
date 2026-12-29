@@ -1768,3 +1768,18 @@ def test_out_argument_split_inference_and_explicit_bindings():
         assert check(saved, {"s30": var()}) is None
         assert check(saved, before) is None
         assert check(saved, dict(after, r72=protected)) == []
+
+
+def test_set_type_misplaced_preview_never_routes(tmp_registry):
+    router = server.InstanceRouter(tmp_registry)
+    with patch.object(router, "_route") as route, patch.object(router, "_protected_request") as protected:
+        for value in (True, False, None, "true"):
+            for preserve in (True, False):
+                args = dict(preview=value, edits=[dict(kind="function", preserve_locals=preserve)])
+                result = router.route_request("tools/call", dict(name="set_type", arguments=args))
+                assert result["applied"] is False and "top-level preview" in result["error"]
+                assert "each object in edits" in result["hint"]
+        route.assert_not_called()
+        protected.assert_not_called()
+        router.route_request("tools/call", dict(name="split_stack_local", arguments=dict(preview=True)))
+        route.assert_called_once()

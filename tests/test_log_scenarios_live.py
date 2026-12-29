@@ -1939,6 +1939,9 @@ assert ida_bytes.set_cmt(ea, "Comment " + "x" * 2000, False)
             row, = c.call("set_type", edits=[dict(kind="global", addr="0x30000000", **kwargs)],
                           max_output_chars=512)
             return row
+        with pytest.raises(AssertionError, match="each object in edits"):
+            c.call("set_type", edits=[dict(kind="global", addr="0x30000000", ty="SourceRow *")],
+                   preview=True)
         before = edit(ty="SourceRow *", expected_type="", preview=True)
         assert before["type_matches"] and before["current_type"] == ""
         assert edit(ty="SourceRow *", expected_type="")["ok"]
