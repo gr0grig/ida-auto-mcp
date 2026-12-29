@@ -411,7 +411,7 @@ To repeat the comparison, run `python bench/similarity/harness/run_transfer.py S
 
 ## Call analysis
 
-For `set_type(kind="callsite")`, pass a pointer declaration in `ty`. Explicit register arguments in `__usercall` and `__userpurge` work with both `int (__usercall *@<eax>)(int value@<ecx>)` and IDA's printed `int (__usercall *)@<eax>(int value@<ecx>)`. Supply the return location only once. Use `preview=true` to verify the operand and fresh pseudocode before saving.
+For `set_type(kind="callsite")`, pass a pointer declaration in `ty`. Check `pointer_return_mismatch` even on success. A verified operand prototype can return a record pointer while Hex-Rays still assigns a byte pointer to the call expression. Compare `prototype_type` and `expression_type` before resolving a `return_cast` finding. Explicit register arguments in `__usercall` and `__userpurge` work with both `int (__usercall *@<eax>)(int value@<ecx>)` and IDA's printed `int (__usercall *)@<eax>(int value@<ecx>)`. Supply the return location only once. Use `preview=true` to verify the operand and fresh pseudocode before saving.
 
 For a read-only function signature preflight, call `set_type` with `preview=true` on every function edit. Inspect `current_signature`, `proposed_signature` and `lost_names`. Use `preserve_locals=true` to check saved argument conflicts and `verify_locals=true` for current local baselines. Each row sees the original database. This preflight does not simulate post-edit decompilation or type propagation. Submit writes separately.
 

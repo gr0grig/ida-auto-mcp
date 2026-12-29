@@ -2240,3 +2240,38 @@ ida_bytes.put_dword(0x30000000, 11)
         assert cleared["related_addrs"] == []
         saved, = c.call("review_finding", action="list")["reviews"]
         assert saved["related_addrs"] == []
+
+
+def test_callsite_pointer_return_view(build, tmp_path):
+    source = tmp_path / "view.c"
+    source.write_text("""
+typedef struct Item { unsigned a, b, c, d, e; } Item;
+__declspec(dllexport) __declspec(noinline) unsigned char *__cdecl span(unsigned char *p, unsigned off, unsigned n) {
+    return n == 0 ? 0 : p + off;
+}
+__declspec(dllexport) unsigned __cdecl field(unsigned char *p, unsigned off) {
+    const Item *record = (const Item *)span(p, off, 20);
+    return record ? record->d : 0;
+}
+""", encoding="ascii")
+    with live_session(build(str(source), optimization="/Od")) as c:
+        addr = c.exports["field"]
+        c.declare("struct ViewRecord { unsigned a, b, c, d, e; };")
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) if idc.print_insn_mnem(e)=='call')))")
+        c.edit("set_type", edits=dict(kind="function", addr=c.exports["span"],
+               signature="unsigned char *__cdecl span(unsigned char *p, unsigned off, unsigned n)"))
+        c.edit("set_type", edits=dict(kind="function", addr=addr,
+               signature="unsigned __cdecl field(unsigned char *p, unsigned off)"))
+        edit = dict(kind="callsite", addr=site,
+                    ty="const ViewRecord *(__cdecl *)(unsigned char *, unsigned, unsigned)")
+        same = dict(edit, ty="unsigned char *(__cdecl *)(unsigned char *, unsigned, unsigned)", preview=True)
+        result = c.call("set_type", edits=[same], max_output_chars=0)
+        row, = result["result"] if isinstance(result, dict) else result
+        assert row["ok"] and "pointer_return_mismatch" not in row, row
+        for preview in (True, False):
+            result = c.call("set_type", edits=[dict(edit, preview=preview)], max_output_chars=0)
+            row, = result["result"] if isinstance(result, dict) else result
+            assert row["ok"] and row["applied"] is not preview, row
+            mismatch = row["pointer_return_mismatch"]
+            assert "ViewRecord" in mismatch["prototype_type"]
+            assert mismatch["expression_type"] in ("unsigned __int8 *", "unsigned char *")

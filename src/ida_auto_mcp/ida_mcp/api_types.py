@@ -1464,7 +1464,7 @@ def _set_callsite_group(edits):
             # branches. Check every effective signature before collapsing them.
             if (len(calls) > 1 and not edit.get("verify_narrow")
                     and all(c.a.functype.equals_to(requested) for c in calls)
-                    and len({(c.dstr(), c.a.size()) for c in calls}) == 1):
+                    and len({(c.dstr(), c.a.size(), str(c.type)) for c in calls}) == 1):
                 calls = calls[:1]
             exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
             discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
@@ -1509,8 +1509,15 @@ def _set_callsite_group(edits):
                 results[-1].setdefault(key, []).append({
                     "index": index, "parameter_type": str(parameter), "expression_type": str(argument.type)
                 })
+            result_type = requested.get_rettype()
             if discarded:
-                results[-1]["discarded_return_type"] = str(requested.get_rettype())
+                results[-1]["discarded_return_type"] = str(result_type)
+            elif result_type.is_ptr() and not result_type.equals_to(calls[0].type):
+                # A verified operand prototype need not change the type of the
+                # expression consumed by the caller, even on a fresh ctree.
+                results[-1]["pointer_return_mismatch"] = {
+                    "prototype_type": str(result_type), "expression_type": str(calls[0].type)
+                }
             if edit.get("preview") and stack_delta is not None:
                 results[-1]["ida_sp_delta"] = stack_delta
         verified = not previews.pop()
@@ -2491,7 +2498,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     Stack local edits require undo support. Check rolled_back on failure and use the returned
     local_id after success because the first definition can move when combining partial stores.
     To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
-    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
+    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. pointer_return_mismatch reports prototype_type and expression_type if the verified pointer return differs from the call expression. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)

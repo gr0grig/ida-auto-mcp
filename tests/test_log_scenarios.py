@@ -39,11 +39,12 @@ def test_four_callers_eight_nodes_seven_physical_sites(monkeypatch):
     assert setter.call_count == 1
 
 
-@pytest.mark.parametrize("difference", ["", "type", "expression", "missing_required"])
+@pytest.mark.parametrize("difference", ["", "type", "expression", "result_view", "missing_required"])
 def test_verify_every_ctree_copy_before_accepting_operand(difference):
     ptr = Mock()
     ptr.get_pointed_object.return_value = Obj(
         is_vararg_cc=lambda: difference == "missing_required",
+        get_rettype=lambda: Obj(is_ptr=lambda: False),
         get_nargs=lambda: 0, get_func_details=lambda params: True,
     )
     stored = Mock()
@@ -54,7 +55,8 @@ def test_verify_every_ctree_copy_before_accepting_operand(difference):
         class Arguments(list):
             functype = sig
             size = list.__len__
-        expr = Obj(a=Arguments(), dstr=lambda: "b" if second and difference == "expression" else "a")
+        expr = Obj(a=Arguments(), type="char *" if second and difference == "result_view" else "int",
+                   dstr=lambda: "b" if second and difference == "expression" else "a")
         return Obj(op=1, ea=10, cexpr=expr)
     tree = Obj(treeitems=[node(False), node(True)], get_pseudocode=lambda: None)
     nalt = Mock()
