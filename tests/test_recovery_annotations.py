@@ -991,3 +991,42 @@ print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
         assert c.code("two_codes") == after
         one = c.call("preview_switch_enum", **items[0], include_digest=True)
         assert c.call("apply_switch_enum", **items[0], expected_digest=one["preview_digest"])["changed"] == 0
+
+
+def test_switch_residual_width(build):
+    with live_session(build("decomp_switch_labels", architecture="x64", optimization="/O2")) as c:
+        addr = c.exports["opcode_cases"]
+        c.declare("enum OpcodeCases : unsigned int { OpJ=0x08000000, OpLw=0x8C000000, OpSw=0xAC000000 };")
+        site = c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({addr}); cf.get_pseudocode()
+sw=next(i for i in cf.treeitems if i.op==h.cit_switch)
+assert sw.cinsn.cswitch.expr.type.get_size()==4
+print(hex(sw.ea))
+""")
+        args = dict(addr=site, enum_name="OpcodeCases")
+        before = c.code("opcode_cases")
+        result = c.call("preview_switch_enum", **args)
+        cases = {int(row["value"], 16) & 0xffffffff: row for row in result["cases"] if "value" in row}
+        for key, name in [(0x8c000000, "OpLw"), (0xac000000, "OpSw")]:
+            assert cases[key]["label"] == name
+            assert cases[key]["residual_bits"] == "0x0"
+        assert cases[0x0c000000]["residual_bits"] == "0xc000000"
+        assert c.code("opcode_cases") == before
+        assert c.call("apply_switch_enum", **args) == result
+
+
+def test_switch_residual_keeps_high_bits(build):
+    with live_session(build("decomp_switch_labels", architecture="x64", optimization="/Od")) as c:
+        addr = c.exports["wide_opcode_cases"]
+        c.declare("enum WideCodes : unsigned __int64 { WideKnown=1, WideOther=23 };")
+        site = c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({addr}); cf.get_pseudocode()
+sw=next(i for i in cf.treeitems if i.op==h.cit_switch)
+assert sw.cinsn.cswitch.expr.type.get_size()==8
+print(hex(sw.ea))
+""")
+        result = c.call("preview_switch_enum", addr=site, enum_name="WideCodes")
+        cases = {int(row["value"], 16): row for row in result["cases"] if "value" in row}
+        assert cases[0x280000003]["residual_bits"] == "0x280000003"

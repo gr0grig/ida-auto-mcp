@@ -244,6 +244,10 @@ def _switch_cases(switch, enum_type=None):
     rows = []
     number = hx.cnumber_t()
     number.nf = switch.mvnf.nf
+    # Hex-Rays stores signed case constants in 64-bit slots, even for
+    # unsigned 32-bit selectors. Preserve the raw case key for matching.
+    width = switch.expr.type.get_size()
+    mask = (1 << (width * 8)) - 1 if width in (1, 2, 4, 8) else -1
     for case in switch.cases:
         target = hex(case.ea) if case.ea != ida_idaapi.BADADDR else None
         if not len(case.values):
@@ -253,7 +257,7 @@ def _switch_cases(switch, enum_type=None):
             label = ida_lines.tag_remove(number._print(switch.expr.type))
             row = {"value": hex(value), "label": label, "target": target}
             if enum_type is not None:
-                residual = value
+                residual = value & mask
                 for part in label.split("|"):
                     name = part.strip().split("::")[-1]
                     if name.isidentifier():

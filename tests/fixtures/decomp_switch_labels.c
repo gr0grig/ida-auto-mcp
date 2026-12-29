@@ -64,3 +64,13 @@ __declspec(dllexport) unsigned two_codes(int key, int next, unsigned value)
     value = result;
     switch (next) { ARMS(65, 66, 67, 68, 69) }
 }
+
+__declspec(dllexport) unsigned opcode_cases(unsigned key, unsigned value)
+{
+    switch (key & 0xFC000000u) { ARMS(0x08000000u, 0x0C000000u, 0x8C000000u, 0xAC000000u, 0xFC000000u) }
+}
+
+__declspec(dllexport) unsigned wide_opcode_cases(unsigned __int64 key, unsigned value)
+{
+    switch (key) { ARMS(1, 23, 0x280000003ULL, 0x180000002ULL, 0x900000012ULL) }
+}
