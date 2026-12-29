@@ -603,6 +603,16 @@ __declspec(dllexport) unsigned walk(char *base, unsigned count) {
         assert not single["ok"] and single["observed_at"] == "apply"
         assert single["observed_type"] == "Entry24 *" and single["local_id"] == cursor["local_id"]
 
+        original = state()
+        cursor = next(x for x in original if x["local_id"] == edits[1]["local_id"])
+        request = dict(edits[1], expected_type=cursor["type"], ty="char *")
+        stale_name, = apply([dict(request, variable="staleGeneratedName")])
+        assert not stale_name["ok"] and stale_name["observed_name"] == cursor["name"]
+        assert stale_name["observed_type"] == cursor["type"] and stale_name["local_id"] == cursor["local_id"]
+        assert state() == original
+        wrong_slot, = apply([dict(request, variable="staleGeneratedName", position=9999)])
+        assert not wrong_slot["ok"] and "observed_name" not in wrong_slot and state() == original
+
 
 def test_union_call_owner(build):
     with live_session(build("decomp_callsite", architecture="x64")) as c:

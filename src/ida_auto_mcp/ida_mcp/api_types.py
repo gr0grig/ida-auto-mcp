@@ -1038,9 +1038,12 @@ def _verify_function_locals(indices, function_plan, rows):
 
 
 class _LocalTypeMismatch(ValueError):
-    def __init__(self, ea, var, stage):
-        super().__init__("Current local type differs from expected_type. Refresh list_locals")
+    def __init__(self, ea, var, stage, *, stale_name=False):
+        super().__init__("Current local name differs from variable. Verify the binding before retrying"
+                         if stale_name else "Current local type differs from expected_type. Refresh list_locals")
         self.details = dict(local_id=local_id(ea, var), observed_type=str(var.type()), observed_at=stage)
+        if stale_name:
+            self.details["observed_name"] = var.name
 
 
 def _resolve_local(ea, cf, edit, slots=None, *, stage="apply"):
@@ -1058,6 +1061,12 @@ def _resolve_local(ea, cf, edit, slots=None, *, stage="apply"):
                 continue
         matches.append(v)
     if len(matches) != 1:
+        # A preceding frame edit can renumber generated names. Diagnose only
+        # an unambiguous ID, never retry the write with fewer selectors.
+        if not matches and key and name and not selectors:
+            by_id = [v for v in candidates if local_id(ea, v) == key]
+            if len(by_id) == 1 and by_id[0].name != name:
+                raise _LocalTypeMismatch(ea, by_id[0], stage, stale_name=True)
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
     if "expected_type" in edit and str(matches[0].type()) != edit["expected_type"]:
         raise _LocalTypeMismatch(ea, matches[0], stage)
@@ -2444,7 +2453,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
-    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.
+    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). A unique local_id with a stale variable name and no other location selectors also returns observed_name and rejects the edit. These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.

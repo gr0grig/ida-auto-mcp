@@ -1062,9 +1062,12 @@ def test_callsite_index_preserves_all_renderings_and_ignores_non_calls():
     assert index(O(treeitems=iter(items)), {42: 0, 44: 1}) == {42: ["branch1", "branch2"], 44: ["last"]}
 
 
-def test_local_conflicts_survive_summary_when_they_fit():
+@pytest.mark.parametrize("name", [None, "v24"])
+def test_local_conflicts_survive_summary_when_they_fit(name):
     expected = dict(index=34, local_id="180001000:180001044:r72",
                     observed_type="unsigned __int64", observed_at="apply")
+    if name:
+        expected["observed_name"] = name
     rows = [dict(ok=True, name_after="var" * 100) for _ in range(34)]
     rows.append(dict(ok=False, error="Current local type differs from expected_type", **expected))
     for limit in (600, 3000):

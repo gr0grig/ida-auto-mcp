@@ -302,7 +302,7 @@ def _write_summary(name, value, limit, cache_id):
         for i, row in enumerate(rows):
             edit = row.get("edit") or {}
             item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
-            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "observed_type", "observed_at", "name_after", "prototype_synced", "name_changed",
+            for k in ("stored_signature", "error", "name", "rolled_back", "rolled_back_by", "applied", "local_id", "observed_type", "observed_at", "observed_name", "name_after", "prototype_synced", "name_changed",
                       "status", "partial", "timed_out", "timeout_at"):
                 if row.get(k) is not None:
                     item[k] = row[k]
@@ -339,7 +339,7 @@ def _write_summary(name, value, limit, cache_id):
                 meta["unsynced"] = unsynced
             summary[0].update(meta, total=len(rows))
             if len(_json_text(summary)) > limit:
-                conflicts = [{k: v[k] for k in ("index", "local_id", "observed_type", "observed_at")}
+                conflicts = [{k: v[k] for k in ("index", "local_id", "observed_type", "observed_at", "observed_name") if k in v}
                              for v in summary if not v["ok"] and all(
                                  k in v for k in ("local_id", "observed_type", "observed_at"))]
                 summary = [dict(index=i, ok=v["ok"], **(dict(meta, total=len(rows)) if not i else {}),
