@@ -2883,6 +2883,19 @@ class Inspection:
                     and dest.reg == hx.mreg2reg(var.get_reg1(), var.width))
         return False
 
+    @staticmethod
+    def _register_placeholder(v):
+        # A trailing zero alone is not evidence. Match the actual x86 argument
+        # location, including width, without guessing from a calling convention.
+        if (not v.name or not v.name.endswith("0") or v.width not in (1, 2, 4, 8)
+                or ida_ida.inf_get_procname() != "metapc" or not v.is_reg_var()):
+            return False
+        reg = hx.mreg2reg(v.get_reg1(), v.width)
+        if reg < 0:
+            return False
+        name = ida_idp.get_reg_name(reg, v.width)
+        return bool(name and v.name.casefold() == name.casefold() + "0")
+
     def finish(self):
         local_names = Counter(v.name for v in self.locals) if "uninitialized_local" in self.selected else {}
         for idx, v in enumerate(self.locals):
@@ -2898,6 +2911,10 @@ class Inspection:
                         status="defect",
                         subject=f"lvar {idx}",
                     )
+                elif v.is_arg_var and "argument_name" in self.selected and self._register_placeholder(v):
+                    self.add("argument_name", v.defea,
+                             f"{v.name}: {v.type()} (incoming register name with zero suffix)",
+                             status="review", subject=f"lvar {idx}")
             if ("uninitialized_local" in self.selected and used and idx not in self.writes
                     and not v.is_arg_var and v.is_reg_var() and not self.has_machine_register_source(v)):
                 read = used[0]

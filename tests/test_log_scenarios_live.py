@@ -2145,3 +2145,19 @@ ida_auto.auto_wait()
             "name": "set_instruction_intrinsic", "arguments": {
                 "instance_id": c.instance, "addr": "0x30000020", "function_addr": entry}})
         assert gap.get("isError") and "outside this function" in str(gap), gap
+
+
+def test_argument_register_placeholder_requires_matching_storage(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        addr = c.exports["three_values"]
+        for name in ("rcx0", "rdx0", "rcx0Count", "rcx", "context"):
+            c.edit("set_type", edits=dict(kind="function", addr=addr, signature=(
+                f"int __fastcall sample(__int64 {name}, int second, int third)")))
+            rows = c.scan(addrs=addr, kinds="argument_name", verify_stability=True, include_reviewed=True)["findings"]
+            if name == "rcx0":
+                row, = rows
+                assert row["status"] == "review" and "rcx0" in row["evidence"]
+                result = c.call("review_batch", items=[dict(row, note="fixture input in RCX")])
+                assert result["saved"] == 1
+            else:
+                assert not rows, rows
