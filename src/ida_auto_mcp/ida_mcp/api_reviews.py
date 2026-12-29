@@ -697,7 +697,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                     pass
 
     result, seen = [], set()
-    changed = False
+    replaced = set()
     indexes = {}
     standalone = {}
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
@@ -754,22 +754,24 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 if key in records:
                     raise IDAError(f"Item {i} already has a newer review. Inspect it before reconfirming.")
                 records.pop(reconfirm_ids[i])
-                changed = True
             previous = records.get(key)
             from .rpc import MCP_SERVER
-            records[key] = {"finding": row, "note": note, "related": related,
-                            "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
-            signature = _name_signature(row, records[key]["components"], cache)
+            candidate = {"finding": row, "note": note, "related": related,
+                         "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
+            signature = _name_signature(row, candidate["components"], cache)
             if signature:
-                records[key]["name_signature"] = signature
+                candidate["name_signature"] = signature
             if ("diagnostic", entry) in cache:
-                records[key]["diagnostic"] = cache["diagnostic", entry]
+                candidate["diagnostic"] = cache["diagnostic", entry]
             # Compare only after rebuilding every fingerprint and diagnostic.
-            # Unchanged retries need no rewrite of the entire IDB review blob.
-            changed = changed or previous != records[key]
+            # Keep verified record identities so mixed retries can reuse whole
+            # blocks even when an earlier row changed.
+            if previous != candidate:
+                records[key] = candidate
+                replaced.add(key)
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
-    if persist and seen and (changed or not ida_netnode.netnode(_NODE).altval(0)):
-        _save_batch(records, replaced=seen)
+    if persist and seen and (replaced or not ida_netnode.netnode(_NODE).altval(0)):
+        _save_batch(records, replaced=replaced)
     return result
 
 

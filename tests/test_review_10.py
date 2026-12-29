@@ -1447,3 +1447,35 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
     with pytest.raises(KeyboardInterrupt):
         save(dict(read(), interrupted={}))
     assert decode.saved is snapshot and read() == json.loads(original)
+
+
+def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    data = {n: dict(ea=hex(n), rule="fixture", evidence="test") for n in (1, 2, 3)}
+    scan = NS(Inspection=None, RULES=set(), DATA_AUDIT={"fixture"}, _code_spans=None,
+              _global_row=None, _unnamed_global=None, _hidden_rows=None,
+              _data_audit_rows=lambda ea, rules: [data[ea].copy()])
+    monkeypatch.setitem(sys.modules, "fixture.api_decomp_scan", scan)
+    monkeypatch.setitem(sys.modules, "fixture.rpc", NS(MCP_SERVER=NS(version="test")))
+    writes = Mock()
+    components = Mock(side_effect=lambda row, *_: {"state": row["ea"]})
+    env = dict(__package__="fixture", _save_batch=writes, _components=components,
+               _name_signature=lambda *_: None, _key=lambda row: row["ea"],
+               parse_address=lambda value: int(value, 16))
+    for name in ("_review_matches", "_record_many"):
+        _worker_function("api_reviews.py", name, env)
+    items = [dict(row, note="original") for row in data.values()]
+    records = {}
+    run = env["_record_many"]
+    run(items, records)
+    old = records.copy()
+    items[0]["note"] = "edited"
+    components.side_effect = lambda row, *_: {"state": "new" if row["ea"] == "0x3" else row["ea"]}
+    run(items, records)
+    assert components.call_count == 6 and writes.call_count == 2
+    assert records["0x2"] is old["0x2"]
+    assert records["0x1"]["note"] == "edited"
+    assert records["0x3"]["components"]["state"] == "new"
+    assert writes.call_args.kwargs["replaced"] == {"0x1", "0x3"}

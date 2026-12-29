@@ -1788,3 +1788,40 @@ ida_auto.auto_wait()
         assert applied["ok"] and applied["new"] == preview["new"]
         assert applied["new"]["split_at"] == args["at"] and len(slots()) == 2
         assert c.call("split_stack_local", **args)["already_split"]
+
+
+def test_review_batch_mixed_retry_reuses_verified_block(build):
+    with live_session(build("decomp_callsite")) as c:
+        items = []
+        for i, name in enumerate(("one_value", "three_values")):
+            addr = c.exports[name]
+            c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_{i+7}')")
+            row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+            items.append(dict(row, note=f"Original {i}"))
+        first, second = [r["review_id"] for r in c.call("review_batch", items=items)["reviews"]]
+        c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+old = json.loads(node.getblob(0, "R"))
+data = {{{first!r}: old[{first!r}]}}
+for i in range(512):
+    data[f"{{i:032x}}"] = {{"note": "Пример", "related": [i]}}
+data[{second!r}] = old[{second!r}]
+assert node.setblob(json.dumps(data).encode(), 0, "R")
+""")
+        items[1]["note"] = "Cold write"
+        assert c.call("review_batch", items=items)["saved"] == 2
+        before = c.python(f"""
+import ida_netnode as nn, json
+print(json.dumps(json.loads(nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R"))[{first!r}]))
+""")
+        items[1]["note"] = "Updated after retry 🔍"
+        result = c.call("review_batch", items=items[::-1], failures_only=True)
+        assert result == dict(saved=2, skipped=0, total=2, reviews=[])
+        c.python(f"""
+import ida_netnode as nn, json
+disk = json.loads(nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R"))
+assert len(disk) == 514
+assert disk[{second!r}]["note"] == {items[1]['note']!r}
+assert disk[{first!r}] == json.loads({before!r})
+""")
