@@ -135,6 +135,10 @@ local=cf.get_lvars()[0]
 seen=0
 """)
         assert not state["stderr"], state
+        failed = run("d=ida_typeinf.udt_type_data_t()\nassert tif.get_udt_details(d)")
+        assert "AssertionError" in failed["stderr"] and "tif.is_udt()" in failed["stderr"], failed
+        assert "tif.is_udt()" not in run("assert False  # tif.get_udt_details(d)")["stderr"]
+        assert "tif.is_udt()" not in run("assert tif.get_udt_details(d) or False")["stderr"]
         legacy = str(c.call("server_health")["ida_version"]).startswith(("9.0", "9.1"))
         cc, alternative = ("details.cc", "details.get_explicit_cc()") if legacy else ("details.get_explicit_cc()", "details.cc")
         for line, hint in [

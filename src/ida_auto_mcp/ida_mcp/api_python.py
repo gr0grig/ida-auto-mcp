@@ -191,7 +191,7 @@ def _script_hint(exc, code):
             ("hexwarn_t", "str"): "Read warning.text, warning.id and warning.ea.",
             ("hexwarn_t", "get_mtext"): "Read warning.text, warning.id and warning.ea.",
         }.get((owner_name, exc.name))
-    if isinstance(exc, TypeError) and str(exc) == "'bool' object is not callable":
+    if isinstance(exc, AssertionError) or (isinstance(exc, TypeError) and str(exc) == "'bool' object is not callable"):
         import re
         tb = exc.__traceback__
         while tb and tb.tb_next:
@@ -199,6 +199,18 @@ def _script_hint(exc, code):
         if tb and tb.tb_frame.f_code.co_filename == "<py_eval>":
             lines = code.splitlines()
             if 1 <= tb.tb_lineno <= len(lines):
+                if isinstance(exc, AssertionError):
+                    # Only diagnose a direct failed SDK predicate. Never replay a script or call its objects.
+                    match = re.fullmatch(
+                        r"\s*assert\s+(\w+)\.get_udt_details\(\s*\w+\s*\)\s*(?:#.*)?",
+                        lines[tb.tb_lineno - 1],
+                    )
+                    if match and "get_udt_details" in tb.tb_frame.f_code.co_names:
+                        obj = tb.tb_frame.f_locals.get(match[1])
+                        if type(obj) is ida_typeinf.tinfo_t:
+                            return ("Check tif.is_udt() before get_udt_details(). For a pointer, inspect "
+                                    "tif.get_pointed_object() first. Verify that the struct or union has a definition.")
+                    return None
                 match = re.search(r"\.(is_overlapped_var|has_user_name|has_user_type)\s*\(", lines[tb.tb_lineno - 1])
                 if match:
                     return f"On a Hex-Rays local, read .{match[1]} as a boolean property without parentheses."
