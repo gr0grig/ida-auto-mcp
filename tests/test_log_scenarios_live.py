@@ -1083,3 +1083,49 @@ del ib._real_enum, ib._attempts""")
         assert [x["expression"] for x in read()] == [r["member"] for r in rows]
         assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
         assert read() == before
+
+
+def test_review_standalone_sites_read_once_per_batch(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_segment, ida_bytes
+assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "review_data", "DATA")
+assert ida_bytes.create_dword(0x30000000, 4)
+assert ida_bytes.create_dword(0x30000004, 4)
+mod = ida_bytes
+mod._reads = []
+mod._original_global = mod.get_item_head
+def counted(ea, module=mod):
+    if ea in (0x30000000, 0x30000004):
+        module._reads.append(ea)
+    return module._original_global(ea)
+mod.get_item_head = counted
+""")
+        try:
+            def reads():
+                return int(c.python("import ida_bytes; print(len(ida_bytes._reads))"))
+            first = dict(rule="global_name", ea="0x30000000", note="fixture word")
+            other = dict(first, ea="0x30000004")
+            stale = dict(first, evidence="old evidence")
+            rejected = c.call("review_batch", items=[stale, dict(stale, ea=other["ea"]), stale, stale],
+                              partial=True, failures_only=True)
+            assert rejected["skipped"] == 4 and reads() == 2
+            missing = dict(first, function=first["ea"])
+            result = c.call("review_batch", items=[missing, other, first, first, missing], partial=True,
+                            failures_only=True)
+            assert result["saved"] == 2
+            assert [(r["index"], r["status"]) for r in result["reviews"]] == [
+                (0, "stale"), (3, "duplicate"), (4, "stale")
+            ]
+            before = reads()
+            c.python("import ida_name; assert ida_name.set_name(0x30000000, 'known_word')")
+            result = c.call("review_batch", items=[first, first], partial=True)
+            assert result["saved"] == 0 and result["skipped"] == 2
+            assert all(r["status"] == "stale" and r["current_total"] == 0 for r in result["reviews"])
+            assert reads() == before + 1
+        finally:
+            c.python("""
+import ida_bytes
+ida_bytes.get_item_head = ida_bytes._original_global
+del ida_bytes._original_global, ida_bytes._reads
+""")

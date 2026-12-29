@@ -597,11 +597,15 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     result, seen = [], set()
     changed = False
     indexes = {}
+    standalone = {}
     for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
+        site = None if i in missing else (entry, ea, rule)
         if i in missing:
             rows = []
         elif entry is not None:
             rows = scanned[entry].get((hex(ea), rule), ())
+        elif site in standalone:
+            rows = standalone[site]
         elif rule == "unowned_code":
             span = next(_code_spans(ea), None)
             rows = [span[1]] if span and span[0] == ea and span[1] else []
@@ -615,9 +619,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             rows = _hidden_rows(ea, ea + 1)
         else:
             rows = _data_audit_rows(ea, {rule})
-        # Function rows already come from the exact (address, rule) bucket.
-        site = (entry, ea, rule) if entry is not None else None
-        candidates = rows if site else [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
+        # Share only the site scan within this call, including empty results.
+        # Each item still matches its own evidence and computes its own dependencies.
+        if site is not None and entry is None and site not in standalone:
+            standalone[site] = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
+        candidates = rows if entry is not None or site is None else standalone[site]
         matches = _review_matches(candidates, item, site, indexes)
         if not matches and reconfirm_ids:
             matches = [r for r in candidates if _extended(item, r)]
