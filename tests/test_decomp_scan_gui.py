@@ -1028,6 +1028,35 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
 
+def test_rename_argument_keeps_caller_string_name(build, tmp_path):
+    source = tmp_path / "arg_string.c"
+    source.write_text(
+        '__declspec(dllexport) __declspec(noinline) int lookup(const char *p) { return p[1]; }\n'
+        '__declspec(dllexport) int caller(void) { return lookup("caller literal") + 1; }\n',
+        encoding="ascii",
+    )
+    with live_session(build(str(source), "x64")) as c:
+        addr = c.exports["lookup"]
+        caller = c.exports["caller"]
+        c.edit("set_type", edits=dict(kind="function", addr=addr,
+                                      signature="int __fastcall lookup(const char *original);"))
+        snapshot = f"""
+import idautils, idc, ida_bytes, ida_nalt, ida_auto
+ida_auto.auto_wait()
+target, = [d for a in idautils.FuncItems({caller}) for d in idautils.DataRefsFrom(a)
+           if ida_bytes.get_bytes(d, 14) == b'caller literal']
+assert not ida_bytes.has_user_name(ida_bytes.get_flags(target))
+assert ida_nalt.is_userti({addr})
+print(hex(target), idc.get_name(target))
+"""
+        before = c.python(snapshot)
+        row, = c.call("rename", batch=dict(local=[dict(func_addr=addr, old="original",
+                                                       new="requestedName")]))["local"]
+        assert row["ok"] and row["prototype_updated"], row
+        assert "requestedName" in c.python(f"print(idc.get_type({addr}))")
+        assert c.python(snapshot) == before
+
+
 def test_callsite_spoils_pointer_roundtrip(build):
     with live_session(build("decomp_callsite", "x64")) as c:
         caller = c.exports["enum_caller"]

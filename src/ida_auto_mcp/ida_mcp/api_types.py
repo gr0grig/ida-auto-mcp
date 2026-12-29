@@ -2028,8 +2028,21 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
     actual = ida_typeinf.tinfo_t()
     committed = False
     prior = ida_typeinf.TINFO_DEFINITE if ida_nalt.is_userti(ea) else ida_typeinf.TINFO_GUESSED
+    # Reapplying a prototype propagates parameter names to data in callers.
+    # A name-only edit with identical types needs no caller reanalysis.
+    metadata_only = names_only and all(a.type.equals_to(b.type) for a, b in zip(original, layout))
+
+    def store_signature(signature, flags):
+        if not metadata_only:
+            return ida_typeinf.apply_tinfo(ea, signature, flags)
+        if not ida_nalt.set_tinfo(ea, signature):
+            return False
+        if ida_nalt.is_userti(ea) != (flags == ida_typeinf.TINFO_DEFINITE):
+            (ida_nalt.set_userti if flags == ida_typeinf.TINFO_DEFINITE else ida_nalt.clr_userti)(ea)
+        return ida_nalt.is_userti(ea) == (flags == ida_typeinf.TINFO_DEFINITE)
+
     try:
-        if not ida_typeinf.apply_tinfo(ea, wanted, prior if names_only else ida_typeinf.TINFO_DEFINITE):
+        if not store_signature(wanted, prior if names_only else ida_typeinf.TINFO_DEFINITE):
             return fallback
         # A guessed prototype may be regenerated on the next decompilation.
         # Keep the user's explicit bindings independent of its lifetime.
@@ -2058,7 +2071,7 @@ def _sync_arguments(cf, variables, *, names_only=False, requested=None, observed
             definite = prior == ida_typeinf.TINFO_DEFINITE
             if not (ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)
                     and ida_nalt.is_userti(ea) == definite):
-                if not (ida_typeinf.apply_tinfo(ea, stored, prior)
+                if not (store_signature(stored, prior)
                         and ida_nalt.get_tinfo(actual, ea) and same_signature(actual, stored)
                         and ida_nalt.is_userti(ea) == definite):
                     raise IDAError("Argument readback and prototype restoration failed")
