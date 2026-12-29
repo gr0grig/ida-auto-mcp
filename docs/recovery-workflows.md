@@ -55,6 +55,8 @@ For a sequential transfer, export pages with `name_library(action="export", libr
 
 ## Types, calls and local storage
 
+If a narrower local byte array fails physical frame verification, `set_type` reports the observed frame type and size. For an isolated slot it can suggest an exact `stack_tail_gap` and the original local `expected_type`. The difference in widths alone does not establish that the tail is unused. Verify all calls and indexed accesses, then use `preview=true` before applying.
+
 When `set_type` rejects a `stack_tail_gap` because of a frame reference, inspect the reported half-open gap and operand. The frame offset precedes any runtime indexing. For example, `neighbor-0x4` with an index register can refer to the neighboring buffer. Check the index source and bounds in the instructions. The diagnostic never authorizes shrinking a referenced slot.
 
 In `py_eval`, use `mcp_cc(details)` to read a function's calling convention on IDA 9.0–9.5. The helper uses the selected SDK adapter and removes memory model bits on older versions. It works in isolated calls and persistent Python contexts.

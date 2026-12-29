@@ -1154,11 +1154,12 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
                 v.get_stkoff() - cf.get_stkoff_delta() for v in cf.get_lvars()
                 if v.is_stk_var() and v.get_stkoff() > var.get_stkoff()])
     narrow_bytes = "stack_tail_gap" in edit
-    if narrow_bytes:
-        def byte_array(typ):
-            return (typ.is_array() and typ.get_array_element().is_integral()
-                    and typ.get_array_element().get_size() == 1)
 
+    def byte_array(typ):
+        return (typ.is_array() and typ.get_array_element().is_integral()
+                and typ.get_array_element().get_size() == 1)
+
+    if narrow_bytes:
         gap_size = edit["stack_tail_gap"]
         if (type(gap_size) is not int or gap_size <= 0 or resize is None
                 or edit.get("expected_type") != str(var.type())
@@ -1273,10 +1274,19 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             raise ValueError(f"Fresh pseudocode did not confirm the requested local type for {name_before}. "
                              f"Requested {tif} ({tif.get_size()} bytes). Observed {observed}.")
         if resize is not None:
-            if not ida_frame.get_func_frame(frame, func) or not any(
-                    m.offset == resize * 8 and m.size == tif.get_size() * 8 and m.type.equals_to(tif)
-                    for m in frame.iter_udt()):
-                raise ValueError(f"Frame member at {resize:#x} did not retain {tif} ({tif.get_size()} bytes)")
+            if not ida_frame.get_func_frame(frame, func):
+                raise ValueError(f"Cannot verify frame member at {resize:#x}")
+            member = next((m for m in frame.iter_udt() if m.offset == resize * 8), None)
+            if member is None or member.size != tif.get_size() * 8 or not member.type.equals_to(tif):
+                reason = f"Frame member at {resize:#x} did not retain {tif} ({tif.get_size()} bytes)."
+                if member is not None:
+                    reason += f" Observed {member.type} ({member.size // 8} bytes)."
+                    if (not narrow_bytes and byte_array(tif) and byte_array(var.type())
+                            and byte_array(member.type) and member.size == var.width * 8
+                            and resize + var.width <= fence):
+                        reason += (f" Only if indexed accesses and calls leave the tail unused, try preview=true"
+                                   f" with expected_type={str(var.type())!r} and stack_tail_gap={var.width - tif.get_size()}.")
+                raise ValueError(reason)
             if padding and not any(m.offset == start * 8 and m.size == length * 8 and m.is_gap()
                                    for m in frame.iter_udt()):
                 raise ValueError(f"Frame gap at {start:#x} was lost")
