@@ -1251,3 +1251,22 @@ def test_review_single_pass_preserves_order_duplicate_slots_and_diagnostics(monk
     assert local_id.call_count == obj.is_expr.call_count == 2
     for func in (cf.get_lvars, a.type, b.type):
         func.assert_called_once_with()
+
+
+def test_truncated_global_preview_keeps_size_decision_at_tiny_limits():
+    row = dict(ok=True, applied=False, addr="0x1000", physical_size=68, declared_size=None,
+               requested_size=68, expected_size=64, size_matches=False, can_apply=False,
+               warning="size mismatch", items=[{"comments": ["x" * 2048]}], next_offset=1024)
+    for limit in (1, 512):
+        out, = server._write_summary("set_type", {"result": [row]}, limit, "cache")["result"]
+        assert out["truncated"] and out["cache_id"] == "cache"
+        assert "items" not in out
+        for key in ("applied", "physical_size", "declared_size", "requested_size", "expected_size",
+                    "size_matches", "can_apply", "warning", "next_offset"):
+            assert out[key] == row[key]
+    mixed, = server._write_summary("set_type", [dict(ok=True, applied=True), row], 1, "cache")
+    assert "applied" not in mixed and mixed["global_previews"] == 1
+    assert mixed["size_mismatch_indices"] == [1] and mixed["size_mismatches"] == 1
+    batch, = server._write_summary("set_type", [row] * 25, 1, "cache")
+    assert batch["applied"] is False and batch["size_mismatches"] == 25
+    assert batch["size_mismatch_indices"] == list(range(20))

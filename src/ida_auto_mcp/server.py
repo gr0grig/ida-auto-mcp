@@ -282,6 +282,7 @@ def _write_summary(name, value, limit, cache_id):
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return None
         summary = []
+        previews = {}
         for i, row in enumerate(rows):
             edit = row.get("edit") or {}
             item = dict(index=i, ok=bool(row.get("ok")), addr=row.get("addr", edit.get("addr")))
@@ -289,6 +290,14 @@ def _write_summary(name, value, limit, cache_id):
                       "status", "partial", "timed_out", "timeout_at"):
                 if row.get(k) is not None:
                     item[k] = row[k]
+            # A global preview can contain thousands of xrefs. Its ok flag only
+            # confirms inspection, even when the expected size forbids applying.
+            if row.get("applied") is False and "requested_size" in row and "items" in row:
+                previews[i] = {k: row[k] for k in (
+                    "applied", "physical_size", "declared_size", "requested_size",
+                    "expected_size", "size_matches", "can_apply", "warning", "next_offset"
+                ) if k in row}
+                item.update(previews[i])
             if "local_comparison" in row:
                 changes = row["local_comparison"]
                 item["local_comparison"] = dict(checked=len(changes),
@@ -328,6 +337,16 @@ def _write_summary(name, value, limit, cache_id):
                                     first_error=next((v["error"] for v in summary if v.get("error")), None))]
                 if conflicts and len(_json_text(summary)) + len(_json_text(conflicts)) + 24 <= limit:
                     summary[0]["type_conflicts"] = conflicts
+                if previews:
+                    if len(rows) == 1:
+                        summary[0].update(previews[0])
+                    else:
+                        blocked = [i for i, p in previews.items() if p.get("can_apply") is False]
+                        summary[0]["global_previews"] = len(previews)
+                        if len(previews) == len(rows):
+                            summary[0]["applied"] = False
+                        if blocked:
+                            summary[0].update(size_mismatches=len(blocked), size_mismatch_indices=blocked[:20])
         return {"result": summary} if isinstance(value, dict) else summary
     if not isinstance(value, dict):
         return None

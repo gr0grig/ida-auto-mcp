@@ -1330,3 +1330,32 @@ for address in {addresses!r}:
     print(len(pc),len(loc))
 """)
             assert not result["stderr"] and len(result["stdout"].splitlines()) == 2, result
+
+
+def test_truncated_global_preview_preserves_size_checks(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes, ida_segment
+ea = 0x30000000
+assert ida_segment.add_segm(0, ea, ea + 0x1000, "table", "DATA")
+assert ida_bytes.create_data(ea, ida_bytes.FF_DWORD, 68, -1)
+assert ida_bytes.set_cmt(ea, "Table " + "x" * 2000, False)
+""")
+        inspect = """import ida_bytes, idc
+ea = 0x30000000
+assert ida_bytes.get_item_size(ea) == 68 and not idc.get_type(ea)
+print(repr(ida_bytes.get_cmt(ea, False)))"""
+        before = c.python(inspect)
+        assert before.startswith("'Table ") and len(before) > 512
+        for size in (64, 68):
+            edit = dict(kind="global", addr="0x30000000", ty="unsigned int[17]", preview=True, expected_size=size)
+            full, = c.call("set_type", edits=[edit], max_output_chars=0)
+            short, = c.call("set_type", edits=[edit], max_output_chars=512)
+            assert full["physical_size"] == full["requested_size"] == 68
+            assert short["truncated"] and short["cache_id"] and "items" not in short
+            assert short["applied"] is False and short["size_matches"] is (size == 68)
+            for key in ("physical_size", "declared_size", "requested_size", "expected_size", "next_offset"):
+                assert short[key] == full[key]
+            if size != 68:
+                assert short["can_apply"] is False and short["warning"] == full["warning"]
+        assert c.python(inspect) == before
