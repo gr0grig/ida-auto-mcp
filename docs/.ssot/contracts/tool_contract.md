@@ -1,9 +1,11 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.191
+Version: v1.192
 
 ## Stack addresses in pointer differences
+
+For indexed x64 MOV loads using a displacement into a different global array, preview `repair_pointer_index(addr, sites, base_lea="...", target_array="...")`. Supply the RIP-relative LEA address, the typed array address and up to 32 load sites. Verify the caller's index bounds and scale separately. The plugin checks the base register lifetime, eight-byte loads, array stride and field offsets. It preserves the effective address by subtracting the base delta from each displacement. Set `preview=false` to persist and keep the undo token. Recheck `repair_status` and decompile after reopening with the plugin. Changes to the function bytes or incompatible array type disable the repair.
 
 [repair_pointer_index](../../../src/ida_auto_mcp/ida_mcp/api_workflow.py) also accepts x64 LEA sites where Hex-Rays displays the low 32 bits of RSP plus a displacement. The [repair](../../../src/ida_auto_mcp/ida_mcp/ctree_repairs.py) requires a second LEA with the same displacement and stack offset referencing an element of a known local byte array. It retains the original four-byte cast. Submit LEA and SUB sites separately. Inspect the preview and verify the resulting expressions with `repair_status` and fresh pseudocode. Native diagnostics can still refer to the original unused register local. The repair requires the plugin on reopen. [Live tests](../../../tests/test_log_scenarios_live.py) check selection, rejection, preview, application and undo.
 

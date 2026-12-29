@@ -38,6 +38,7 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "array_loads": {"anchor": str, "source": str, "target": str, "field": int, "stride": int, "layout": str},
     "indexes": {"local": str, "width": int, "count": int},
     "stack_addresses": {"local": str, "offset": int, "anchor": str, "count": int},
     "movd_zext": {},
@@ -71,6 +72,12 @@ def _checked_records(info):
                 or any(type(record.get(field)) is not typ for field, typ in fields.items())
             ):
                 raise ValueError(f"Invalid {kind} record")
+            if kind == "array_loads" and not (
+                0 <= int(record["anchor"], 0) < int(key, 0)
+                and 0 <= int(record["source"], 0) < int(record["target"], 0) < ida_idaapi.BADADDR
+                and 0 <= record["field"] <= record["stride"] - 8 and record["layout"]
+            ):
+                raise ValueError("Invalid array load")
             if kind == "stack_addresses" and not (
                 0 <= int(record["anchor"], 0) < ida_idaapi.BADADDR
                 and record["offset"] >= 0 and record["count"] > 0 and record["local"]
@@ -703,9 +710,133 @@ def copy_assignment(cf, record):
             return [expr.dstr()]
 
 
+def _array_loads(mba, anchor, target, sites):
+    """Prove base + displacement == target + field for every selected x64 load."""
+    import ida_ida
+    import ida_nalt
+    import ida_typeinf as ti
+
+    def reject():
+        raise IDAError("Cannot verify array type, base register lifetime or indexed load")
+
+    start = mba.entry_ea
+    last = max(sites)
+    typ = ti.tinfo_t()
+    if (ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_64bit()
+            or not start <= anchor < min(sites) or last - anchor > 4096
+            or not ida_nalt.get_tinfo(typ, target) or not typ.is_array()
+            or not typ.get_array_element().is_struct()
+            or ida_bytes.get_item_head(target) != target
+            or ida_bytes.get_item_size(target) != typ.get_size()):
+        reject()
+    stride = typ.get_array_element().get_size()
+    if not 8 <= stride <= 65536:
+        reject()
+    seq = {}
+    for i in range(mba.qty):
+        p = mba.get_mblock(i).head
+        while p:
+            if anchor <= p.ea <= last:
+                seq.setdefault(p.ea, []).append(p)
+            p = p.next
+    origin = seq.get(anchor, [])
+    if len(origin) != 2:
+        reject()
+    load, assign = origin
+    if not (load.opcode == assign.opcode == h.m_mov and load.l.t == h.mop_a
+            and load.l.a.t == h.mop_v and load.l.size == 8
+            and load.d.t == assign.l.t == assign.d.t == h.mop_r
+            and load.d.r == assign.l.r and assign.d.size == assign.l.size == 8):
+        reject()
+    reg = assign.d.r
+    source = load.l.a.g
+    raw = ida_bytes.get_bytes(anchor, 7)
+    if (not raw or raw[0] not in (0x48, 0x4C) or raw[1] != 0x8D or raw[2] & 0xC7 != 5
+            or anchor + 7 + int.from_bytes(raw[3:], "little", signed=True) != source
+            or not source < target):
+        reject()
+
+    # Generated microcode has no predecessor sets yet. Require a contiguous
+    # single-entry region, no call or intervening definition (including aliases).
+    pos = anchor + 7
+    while pos <= last:
+        ins = ida_ua.insn_t()
+        refs = list(idautils.CodeRefsTo(pos, True))
+        if (not refs or not ida_bytes.is_code(ida_bytes.get_flags(pos)) or not ida_ua.decode_insn(ins, pos)
+                or pos == start or ida_funcs.get_func(pos) is None
+                or ida_funcs.get_func(pos).start_ea != start
+                or any(not anchor <= ref < pos for ref in refs)
+                or (pos not in seq and ins.get_canon_mnem() != "nop")):
+            reject()
+        if pos != last:
+            for op in seq.get(pos, ()):
+                if (op.opcode in (h.m_call, h.m_icall, h.m_ext)
+                        or (op.d.t == h.mop_r and op.d.r < reg + 8 and reg < op.d.r + op.d.size)):
+                    reject()
+        pos += ins.size
+
+    plans = []
+    for site in sites:
+        ops = seq.get(site, ())
+        ins = ida_ua.insn_t()
+        if (not ida_ua.decode_insn(ins, site) or ins.get_canon_mnem() != "mov"
+                or len(ops) != 7 or [p.opcode for p in ops] != [
+                    h.m_mov, h.m_mul, h.m_add, h.m_mov, h.m_add, h.m_ldx, h.m_mov]):
+            reject()
+        _, scale, add, _, disp, read, _ = ops
+        if not (add.l.t == h.mop_r and add.l.r == reg and add.l.size == 8
+                and scale.l.t == h.mop_n and scale.l.nnn.value == 8
+                and scale.d.t == add.r.t == add.d.t == disp.l.t == disp.d.t == read.r.t == h.mop_r
+                and scale.d.r == add.r.r == add.d.r == disp.l.r == disp.d.r == read.r.r
+                and add.d.size == disp.l.size == disp.d.size == read.r.size == read.d.size == 8
+                and disp.r.t == h.mop_n and disp.r.size == 8):
+            reject()
+        field = source + disp.r.nnn.value - target
+        if not 0 <= field <= stride - 8 or field % 8:
+            reject()
+        record = dict(site=hex(site), anchor=hex(anchor), source=hex(source), target=hex(target),
+                      field=field, stride=stride, layout=str(typ))
+        replacement = h.mop_t(load.l)
+        replacement.a.g = target
+        offset = h.mop_t()
+        offset.make_number(field, 8)
+        plans.append((record, add, disp, replacement, offset))
+    return plans
+
+
+def array_preview(ea, anchor, target, sites):
+    mba = h.gen_microcode(h.mba_ranges_t(ida_funcs.get_func(ea)), h.hexrays_failure_t(),
+                          None, h.DECOMP_NO_CACHE, h.MMAT_GENERATED)
+    if mba is None:
+        raise IDAError("Cannot generate array load microcode")
+    return [plan[0] for plan in _array_loads(mba, anchor, target, sites)]
+
+
+def _restore_arrays(mba, records):
+    groups = {}
+    for record in records.values():
+        groups.setdefault((int(record["anchor"], 0), int(record["target"], 0)), []).append(int(record["site"], 0))
+    plans = []
+    try:
+        for (anchor, target), sites in groups.items():
+            plans.extend(_array_loads(mba, anchor, target, sites))
+    except (IDAError, RuntimeError, ValueError):
+        return
+    if any(records.get(row["site"]) != row for row, *_ in plans):
+        return
+    observed = _observed.get(mba.entry_ea)
+    for row, add, disp, replacement, offset in plans:
+        add.l.swap(replacement)
+        disp.r.swap(offset)
+        if observed is not None:
+            observed.add(("array_loads", row["site"]))
+
+
 def _separate_loads(mba):
     entry = mba.entry_ea
     edits = _read(entry)
+    if edits.get("array_loads") and edits["digest"] == _digest(entry):
+        _restore_arrays(mba, edits["array_loads"])
     records = edits.get("separate", {})
     streams = edits.get("stream64", {})
     tails = set(edits.get("low_byte", {}))
@@ -785,6 +916,11 @@ def status(ea):
         try:
             h.mark_cfunc_dirty(ea)
             cf = _tree(ea)
+            if arrays := edits.get("array_loads"):
+                targets = {expr.obj_ea for expr in _tree_items(cf)[0] if expr.op == h.cot_obj}
+                for key, record in arrays.items():
+                    if int(record["target"], 0) not in targets:
+                        seen.discard(("array_loads", key))
             for key, record in edits.get("stack_addresses", {}).items():
                 if not _verified_stack_address(cf, record):
                     seen.discard(("stack_addresses", key))

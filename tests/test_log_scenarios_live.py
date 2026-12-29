@@ -1631,3 +1631,65 @@ ida_auto.auto_wait()
         assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert c.call("decompile", addr=addr)["code"] == original
+
+
+def test_array_base_repair(build, tmp_path):
+    source = tmp_path / "tables.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.declare("struct IndexPair { unsigned __int64 key; unsigned __int64 value; };")
+        c.python("""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 4096, "tables", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = 2
+seg.update()
+# The two loads share an earlier RIP-relative base. The other functions
+# overwrite its low dword or have a conditional edge past the LEA.
+for off, pre, middle in [(0, "", ""), (64, "", "31 d2"), (128, "74 07", "")]:
+    ea = start + off
+    prefix = bytes.fromhex(pre)
+    disp = start + 512 - ea - len(prefix) - 7
+    code = prefix + bytes.fromhex("48 8d 15") + disp.to_bytes(4, "little")
+    code += bytes.fromhex(middle + " 48 03 c9 48 8b 84 ca 00 01 00 00 4c 8b 84 ca 08 01 00 00 49 03 c0 c3")
+    ida_bytes.put_bytes(ea, code)
+    pos = ea
+    while pos < ea + len(code):
+        size = ida_ua.create_insn(pos)
+        assert size > 0
+        pos += size
+    assert ida_funcs.add_func(ea, pos)
+    assert idc.SetType(ea, "unsigned __int64 lookup%d(unsigned __int64 index);" % off)
+ida_auto.auto_wait()
+for off, name in [(512, "firstPairs"), (768, "secondPairs")]:
+    ida_bytes.del_items(start+off, ida_bytes.DELIT_SIMPLE, 128)
+    ida_bytes.put_bytes(start+off, bytes(range(128)))
+    assert idc.SetType(start+off, "IndexPair pairs[8];"), off
+    import ida_name
+    assert ida_name.set_name(start+off, name, ida_name.SN_NOWARN | ida_name.SN_FORCE), (off, name, idc.get_name(start+off))
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, base_lea=addr, target_array="0x30000300", sites=["0x3000000a", "0x30000012"])
+        original = c.call("decompile", addr=addr)["code"]
+        assert "firstPairs" in original and "secondPairs" not in original, original
+        for changes in [dict(target_array="0x30000308"), dict(base_lea=""), dict(sites=[addr]),
+                        dict(addr="0x30000040", base_lea="0x30000040", sites=["0x3000004c"]),
+                        dict(addr="0x30000080", base_lea="0x30000082", sites=["0x3000008c"])]:
+            bad = c.server.router.route_request("tools/call", {"name": "repair_pointer_index",
+                "arguments": dict(opts | changes, instance_id=c.instance, preview=False)})
+            assert bad["isError"] and "Internal Error" not in str(bad), bad
+        plan = c.call("repair_pointer_index", **opts)
+        assert [x["field"] for x in plan["indexes"]] == [0, 8]
+        assert c.call("decompile", addr=addr)["code"] == original
+        saved = c.call("repair_pointer_index", **opts, preview=False)
+        after = c.call("decompile", addr=addr)["code"]
+        assert "firstPairs" not in after and after.count("secondPairs") == 2, after
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 2
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("decompile", addr=addr)["code"] == original
+        c.call("repair_pointer_index", **opts, preview=False)
+        c.python("import idc\nassert idc.SetType(0x30000300, 'unsigned __int64 words[16];')")
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 0
+        assert "firstPairs" in c.call("decompile", addr=addr)["code"]
