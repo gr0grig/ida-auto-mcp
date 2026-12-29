@@ -6,6 +6,41 @@ import ida_idp
 import ida_nalt
 import ida_netnode
 import ida_typeinf as ti
+import ida_xref as xr
+
+
+def _outgoing(ea):
+    refs = {}
+    it = xr.xrefblk_t()
+    more = it.first_from(ea, xr.XREF_DATA)
+    while more:
+        if b.is_mapped(it.to):
+            refs[it.to] = (it.type, bool(it.user))
+        more = it.next_from()
+    return refs
+
+
+def _restore_refs(ea, refs):
+    # IDA stores references on the item head, including member offsets.
+    # Do not silently downgrade user xrefs or overwrite another reference kind.
+    current = _outgoing(ea)
+    for target, (kind, user) in refs.items():
+        if not b.is_mapped(target):
+            raise RuntimeError(f"Data reference target no longer mapped: {target:#x}")
+        if target in current and current[target] != (kind, user):
+            raise RuntimeError(f"Conflicting data reference {ea:#x} -> {target:#x}")
+        if target not in current:
+            xr.add_dref(ea, target, kind | (xr.XREF_USER if user else 0))
+    current = _outgoing(ea)
+    for target, expected in refs.items():
+        if current.get(target) != expected:
+            raise RuntimeError(f"Missing outgoing data reference {ea:#x} -> {target:#x}")
+        it = xr.xrefblk_t()
+        more = it.first_to(target, xr.XREF_DATA)
+        while more and it.frm != ea:
+            more = it.next_to()
+        if not more or (it.type, bool(it.user)) != expected:
+            raise RuntimeError(f"Missing reverse data reference {target:#x} from {ea:#x}")
 
 
 def _comments(ea, size):
@@ -83,6 +118,7 @@ class _Records(ida_idp.IDP_Hooks):
         super().__init__()
         self.before = {}
         self.typed = set()
+        self.references = {}
         self.created = None
 
     def ev_undefine(self, ea):
@@ -106,13 +142,17 @@ class _Records(ida_idp.IDP_Hooks):
                 t.get_type_by_tid(tid)
             if t.is_udt() and t.get_size() == size:
                 comments = _comments(ea, size) if size <= 65536 else {}
+                if size <= 65536:
+                    refs = _outgoing(ea)
+                    if refs:
+                        self.references[ea] = (refs, b.get_bytes(ea, size))
                 if self.created.draining or ida_auto.get_auto_state() != ida_auto.AU_NONE:
                     self.created.auto.add(ea)
                 self.before[ea] = size, ida_nalt.get_strid(ea), str(t), ida_nalt.is_userti(ea), comments
         return 0
 
 
-def _restore(ea, size, tid, t, user, comments, propagated):
+def _restore(ea, size, tid, t, user, comments, propagated, original, pending_refs):
     # Restore the original physical layout (which can use RVA fields)
     # separately from the semantic type. Never consume a new named item,
     # member annotation, typed object, reference target or adjacent object.
@@ -132,11 +172,23 @@ def _restore(ea, size, tid, t, user, comments, propagated):
         return False
     if _comments(ea, size) != comments:
         return False
+    refs = _outgoing(ea)
+    if original:
+        old, raw = original
+        if raw is None or raw != b.get_bytes(ea, size):
+            raise RuntimeError("Record bytes changed. Cannot safely replay data references")
+        for target, info in old.items():
+            if refs.setdefault(target, info) != info:
+                raise RuntimeError(f"Conflicting original data reference to {target:#x}")
     for pos in range(ea + 1, ea + size):
         f = b.get_flags(pos)
         if (b.has_user_name(f) or b.has_extra_cmts(f) or b.has_xref(f)
                 or ida_nalt.get_tinfo(ti.tinfo_t(), pos)):
             return False
+        if b.is_head(f):
+            for target, info in _outgoing(pos).items():
+                if info[0] != xr.dr_O or refs.setdefault(target, info) != info:
+                    raise RuntimeError(f"Cannot merge data reference at {pos:#x} to {target:#x}")
         if propagated:
             # Only analyzer-generated scalar fields and embedded strings.
             if not (b.is_tail(f) or b.is_unknown(f) or b.is_dword(f) or b.is_qword(f) or b.is_strlit(f)):
@@ -152,6 +204,8 @@ def _restore(ea, size, tid, t, user, comments, propagated):
     # partial result if either type or the original annotations cannot be read.
     ida_nalt.set_tinfo(ea, t)
     (ida_nalt.set_userti if user else ida_nalt.clr_userti)(ea)
+    if refs:
+        pending_refs[ea] = refs, b.get_bytes(ea, size)
     actual = ti.tinfo_t()
     return (b.get_item_size(ea) == size and ida_nalt.get_strid(ea) == tid
             and ida_nalt.get_tinfo(actual, ea) and actual.equals_to(t)
@@ -172,6 +226,7 @@ def protect_records(call):
     created.record_error = watch.record_error = record_error
     result = failure = propagation = None
     protected = 0
+    pending_refs = {}
     try:
         try:
             for hook in (watch, created):
@@ -238,7 +293,8 @@ def protect_records(call):
                         changed.append(dict(row, current_type=str(current),
                                             error="Original declaration replaced or physical size inconsistent"))
                     continue
-                row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto)
+                row["restored"] = _restore(ea, size, tid, current, user, comments, ea in created.auto,
+                                           watch.references.get(ea), pending_refs)
             except Exception as exc:
                 record_error(f"verify {ea:#x}", exc)
                 row = dict(addr=hex(ea), type=name, declared=size, physical=actual, restored=False, error=str(exc))
@@ -248,6 +304,36 @@ def protect_records(call):
                 protected = created.protect({int(row["addr"], 16) for row in changed if row["restored"]})
         except Exception as exc:
             record_error("protect", exc)
+    if pending_refs:
+        try:
+            if not ida_auto.auto_is_ok() and not (ida_auto.is_auto_enabled() and ida_auto.auto_wait()
+                                                  and ida_auto.auto_is_ok()):
+                raise RuntimeError("Reference propagation did not finish")
+            for row in changed:
+                ea = int(row["addr"], 16)
+                if not row["restored"]:
+                    continue
+                try:
+                    size, tid, name, user, comments = watch.before[ea]
+                    final = ti.tinfo_t()
+                    if (b.get_item_size(ea) != size or not b.is_struct(b.get_flags(ea))
+                            or ida_nalt.get_strid(ea) != tid or not ida_nalt.get_tinfo(final, ea)
+                            or str(final) != name or final.get_size() != size
+                            or ida_nalt.is_userti(ea) != user or _comments(ea, size) != comments):
+                        raise RuntimeError("Structure changed during reference propagation")
+                    if ea in pending_refs:
+                        refs, raw = pending_refs[ea]
+                        if raw is None or raw != b.get_bytes(ea, size):
+                            raise RuntimeError("Record bytes changed during reference propagation")
+                        _restore_refs(ea, refs)
+                        row["verified_drefs"] = len(refs)
+                except Exception as exc:
+                    row.update(restored=False, error=str(exc))
+        except Exception as exc:
+            record_error("verify references", exc)
+            for row in changed:
+                if int(row["addr"], 16) in pending_refs and row["restored"]:
+                    row.update(restored=False, error=str(exc))
     failed = [r for r in changed if not r["restored"]]
     report = dict(complete=not errors and propagation is None, affected=len(changed), mismatches=len(failed), protected=protected,
                   examples=(failed or changed)[:20])

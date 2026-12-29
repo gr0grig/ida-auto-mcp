@@ -1359,3 +1359,81 @@ print(repr(ida_bytes.get_cmt(ea, False)))"""
             if size != 68:
                 assert short["can_apply"] is False and short["warning"] == full["warning"]
         assert c.python(inspect) == before
+
+
+@pytest.mark.parametrize("scenario", ["head", "members", "user", "changed"])
+def test_guard_keeps_structure_offset_references(build, scenario, tmp_path):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("struct GuardOffsets { unsigned int flags, first, spare, second; };")
+        setup = """
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as na, ida_xref as xr, idautils, ida_auto
+records = list(range(0x30000000, 0x300000b0, 16))
+def targets(ea):
+    return [ea+0x800, ea+0x804]
+"""
+        setup += f"scenario = {scenario!r}\n"
+        c.python(setup + """
+import ida_segment
+assert ida_segment.add_segm(0, records[0], records[0]+0x1000, "offsets", "DATA")
+t=ti.tinfo_t()
+assert t.get_named_type(None, "GuardOffsets")
+for ea in records:
+    for off,dst in zip((4,12),targets(ea)):
+        b.put_dword(ea+off, dst)
+    assert b.create_struct(ea,16,t.get_tid())
+    na.set_tinfo(ea,t)
+assert ida_auto.auto_wait()
+for ea in records:
+    for dst in targets(ea):
+        assert xr.add_dref(ea,dst,xr.dr_O | (xr.XREF_USER if scenario=="user" else 0))
+""")
+        check = setup + """
+for ea in records:
+    assert b.get_item_size(ea)==16
+    t=ti.tinfo_t()
+    assert na.get_tinfo(t,ea) and t.get_size()==16
+    refs=[(x.to,bool(x.user)) for x in idautils.XrefsFrom(ea) if x.type==xr.dr_O]
+    assert sorted(refs)==[(dst, scenario=="user") for dst in targets(ea)],(hex(ea),refs)
+    for dst in targets(ea):
+        assert [x.frm for x in idautils.XrefsTo(dst) if x.type==xr.dr_O]==[ea]
+"""
+        c.python(check)
+        split = c.call_result("py_eval", code=setup + """
+for ea in records:
+    t=ti.tinfo_t()
+    assert na.get_tinfo(t,ea)
+    old=ida_auto.get_auto_state()
+    try:
+        if scenario=="members":
+            ida_auto.set_auto_state(ida_auto.AU_TYPE)
+        assert b.del_items(ea,b.DELIT_SIMPLE,16)
+        assert b.create_data(ea,b.FF_DWORD,4,-1)
+        if scenario=="members":
+            for off,dst in zip((4,12),targets(ea)):
+                assert b.create_data(ea+off,b.FF_DWORD,4,-1)
+                assert xr.add_dref(ea+off,dst,xr.dr_O)
+                assert dst in list(idautils.DataRefsFrom(ea+off))
+        if scenario=="changed":
+            b.put_dword(ea+4,0)
+        na.set_tinfo(ea,t)
+        assert b.get_item_size(ea)==4
+    finally:
+        if scenario=="members":
+            ida_auto.set_auto_state(old)
+""")
+        assert not split["stderr"], split
+        if scenario == "changed":
+            assert split["status"] == "integrity_failed" and split["data_integrity"]["mismatches"] == 11
+            assert "bytes changed" in split["data_integrity"]["examples"][0]["error"]
+            return
+        assert not split.get("error"), split
+        assert split["data_integrity"]["affected"] == 11
+        assert split["data_integrity"]["mismatches"] == 0
+        assert all(r["verified_drefs"] == 2 for r in split["data_integrity"]["examples"])
+        for _ in range(2):
+            assert c.call("analysis_wait", timeout_sec=60)["finished"]
+            c.python(check)
+        snapshot = tmp_path / "restored.i64"
+        assert c.call("idb_save", path=str(snapshot), verify_decompilation="sample", timeout_sec=120)["ok"]
+    with live_session(snapshot, load_exports=False) as copy:
+        copy.python(check)

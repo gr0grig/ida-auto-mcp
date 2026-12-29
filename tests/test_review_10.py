@@ -1270,3 +1270,20 @@ def test_truncated_global_preview_keeps_size_decision_at_tiny_limits():
     batch, = server._write_summary("set_type", [row] * 25, 1, "cache")
     assert batch["applied"] is False and batch["size_mismatches"] == 25
     assert batch["size_mismatch_indices"] == list(range(20))
+
+
+@pytest.mark.parametrize("failure", ["missing", "reverse", "conflict", "unmapped"])
+def test_structure_guard_does_not_trust_dref_write(failure):
+    refs = {32: (1, False)}
+    xr = Mock(XREF_USER=32, XREF_DATA=2)
+    xr.xrefblk_t.return_value.first_to.return_value = False
+    xr.add_dref.return_value = True
+    outgoing = Mock(side_effect=[{32: (2, True)} if failure == "conflict" else {},
+                                 {} if failure == "missing" else refs])
+    restore = _worker_function("data_guard.py", "_restore_refs", dict(
+        xr=xr, _outgoing=outgoing, b=Mock(is_mapped=Mock(return_value=failure != "unmapped"))))
+    with pytest.raises(RuntimeError, match={"missing": "Missing outgoing", "reverse": "Missing reverse",
+                                           "conflict": "Conflicting", "unmapped": "no longer mapped"}[failure]):
+        restore(16, refs)
+    if failure in ("conflict", "unmapped"):
+        xr.add_dref.assert_not_called()

@@ -48,3 +48,9 @@ The server tracks each forwarded request so cancellation reaches the correct ope
 - The server reads the [recovery guide](../src/ida_auto_mcp/recovery-guide.md) at startup. Clients can request [the same text in pages](tools.md#get_instructionsoffset0-size3500).
 - The [output cache](../src/ida_auto_mcp/cache.py) belongs to the central process. [Python contexts](../src/ida_auto_mcp/ida_mcp/api_python.py) belong to an open database in its worker. Reconnecting a client can preserve those contexts. Closing the database invalidates them. See [Tool Federation v1.6](.ssot/contracts/tool_contract.md#python-execution-contexts).
 - Changes persist through [database saves](tools.md#idb_saveinstance_id-path). For a separate backup or verification of saved annotations, follow the [session checklist](recovery-workflows.md#session-checklist).
+
+## Structure reference recovery (1.164)
+
+The [data guard](../src/ida_auto_mcp/ida_mcp/data_guard.py) snapshots outgoing data references to mapped addresses before a structure fragments. During guarded reconstruction it merges offset references from temporary scalar member heads into the restored structure head. It preserves reference kinds and user flags, waits for pending analysis, checks the record and reads both directions of each reference. Conflicting references or changed bytes cause an integrity failure. Successful examples report `verified_drefs`. This applies to records rebuilt during the current operation. It cannot infer references lost in an earlier session.
+
+The [headless regression](../tests/test_log_scenarios_live.py) exercises eleven 16-byte records with two references per record on IDA 9.2 and 9.5, including temporary offsets +4 and +12, repeated analysis, a saved snapshot and reopening.
