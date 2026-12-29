@@ -304,7 +304,20 @@ def test_switch_metadata(build):
                 f"import ida_nalt,json\ne=next(e for e in idautils.FuncItems({funcs['dispatch_id']}) if ida_nalt.get_switch_info(e));s=ida_nalt.get_switch_info(e)\nprint(json.dumps(dict(addr=hex(e),jumps=hex(s.jumps),count=s.ncases,start=hex(s.startea),default=hex(s.defjump),width=s.get_jtable_element_size())))"
             )
         )
-        assert c.call("set_switch", **args)["count"] == 10
+        original = c.call("set_switch", **args)
+        assert original["count"] == 10
+        # A partial table omits two real destinations. Reject it before undo
+        # creation, even when the caller explicitly requests replacement.
+        short = dict(args, count=1)
+        for preview in (True, False):
+            mismatch = c.call("set_switch", **short, preview=preview, replace=True)
+            assert not mismatch["applied"] and mismatch["blocked"]
+            assert mismatch["removed_count"] == 2 and mismatch["added_count"] == 0
+            assert set(mismatch["removed_targets"]) == set(original["targets"][1:3])
+            assert mismatch["added_targets"] == []
+            assert "undo_token" not in mismatch and "rolled_back" not in mismatch
+            assert c.call("set_switch", **args) == original
+        assert "blocked" not in original
         result = c.call("set_switch", **args, preview=False, replace=True)
         assert result["applied"] and result["rendered_cases"] == 10, result
         data = c.python("print(hex(idc.get_name_ea_simple('order')))")

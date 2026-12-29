@@ -7257,7 +7257,7 @@
   },
   {
     "name": "set_switch",
-    "description": "Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. Requires a matching fresh ctree switch and an undo point for apply.",
+    "description": "Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A destination mismatch returns blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Requires a matching fresh ctree switch and an undo point for apply.",
     "inputSchema": {
       "type": "object",
       "properties": {

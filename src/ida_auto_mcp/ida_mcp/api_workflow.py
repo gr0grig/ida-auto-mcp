@@ -2034,7 +2034,7 @@ def set_switch(
     preview: bool = True,
     replace: bool = False,
 ) -> dict:
-    """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. Requires a matching fresh ctree switch and an undo point for apply."""
+    """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A destination mismatch returns blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Requires a matching fresh ctree switch and an undo point for apply."""
     import ida_idp
     import ida_undo
     import ida_xref
@@ -2116,16 +2116,27 @@ def set_switch(
         targets=[hex(t) for t in decoded[:64]],
         indexed=bool(indices),
     )
+    if previous and not preview and not replace:
+        raise IDAError("Review existing metadata and pass replace=true")
+    if previous:
+        try:
+            current = set(_case_map(ea, previous).values())
+        except IDAError as exc:
+            return dict(result, blocked=True, reason=f"Existing switch cannot be compared: {exc}")
+        proposed = set(expected.values())
+        if current != proposed:
+            removed, added = current - proposed, proposed - current
+            return dict(result, blocked=True,
+                        reason="Existing case destinations differ. Review stale control-flow edges first.",
+                        removed_count=len(removed), added_count=len(added),
+                        removed_targets=[hex(x) for x in sorted(removed)[:16]],
+                        added_targets=[hex(x) for x in sorted(added)[:16]])
     if preview:
         return result
-    if previous and not replace:
-        raise IDAError("Review existing metadata and pass replace=true")
     token = "ida-auto-mcp-" + uuid.uuid4().hex
     if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
     try:
-        if previous and set(_case_map(ea, previous).values()) != set(expected.values()):
-            raise IDAError("Existing case destinations differ. Review stale control-flow edges first.")
         ida_nalt.set_switch_info(ea, si)
         ida_xref.create_switch_xrefs(ea, si)
         if not matches(ida_nalt.get_switch_info(ea)):
