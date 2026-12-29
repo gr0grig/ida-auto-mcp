@@ -1160,3 +1160,19 @@ def test_review_batch_shared_site(build):
             (0, "stale"), (1, "recorded"), (2, "duplicate")]
         record, = c.call("review_finding", action="list")["reviews"]
         assert record["note"] == "Проверено вручную" and record["related_addrs"] == [row["function"]]
+
+def test_raw_integer_union_address(build):
+    with live_session(build("decomp_scan")) as c:
+        c.declare("struct FieldRecord { int header; int id; short reserved; short flags; int pad; int value; };",
+                  "union RecordRef { unsigned int raw; FieldRecord *entry; };")
+        addr = c.exports["raw_record"]
+        c.types(raw_record="int __cdecl raw_record(RecordRef ref)")
+        code = c.code("raw_record")
+        rows = c.scan(addrs=[addr], kinds=["raw_fields"], verify_stability=True)
+        assert not rows['partial'] and not rows['unstable_functions']
+        assert "ref.raw" in code
+        assert any(row["subject"] == "ref.raw" and "[4, 10, 16]" in row["evidence"]
+                   for row in rows["findings"])
+        c.types(raw_record="int __cdecl raw_record(FieldRecord *record)")
+        assert "record->flags" in c.code("raw_record")
+        assert not c.scan(addrs=[addr], kinds=["raw_fields"], verify_stability=True)["findings"]

@@ -456,7 +456,7 @@ def _number(e):
     return n
 
 
-def _address(e):
+def _address(e, union_field=None):
     """Return the root, byte offset and whether the expression takes the root's address."""
     e = _bare(e)
     if e.op == hx.cot_ref:
@@ -469,13 +469,18 @@ def _address(e):
             base, n = index, _number(base)
         if n is None:
             return None  # varying index or multiple roots
-        part = _address(base)
+        part = _address(base, union_field)
         if part:
             root, off, by_ref = part
             delta = n * _scale(base.type)
             return root, (off - delta if e.op == hx.cot_sub else off + delta), by_ref
         return None
     root = _root(e)
+    # Only the access collector accepts a numeric union arm as a distinct
+    # address. Taking the address of the arm itself is a storage access.
+    if (union_field is not None and e.op == hx.cot_memref and e.type.is_integral()
+            and e.x.op == hx.cot_var and e.x.type.is_union()):
+        root = union_field(e)
     return (root, 0, False) if root else None
 
 
@@ -1253,6 +1258,7 @@ class Inspection:
         self.visible_remnants = visible_remnants
         self.rows = {}
         self.access = defaultdict(list)
+        self.union_addresses = {}
         self.prefix_arguments = {}
         self.base_calls = {}
         self.adjusted_calls = {}
@@ -1345,7 +1351,15 @@ class Inspection:
                 continue
             self.global_reference(expr, address, filtered=True)
 
+    def union_address(self, field):
+        name = _text(field, self.cf)
+        root = ("union_address", field.x.v.idx, name)
+        self.union_addresses[root] = (name, field.type)
+        return root
+
     def describe_root(self, root):
+        if root[0] == "union_address":
+            return self.union_addresses[root]
         if root[0] == "local":
             v = self.locals[root[1]]
             return v.name, v.type()
@@ -2221,7 +2235,8 @@ class Inspection:
                     status="remnant" if not mapped and e.obj_ea < 0x1000 else "review",
                 )
         elif op in (hx.cot_ptr, hx.cot_idx):
-            p = _address(e.x if op == hx.cot_ptr else e)
+            p = _address(e.x if op == hx.cot_ptr else e,
+                         self.union_address if 'raw_fields' in self.selected else None)
             if p:
                 root, off, by_ref = p
                 width = e.type.get_size()
