@@ -935,6 +935,18 @@ def get_type_by_name(type_name: str) -> ida_typeinf.tinfo_t:
         return tif
     if tif.get_named_type(None, type_name, ida_typeinf.BTF_UNION):
         return tif
+    # IDA prints function pointers with __spoils inside the parentheses,
+    # but its declarator parser can reject that exact spelling. Parse the
+    # equivalent named function, then construct the pointer in the SDK.
+    if "__spoils" in type_name:
+        match = re.fullmatch(
+            r"([^();]+?)\s*\(\s*(__\w+)\s+(__spoils\s*<[\w, \t]*>)"
+            r"\s*\*\s*(?:[A-Za-z_]\w*)?\s*\)\s*(\([^;]*\))\s*;?\s*", type_name)
+        if match:
+            ret, cc, spoils, args = match.groups()
+            fn = compat.SDK.parse_type(f"{ret} {cc} {spoils} mcp_callback{args};")
+            if fn and fn.is_func() and tif.create_ptr(fn):
+                return tif
     if tif := compat.SDK.type_info(type_name):
         return tif
 

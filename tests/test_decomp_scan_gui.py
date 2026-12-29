@@ -1028,6 +1028,24 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
 
+def test_callsite_spoils_pointer_roundtrip(build):
+    with live_session(build("decomp_callsite", "x64")) as c:
+        caller = c.exports["enum_caller"]
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({caller}) "
+                        "if idc.print_insn_mnem(e)=='call')))").strip()
+        for slot in ("", "slot"):
+            decl = f"int (__fastcall __spoils<rax,rcx,r10> *{slot})(int value)"
+            row, = c.call("set_type", edits=dict(kind="callsite", addr=site, ty=decl, preview=True))
+            # The direct target's prototype wins. Check both the successful
+            # pointer parse and the independent rejection by fresh pseudocode.
+            assert not row["ok"] and not row["applied"]
+            assert "Requested int __fastcall __spoils<rax,rcx,r10>(int value)" in row["error"]
+            assert "Effective int __fastcall(int value)" in row["error"]
+        bad, = c.call("set_type", edits=dict(kind="callsite", addr=site,
+                                             ty="int (__fastcall __spoils<bad_register> *)(int)", preview=True))
+        assert not bad["ok"]
+
+
 def test_callsite_reports_rendered_enum(build):
     with live_session(build("decomp_callsite")) as c:
         caller = c.exports["enum_caller"]
