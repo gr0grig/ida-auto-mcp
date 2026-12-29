@@ -231,6 +231,29 @@ def _bare(e):
     return e
 
 
+def _indexed_switch_gap(ea, selector, values):
+    """Compare rendered byte indices only with their own indirect jump table."""
+    if selector.op != hx.cot_idx or selector.type.get_size() != 1 or ea == BAD:
+        return
+    table = _bare(selector.x)
+    if table.op != hx.cot_obj or not table.type.is_array():
+        return
+    info = ida_nalt.get_switch_info(ea)
+    if not info or not info.flags & ida_nalt.SWI_INDIRECT or info.get_vtable_element_size() != 1:
+        return
+    offset = info.values - table.obj_ea
+    if not 0 <= offset < table.type.get_size():
+        return
+    slots = info.get_jtable_size()
+    if not 0 < slots <= 256:
+        return
+    outside = [value for value in values if value >= slots]
+    if outside:
+        return (f"Indexed switch has {len(outside)} of {len(values)} labels outside the recorded "
+                f"{slots} jump slots (first {outside[0]:#x}). Verify selector bytes and switch "
+                "metadata before assigning an enum.")
+
+
 def _shift_x87_arguments(pending, st0, delta):
     """Move the surviving incoming values to their new TOP-relative register numbers."""
     floating = [(reg, arg) for reg, arg in pending.items() if st0 <= reg < st0 + 8]
@@ -1589,6 +1612,9 @@ class Inspection:
                     {int(value) for case in switch.cases for value in case.values}
                 )
                 if len(values) >= 3:
+                    gap = _indexed_switch_gap(item.ea, selector, values)
+                    if gap:
+                        self.add("untyped_constant", item.ea, gap, subject="selector range")
                     number = hx.cnumber_t()
                     number.nf = switch.mvnf.nf
                     labels = []

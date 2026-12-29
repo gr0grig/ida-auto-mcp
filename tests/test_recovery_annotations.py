@@ -1060,3 +1060,48 @@ def test_constant_inspect_rejects_mixed_function_entries(build):
         reply = c.server.router.route_request("tools/call", {"name": "set_pseudocode_constant",
             "arguments": dict(addr=sites, action="inspect", instance_id=c.instance)})
         assert reply["isError"] and "one function" in str(reply), reply
+
+
+def test_indexed_byte_selector_domain(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        result = c.python("""
+from ida_auto_mcp.ida_mcp import api_decomp_scan as scan
+import ida_nalt as n, ida_hexrays as h, ida_typeinf as ti
+table_type = ti.tinfo_t()
+byte = ti.tinfo_t(ti.BTF_UINT8)
+assert table_type.create_array(byte, 121)
+table = h.cexpr_t()
+table.op, table.obj_ea, table.type = h.cot_obj, 0x5000, table_type
+selector = h.cexpr_t(h.cot_idx, table, h.cexpr_t())
+selector.type = byte
+si = n.switch_info_t()
+si.flags |= n.SWI_INDIRECT | n.SWI_SPARSE
+si.values, si.ncases, si.jcases = 0x5001, 95, 70
+base_flags = si.flags
+si.set_vtable_element_size(1)
+original = n.get_switch_info
+try:
+    n.get_switch_info = lambda ea: si
+    check = lambda: scan._indexed_switch_gap(0x2010, selector, values)
+    values = [i for i in range(86) if i != 67] + [89, 93, 94]
+    print(check())
+    si.values = 0x5079
+    assert check() is None
+    si.values = 0x5000
+    si.flags = base_flags
+    si.set_vtable_element_size(2)
+    assert si.get_vtable_element_size() == 2, si.get_vtable_element_size()
+    assert check() is None
+    si.flags = base_flags
+    si.set_vtable_element_size(1)
+    si.flags &= ~n.SWI_INDIRECT
+    assert check() is None
+    si.flags |= n.SWI_INDIRECT
+    values = list(range(70))
+    assert check() is None
+finally:
+    n.get_switch_info = original
+print("checked")
+""")
+        assert "19 of 88 labels outside the recorded 70 jump slots (first 0x46)" in result
+        assert result.endswith("checked")
