@@ -1011,10 +1011,12 @@ def restore():
         install()
 
 
-def _branch_locations(cf):
+def _branch_locations(cf, blocks=None):
     """Index direct assignments once. Keep duplicate sites ambiguous."""
     locations = {}
-    for block in _tree_items(cf)[1]:
+    if blocks is None:
+        blocks = _tree_items(cf)[1]
+    for block in blocks:
         for i, stmt in enumerate(block):
             if stmt.op != h.cit_expr or stmt.cexpr.op != h.cot_asg:
                 continue
@@ -1022,6 +1024,10 @@ def _branch_locations(cf):
             if a.x.op == h.cot_var and a.y.type.get_size() == a.x.type.get_size():
                 locations.setdefault((a.x.v.idx, a.ea), []).append((block, i))
     return locations
+
+
+def _branch_locations_from_statements(cf, statements):
+    return _branch_locations(cf, (item.cinsn.cblock for item in statements if item.op == h.cit_block))
 
 
 def _branch_uses(cf, idx, site, locations=None):

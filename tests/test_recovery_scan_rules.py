@@ -199,7 +199,33 @@ def test_same_expression_does_not_hide_different_factory_arguments(monkeypatch, 
     var = Obj(is_reg1=lambda:True,is_arg_var=False,get_reg1=lambda:1,width=8)
     cf = Obj(entry_ea=8,get_lvars=lambda:[var],
              treeitems=[expr(8, "factory(1)" if expected else "_errno()"),expr(16, second)])
-    assert bool(list(env["repeated_pointers"](cf))) == expected
+    renders = []
+    for item in cf.treeitems:
+        rhs = item.cexpr.y
+        render = rhs.print1
+        rhs.print1 = lambda cf, fn=render: renders.append(fn(cf)) or renders[-1]
+    run = env["repeated_pointers"]
+    assert bool(list(run(cf))) == expected
+    assert len(renders) == 2
+    renders.clear()
+    first, last = (item.cexpr for item in cf.treeitems)
+    assert not list(run(cf, [first]))
+    assert not list(run(cf, [first, first]))
+    var.is_arg_var = True
+    assert not list(run(cf))
+    var.is_arg_var = False
+    uses = env["_branch_uses"]
+    env["_branch_uses"] = lambda *args: None
+    assert not list(run(cf))
+    assert not renders
+    env["_branch_uses"] = lambda cf, idx, ea: uses() if ea > 16 else None
+    third = expr(24, "_errno()").cexpr
+    third.y = first.y
+    fourth = expr(32, "_errno()").cexpr
+    fourth.y = first.y
+    found = list(run(cf, [first, last, third, fourth]))
+    assert [r["site"] for r in found] == (["0x18", "0x20"] if expected else [])
+    assert len(renders) == 4
 
 
 def test_pointer_roles_preserve_cast_type_and_require_saved_result():
@@ -464,7 +490,7 @@ def test_branch_locations_scope_and_duplicate_sites():
     path = Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/ctree_repairs.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-            and node.name in {"_branch_locations", "_branch_uses"}]
+            and node.name in {"_branch_locations", "_branch_uses", "_branch_locations_from_statements"}]
     visits = []
 
     def statement(idx, width=8):
@@ -484,4 +510,11 @@ def test_branch_locations_scope_and_duplicate_sites():
     assert env["_branch_uses"](42, 2, 456, locations) is None
     assert visits == [42]
     assert env["_branch_uses"](43, 1, 123) is None
+    assert visits == [42, 43]
+    env["h"].cit_block = 4
+    statements = [Obj(op=1), Obj(op=4, cinsn=Obj(cblock=[statement(1), statement(2)])),
+                  Obj(op=4, cinsn=Obj(cblock=[statement(1), statement(2, 4)]))]
+    reused = env["_branch_locations_from_statements"](42, statements)
+    assert {key: len(rows) for key, rows in reused.items()} == {(1, 123): 2, (2, 123): 1}
+    assert env["_branch_uses"](42, 1, 123, reused) is None
     assert visits == [42, 43]

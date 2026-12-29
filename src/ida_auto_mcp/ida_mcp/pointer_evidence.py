@@ -124,66 +124,73 @@ def _aligned_allocation(found, width):
         return f"{alignment}-byte aligned allocation with original pointer saved at [-{width}]"
 
 
-def repeated_pointers(cf, assignment_exprs=None):
+def repeated_pointers(cf, assignment_exprs=None, statements=None):
     from .utils import local_id
 
     by_var = {}
-    sources = {}
-    assignments = {}
-    discriminators = set()
     if assignment_exprs is None:
         assignment_exprs = (item.cexpr for item in cf.treeitems if item.op == h.cot_asg)
     for a in assignment_exprs:
-        if a.x.op == h.cot_var and a.x.type.is_ptr() and a.ea != ida_idaapi.BADADDR:
-            by_var.setdefault(a.x.v.idx, []).append(a.ea)
-            # Compare entire sources, including factory arguments and casts.
-            # A common destination type alone can mask unrelated object roles.
-            import ida_lines
-            source = (ida_lines.tag_remove(a.y.print1(cf)), str(a.y.type))
-            # A narrow integer used as a switch discriminator can share
-            # the physical register with a subsequent full-width pointer.
-            # Exclude that discriminator only from the source comparison.
-            if (a.y.op == h.cot_cast and a.y.x.type.is_integral()
-                    and a.y.x.type.get_size() < a.x.type.get_size()
-                    and a.y.x.op == h.cot_cast and a.y.x.x.op == h.cot_sub
-                    and a.y.x.x.y.op == h.cot_num):
-                discriminators.add((a.x.v.idx, a.ea))
-                continue
-            sources.setdefault(a.x.v.idx, []).append(source)
-            assignments.setdefault(a.x.v.idx, []).append(a)
+        target = a.x
+        if target.op == h.cot_var and target.type.is_ptr() and a.ea != ida_idaapi.BADADDR:
+            by_var.setdefault(target.v.idx, []).append(a)
     # Hot reload retains the original native hooks until IDA exits.
     from . import ctree_repairs
     build_index = getattr(ctree_repairs, "_branch_locations", None)
     locations = None
-    for idx, sites in by_var.items():
-        var = cf.get_lvars()[idx]
-        if len(sites) < 2 or not var.is_reg1() or var.is_arg_var:
+    for idx, writes in by_var.items():
+        if len(writes) < 2:
             continue
-        values = sources.get(idx, ())
-        same = len(values) >= 2 and len(set(values)) == 1
-        indexed = False
-        if not same and len(values) == len(sites):
-            roles = {_indexed_role(a.y) for a in assignments[idx]}
-            if None not in roles and len({key for _, key in roles}) == 1:
-                indexed = {mode for mode, _ in roles} in ({"index"}, {"start", "step"})
-        for site in sorted(set(sites))[1:]:
+        sites = sorted({a.ea for a in writes})[1:]
+        if not sites:
+            continue
+        var = cf.get_lvars()[idx]
+        if not var.is_reg1() or var.is_arg_var:
+            continue
+        # Source rendering crosses the IDA boundary. Only compare sources
+        # when a later site actually has branch uses. Preserve duplicate
+        # writes in the comparison even though sites are visited once.
+        values = None
+        for site in sites:
             if build_index is None:
                 found = _branch_uses(cf, idx, site)
             else:
                 if locations is None:
-                    locations = build_index(cf)
+                    indexed_blocks = getattr(ctree_repairs, "_branch_locations_from_statements", None)
+                    locations = (indexed_blocks(cf, statements) if statements is not None and indexed_blocks
+                                 else build_index(cf))
                 found = _branch_uses(cf, idx, site, locations)
             if found:
+                if values is None:
+                    import ida_lines
+                    values, assignments, discriminators = [], [], set()
+                    for a in writes:
+                        rhs = a.y
+                        # Narrow switch discriminators may reuse the pointer register.
+                        if (rhs.op == h.cot_cast and rhs.x.type.is_integral()
+                                and rhs.x.type.get_size() < a.x.type.get_size()
+                                and rhs.x.op == h.cot_cast and rhs.x.x.op == h.cot_sub
+                                and rhs.x.x.y.op == h.cot_num):
+                            discriminators.add(a.ea)
+                            continue
+                        values.append((ida_lines.tag_remove(rhs.print1(cf)), str(rhs.type)))
+                        assignments.append(a)
+                    same = len(values) >= 2 and len(set(values)) == 1
+                    indexed = False
+                    if not same and not discriminators:
+                        roles = {_indexed_role(a.y) for a in assignments}
+                        if None not in roles and len({key for _, key in roles}) == 1:
+                            indexed = {mode for mode, _ in roles} in ({"index"}, {"start", "step"})
                 from .recovery_evidence import block_copy_offsets
                 reg = h.get_mreg_name(var.get_reg1(), var.width)
                 copy_offsets = block_copy_offsets(site, reg)
-                if not copy_offsets and (idx, site) not in discriminators and same:
+                if not copy_offsets and site not in discriminators and same:
                     continue
                 role = None
-                if not copy_offsets and len(values) == len(sites):
+                if not copy_offsets and not discriminators:
                     if indexed:
                         role = "Indexed accesses to the same collection"
-                    elif _tail_link(cf, assignments[idx], found, idx):
+                    elif _tail_link(cf, assignments, found, idx):
                         role = "Tail link and owner update use the same node"
                     elif len(found[2]) == 1 and found[2][0][1] == -var.width:
                         role = _aligned_allocation(found, var.width)
