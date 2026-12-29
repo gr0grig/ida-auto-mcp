@@ -73,9 +73,18 @@ def _save_batch(records, *, replaced=None):
     blocks = []
     normalized = records.copy()
     keys = list(records)
-    for start in range(0, len(keys), 128):
-        chunk = keys[start:start + 128]
-        index = len(blocks)
+    chunks = None
+    if saved and replaced == set():
+        # Deleting one ID must not shift the boundaries of every later block.
+        # Keep the original indices even if a whole block disappears.
+        kept = [[k for k in chunk if k in records] for chunk, _ in saved[2]]
+        if [k for chunk in kept for k in chunk] == keys:
+            chunks = kept
+    if chunks is None:
+        chunks = (keys[start:start + 128] for start in range(0, len(keys), 128))
+    for index, chunk in enumerate(chunks):
+        if not chunk:
+            continue
         if (saved and index < len(saved[2]) and saved[2][index][0] == chunk
                 and all(records[key] is old[key] for key in chunk)):
             blocks.append(saved[2][index])
@@ -564,7 +573,7 @@ def review_finding(
         if review_id not in records:
             raise IDAError("Unknown review ID")
         del records[review_id]
-        _save(records)
+        _save_batch(records, replaced=set())
         return {"forgotten": review_id}
     if action != "record":
         raise IDAError("Expected record, list, audit_ids, reconfirm or forget")
@@ -1007,7 +1016,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                 raise IDAError(f"Unknown review ID at index {i}. Nothing removed.")
         for key in forget:
             del records[key]
-        _save(records)
+        _save_batch(records, replaced=set())
         if _records() != records:
             raise IDAError("Review deletion readback failed. Verify saved reviews before retrying.")
         return dict(forgotten=len(forget), remaining=len(records))

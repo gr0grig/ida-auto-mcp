@@ -2337,3 +2337,25 @@ def test_review_id_same_site(build, tmp_path):
         brief = c.call("review_batch", function_items=items, partial=True, max_output_chars=256)
         assert brief["skipped_ranges"] == {
             "stale": [[497, 498]], "duplicate": [[len(requests), 496], [499, 499]]}
+
+
+def test_review_batch_forget_blocks(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1", 0, True)
+data = {f"{i:032x}": {"note": "Пример 🔎", "related": [i]} for i in range(1024)}
+assert node.setblob(json.dumps(data).encode(), 0, "R")
+node.altset(0, 1)
+""")
+        assert c.call("review_finding", action="forget", review_id="0"*32)["forgotten"] == "0"*32
+        ids = [f"{i:032x}" for i in [3, *range(129, 257), 765]]
+        assert c.call("review_batch", forget=ids) == dict(forgotten=130, remaining=893)
+        assert c.call("review_batch", forget=[f"{999:032x}"])["remaining"] == 892
+        c.python("""
+import ida_netnode as nn, json
+disk = json.loads(nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R"))
+expected = {f"{i:032x}": {"note": "Пример 🔎", "related": [i]} for i in range(1024)
+            if i not in (0, 3, 765, 999) and not 129 <= i <= 256}
+assert list(disk.items()) == list(expected.items())
+""")

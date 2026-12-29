@@ -1424,6 +1424,16 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
         data[str(i)] = {"note": f"changed {i}", "related": [0x1000+i]}
         check(data)
     data = read()
+    from unittest.mock import patch
+    for i in [3, *range(128, 256), 765]:
+        del data[str(i)]
+    expected = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    with patch.object(json, "dumps", wraps=json.dumps) as dumps:
+        save(data, replaced=set())
+        assert dumps.call_count == 2
+    assert state[0] == expected and read() == json.loads(expected)
+    assert all(block.obj is state[0] for _, block in decode.saved[2])
+    data = read()
     del data["120"]
     check(data)
     data = read()
@@ -1436,7 +1446,6 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
     data = read()
     data["256"] = {"note": "Новое", "shape": (1, 2), "related": [42]}
     expected = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    from unittest.mock import patch
     with patch.object(json, "loads", wraps=json.loads) as loads:
         save(data, replaced={"256"})
         assert loads.call_count == 1
