@@ -2555,3 +2555,59 @@ assert "pointer" in row["evidence"] and "__int64" in row["evidence"]
 print("verified")
 """)
         assert "verified" in result
+
+
+def test_global_array_over_strings(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes as b, ida_segment, ida_nalt as na, ida_xref as xr, idautils
+ea = 0x30000000
+assert ida_segment.add_segm(0, ea, ea+4096, "array_strings", "DATA")
+b.put_bytes(ea, b"A\\0\\0\\0B\\0\\0\\0NEXT")
+for off in (0, 4):
+    assert b.create_strlit(ea+off, 2, na.STRTYPE_C)
+    assert b.create_word(ea+off+2, 2)
+assert b.create_dword(ea+8, 4)
+assert b.create_dword(ea+16, 4)
+assert xr.add_dref(ea+16,ea,xr.dr_O | xr.XREF_USER)
+""")
+        addr = "0x30000000"
+        edit = dict(kind="global", addr=addr, ty="const unsigned int[2]", expected_size=8)
+        preview, = c.call("set_type", edits=dict(edit, preview=True))
+        result, = c.call("set_type", edits=edit)
+        assert not result["ok"] and result.get("applied") is False, result
+        assert preview["size_matches"] and preview["can_apply"] is False
+        assert "define_records" in preview["warning"] and "define_records" in result["error"]
+        c.python("""
+import ida_bytes as b, ida_nalt as na
+ea = 0x30000000
+assert not na.has_ti(ea)
+assert all(b.get_item_size(ea+i)==2 for i in (0,2,4,6))
+assert all(b.is_strlit(b.get_flags(ea+i)) for i in (0,4))
+""")
+        same, = c.call("set_type", edits=dict(edit, ty="char[2]", expected_size=2, preview=True))
+        assert same["size_matches"] and same.get("can_apply", True)
+        options = dict(addr=addr, ty="const unsigned int[2]")
+        c.python("import ida_bytes as b\nassert b.set_cmt(0x30000004, 'keep', False)")
+        blocked = c.call("define_records", preview=False, **options)
+        assert not blocked["applied"] and blocked["blocked_count"]
+        c.python("import ida_bytes as b\nassert b.get_cmt(0x30000004, False)=='keep'\nassert b.set_cmt(0x30000004, '', False)")
+        assert not c.call("define_records", **options)["blocked_count"]
+        change = c.call("define_records", preview=False, **options)
+        assert change["applied"], change
+        c.python("""
+import ida_bytes as b, idautils, ida_nalt as na, ida_typeinf as ti
+ea = 0x30000000
+t = ti.tinfo_t()
+assert b.get_item_size(ea)==8 and na.get_tinfo(t,ea) and t.get_array_nelems()==2
+assert b.get_item_size(ea+8)==4 and b.get_bytes(ea,12)==b"A\\0\\0\\0B\\0\\0\\0NEXT"
+assert list(idautils.DataRefsTo(ea))==[ea+16]
+""")
+        assert c.call("undo_annotations", undo_token=change["undo_token"])["rolled_back"]
+        c.python("""
+import ida_bytes as b, idautils
+ea = 0x30000000
+assert all(b.get_item_size(ea+i)==2 for i in (0,2,4,6))
+assert all(b.is_strlit(b.get_flags(ea+i)) for i in (0,4))
+assert list(idautils.DataRefsTo(ea))==[ea+16]
+""")

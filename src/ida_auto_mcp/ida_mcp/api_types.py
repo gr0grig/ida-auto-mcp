@@ -2902,6 +2902,15 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     reason = (f"Existing flexible structure {layout['type']} at {ea:#x} has a "
                               f"{layout['header_size']}-byte header and {layout['physical']}-byte extent. "
                               "A different declaration could detach its layout or remove the original name.")
+                # Applying an array over a shorter string can succeed in
+                # IDA while the string stays intact with an oversized type.
+                # Physical reconstruction is a separate, undoable operation.
+                if (not blocked and tif.is_array() and ida_bytes.is_strlit(ida_bytes.get_flags(ea))
+                        and tif.get_size() > ida_bytes.get_item_size(ea)):
+                    blocked = True
+                    layout = {"type": "string", "physical": ida_bytes.get_item_size(ea)}
+                    reason = (f"Array extends beyond the string at {ea:#x}. "
+                              "Preview define_records with the same addr and ty before rebuilding the data items.")
                 if edit.get("preview"):
                     preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
                     if "expected_size" in edit:

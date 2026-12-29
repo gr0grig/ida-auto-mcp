@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.248
+Version: v1.249
 
 [list_locals](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `local_ids` for 1–100 distinct locators with default pagination settings. It searches all current bindings after fresh decompilation. The result contains full rows for unique matches in request order, the original function-wide `position`, function-wide `total`, `missing` and `ambiguous` ID lists and a null `next_offset`. Do not reuse stale positions after splitting or merging stack slots. See the [split regression test](../../../tests/test_log_scenarios_live.py).
 
