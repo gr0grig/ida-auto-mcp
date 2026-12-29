@@ -589,6 +589,7 @@ def list_locals(
     offset: Annotated[int, "First variable index"] = 0,
     count: Annotated[int, "Maximum variables per page"] = 100,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
+    local_ids: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Resolve distinct local IDs in request order across the whole function. Keep offset and count at defaults. Check missing and ambiguous IDs before editing."] = None,
 ) -> dict:
     """List locals and arguments from a fresh Hex-Rays decompilation.
 
@@ -599,19 +600,38 @@ def list_locals(
     """
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
+    if local_ids is not None:
+        if offset != 0 or count != 100:
+            raise IDAError("Use local_ids without pagination")
+        if (not isinstance(local_ids, list) or not 1 <= len(local_ids) <= 100
+                or any(not isinstance(k, str) or not k.strip() for k in local_ids)
+                or len(local_ids) != len(set(local_ids))):
+            raise IDAError("Expected 1..100 distinct nonempty local IDs")
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
     from .local_names import name_info
     origins = name_info(cf)
     vars_ = cf.get_lvars()
     end = min(len(vars_), offset + count)
+    positions = range(offset, end)
+    diagnostics = {}
+    if local_ids is not None:
+        matches = {k: [] for k in local_ids}
+        for i, var in enumerate(vars_):
+            key = local_id(cf.entry_ea, var)
+            if key in matches:
+                matches[key].append(i)
+        positions = [indices[0] for indices in matches.values() if len(indices) == 1]
+        diagnostics = dict(missing=[k for k, indices in matches.items() if not indices],
+                           ambiguous=[k for k, indices in matches.items() if len(indices) > 1])
+        end = len(vars_)
     rows = []
     visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == ida_hexrays.cot_var}
-    for i in range(offset, end):
+    for i in positions:
         var = vars_[i]
         rows.append(dict(_local_row(cf.entry_ea, var), **origins[i], position=i, visible=bool(var.is_arg_var or i in visible)))
     return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
-            "next_offset": end if end < len(vars_) else None}
+            "next_offset": end if end < len(vars_) else None, **diagnostics}
 
 
 def _stack_use_page(cf, location, offset, limit, summarize=False, *, detailed=False):

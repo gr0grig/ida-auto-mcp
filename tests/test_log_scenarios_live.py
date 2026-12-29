@@ -1837,6 +1837,15 @@ ida_auto.auto_wait()
         assert applied.get("inferred_changes") == preview.get("inferred_changes")
         assert applied["new"]["split_at"] == args["at"] and len(slots()) == 2
         assert c.call("split_stack_local", **args)["already_split"]
+        after = slots()
+        ids = [row["local_id"] for row in reversed(after)]
+        exact = c.call("list_locals", addr=addr, local_ids=[ids[0], "stale", ids[1]])
+        assert exact["locals"] == after[::-1] and exact["next_offset"] is None
+        assert exact["missing"] == ["stale"] and not exact["ambiguous"]
+        assert exact["total"] == c.call("list_locals", addr=addr)["total"]
+        for invalid in [dict(local_ids=ids*2), dict(local_ids=[" "]), dict(local_ids=ids, count=1)]:
+            with pytest.raises(AssertionError):
+                c.call("list_locals", addr=addr, **invalid)
 
 
 def test_review_batch_mixed_retry_reuses_verified_block(build):

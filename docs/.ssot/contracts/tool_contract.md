@@ -1,7 +1,9 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.241
+Version: v1.242
+
+[list_locals](../../../src/ida_auto_mcp/ida_mcp/api_types.py) accepts `local_ids` for 1–100 distinct locators with default pagination settings. It searches all current bindings after fresh decompilation. The result contains full rows for unique matches in request order, the original function-wide `position`, function-wide `total`, `missing` and `ambiguous` ID lists and a null `next_offset`. Do not reuse stale positions after splitting or merging stack slots. See the [split regression test](../../../tests/test_log_scenarios_live.py).
 
 [decomp_scan](../../../src/ida_auto_mcp/ida_mcp/api_decomp_scan.py) accepts `include_local_ids=true` to attach the current `local_id` to `local_name` and `argument_name` findings. Keep the option fixed across pages. Local ordinals can shift after edits. Use the ID as `expected_local_id` in rename or `local_id` in set_type. [review_batch](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) checks a supplied local ID against the fresh binding in addition to the existing selectors. Rescan if it is stale. The ID is optional and does not change saved review keys. See [live tests](../../../tests/test_log_scenarios_live.py).
 

@@ -4683,6 +4683,22 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900)"
+        },
+        "local_ids": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Resolve distinct local IDs in request order across the whole function. Keep offset and count at defaults. Check missing and ambiguous IDs before editing."
         }
       },
       "required": [
