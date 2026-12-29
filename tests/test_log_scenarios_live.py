@@ -2726,3 +2726,21 @@ for addr in (0x30000000,0x30000008,0x30000010):
         single, = c.call("set_type", edits=dict(edit, ty="OriginalElement", expected_size=8, preview=True))
         assert single["size_matches"] and single.get("can_apply", True)
         assert before == c.python(inspect)
+
+
+def test_switch_case_width_aliases(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        result = c.python("""
+from ida_auto_mcp.ida_mcp.api_decomp_scan import _switch_values
+labels = [3, 15, 43, 49, 131, 139, 193, 235, 0xffffffffffffffeb]
+values, warning = _switch_values(labels, 1)
+assert values == labels[:-1] and "9 raw case values but 8 distinct" in warning
+assert "0xeb and 0xffffffffffffffeb" in warning
+assert _switch_values(labels, 8) == (labels, None)
+assert _switch_values([0xeb, 0x1eb], 2) == ([0xeb, 0x1eb], None)
+assert _switch_values([-1, 0xffff], 2)[0] == [-1]
+assert _switch_values([0, 0x100000000], 4)[0] == [0]
+assert _switch_values(labels, 0) == (labels, None)
+print("verified")
+""")
+        assert result == "verified"

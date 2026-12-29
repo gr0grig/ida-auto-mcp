@@ -232,6 +232,27 @@ def _bare(e):
     return e
 
 
+def _switch_values(values, width):
+    """Keep Hex-Rays formatting for unique labels and flag aliases at selector width."""
+    if width not in (1, 2, 4, 8) or len(values) < 2:
+        return values, None
+    mask = (1 << (8 * width)) - 1
+    if 0 <= values[0] and values[-1] <= mask:
+        return values, None
+    representatives = {}
+    examples = []
+    for raw in values:
+        key = raw & mask
+        first = representatives.setdefault(key, raw)
+        if first != raw and len(examples) < 4:
+            examples.append(f"{first:#x} and {raw:#x} both select {key:#x}")
+    if not examples:
+        return values, None
+    evidence = (f"Switch has {len(values)} raw case values but {len(representatives)} distinct "
+                f"values at {width * 8} bits. Check the original branches. " + ", ".join(examples))
+    return list(representatives.values()), evidence
+
+
 def _indexed_switch_gap(ea, selector, values):
     """Compare rendered byte indices only with their own indirect jump table."""
     if selector.op != hx.cot_idx or selector.type.get_size() != 1 or ea == BAD:
@@ -1614,8 +1635,12 @@ class Inspection:
                 values = sorted(
                     {int(value) for case in switch.cases for value in case.values}
                 )
-                if len(values) >= 3:
-                    gap = _indexed_switch_gap(item.ea, selector, values)
+                raw_values = values
+                values, aliases = _switch_values(raw_values, switch.expr.type.get_size())
+                if aliases:
+                    self.add("untyped_constant", item.ea, aliases, subject="case aliases")
+                if len(raw_values) >= 3:
+                    gap = _indexed_switch_gap(item.ea, selector, raw_values)
                     if gap:
                         self.add("untyped_constant", item.ea, gap, subject="selector range")
                     number = hx.cnumber_t()
