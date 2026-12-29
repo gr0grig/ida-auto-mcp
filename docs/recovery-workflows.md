@@ -295,6 +295,8 @@ several locals. The call must pass its address or array followed by a constant
 count (3..65536) and compare its return value with that count for equality
 or inequality. The initial local must be smaller than the count. At least
 two distinct interior offsets must have stack references at higher instruction
-addresses. This is a review candidate. Check the actual units, control flow,
+addresses. A single interior offset also qualifies when two adjacent arrays
+span the exact count and a second checked call at a higher instruction address
+uses the second array within its bounds. This is a review candidate. Check the actual units, control flow,
 field widths and stack bounds before applying a structure. The evidence shows
 up to twelve offsets. Rescan the function after applying the type.

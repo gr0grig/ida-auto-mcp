@@ -2483,3 +2483,44 @@ __declspec(dllexport) int mismatch(Transfer cb) {
             c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
                                          variable=local["name"], ty=f"Transfer{count}"))
             assert not scan()
+
+
+def test_raw_fields_adjacent_transfer_arrays(build, tmp_path):
+    source = tmp_path / "adjacent.c"
+    source.write_text("""
+typedef int (*Transfer)(void *, void *, unsigned int, unsigned int);
+__declspec(dllexport) int fixture(Transfer cb) {
+    struct { unsigned char data[256]; unsigned __int64 end; } record;
+    if (cb(&record.end, record.data, 16, 0) != 16) return 0;
+    if (cb(0, record.data, 256, 1) != 256) return 0;
+    return cb(0, record.data + 7, 6, 2) == 6;
+}
+__declspec(dllexport) int unchecked(Transfer cb) {
+    struct { unsigned char data[256]; unsigned __int64 end; } record;
+    if (cb(&record.end, record.data, 256, 1) != 256) return 0;
+    return cb(0, record.data + 7, 6, 2) == 1;
+}
+__declspec(dllexport) int shortRead(Transfer cb) {
+    struct { unsigned char data[256]; unsigned __int64 end; } record;
+    if (cb(&record.end, record.data, 255, 1) != 255) return 0;
+    return cb(0, record.data + 7, 6, 2) == 6;
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        addr = c.exports["fixture"]
+        c.types(fixture="int fixture(int (*cb)(void *, void *, unsigned int, unsigned int))")
+        def hits(target=addr):
+            result = c.scan(addrs=target, kinds="raw_fields", verify_stability=True)
+            assert not result["errors"] and not result["unstable_functions"]
+            return [x for x in result["findings"] if "split stack record" in x["evidence"]]
+        for name in ("fixture", "unchecked", "shortRead"):
+            code = c.code(name)
+            assert "[7]" in code and "[249]" in code
+            if name != "fixture":
+                assert not hits(c.exports[name])
+        row, = hits()
+        assert "256 bytes" in row["evidence"] and "[7]" in row["evidence"]
+        local = c.call("list_locals", addr=addr, max_output_chars=0)["locals"][int(row["subject"].split()[1])]
+        c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
+                                      variable=local["name"], ty="unsigned __int8[256]"))
+        assert not hits()
