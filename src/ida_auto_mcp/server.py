@@ -311,7 +311,8 @@ def _write_summary(name, value, limit, cache_id):
             if row.get("applied") is False and "requested_size" in row and "items" in row:
                 previews[i] = {k: row[k] for k in (
                     "applied", "physical_size", "declared_size", "requested_size",
-                    "expected_size", "size_matches", "can_apply", "warning", "next_offset"
+                    "expected_size", "size_matches", "type_matches", "current_type", "requested_type",
+                    "can_apply", "warning", "next_offset"
                 ) if k in row}
                 item.update(previews[i])
             if "local_comparison" in row:
@@ -357,12 +358,15 @@ def _write_summary(name, value, limit, cache_id):
                     if len(rows) == 1:
                         summary[0].update(previews[0])
                     else:
-                        blocked = [i for i, p in previews.items() if p.get("can_apply") is False]
+                        blocked = [i for i, p in previews.items() if p.get("size_matches") is False]
+                        stale = [i for i, p in previews.items() if p.get("type_matches") is False]
                         summary[0]["global_previews"] = len(previews)
                         if len(previews) == len(rows):
                             summary[0]["applied"] = False
                         if blocked:
                             summary[0].update(size_mismatches=len(blocked), size_mismatch_indices=blocked[:20])
+                        if stale:
+                            summary[0].update(type_mismatches=len(stale), type_mismatch_indices=stale[:20])
         return {"result": summary} if isinstance(value, dict) else summary
     if not isinstance(value, dict):
         return None

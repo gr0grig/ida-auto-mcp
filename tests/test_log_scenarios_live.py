@@ -1860,3 +1860,36 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
                 assert decision["current"][0]["evidence"] == rows[i]["evidence"]
         assert not any(r.get("review_state") for r in c.scan(
             addrs=addr, kinds="argument_name", include_reviewed=True)["findings"])
+
+
+def test_global_expected_type_same_size_change(build):
+    with live_session(build("decomp_callsite", architecture="x64")) as c:
+        c.declare("struct SourceRow { unsigned int value; };", "struct TargetRow { unsigned int value; };")
+        c.python("""
+import ida_bytes, ida_segment
+ea = 0x30000000
+assert ida_segment.add_segm(0, ea, ea + 0x1000, "table", "DATA")
+assert ida_bytes.create_data(ea, ida_bytes.FF_QWORD, 8, -1)
+assert ida_bytes.set_cmt(ea, "Comment " + "x" * 2000, False)
+""")
+        def edit(**kwargs):
+            row, = c.call("set_type", edits=[dict(kind="global", addr="0x30000000", **kwargs)],
+                          max_output_chars=512)
+            return row
+        before = edit(ty="SourceRow *", expected_type="", preview=True)
+        assert before["type_matches"] and before["current_type"] == ""
+        assert edit(ty="SourceRow *", expected_type="")["ok"]
+        stale = dict(ty="TargetRow *", expected_type="TargetRow *", expected_size=8)
+        preview = edit(**stale, preview=True)
+        assert preview["truncated"] and preview["current_type"] == "SourceRow *"
+        assert preview["requested_type"] == "TargetRow *" and preview["size_matches"]
+        assert not preview["type_matches"] and not preview["can_apply"]
+        both = edit(**dict(stale, expected_size=4), preview=True)
+        assert not both["size_matches"] and not both["type_matches"]
+        assert "expected_size" in both["warning"] and "expected_type" in both["warning"]
+        rejected = edit(**stale)
+        assert not rejected["ok"] and not rejected["applied"] and rejected["observed_type"] == "SourceRow *"
+        assert not edit(ty="TargetRow *", expected_type="")["ok"]
+        assert edit(ty="TargetRow *", preview=True)["current_type"] == "SourceRow *"
+        assert edit(ty="TargetRow *", expected_type=preview["current_type"], expected_size=8)["ok"]
+        assert edit(ty="SourceRow *", preview=True)["current_type"] == "TargetRow *"

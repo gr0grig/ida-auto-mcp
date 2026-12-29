@@ -1275,6 +1275,10 @@ def test_truncated_global_preview_keeps_size_decision_at_tiny_limits():
     batch, = server._write_summary("set_type", [row] * 25, 1, "cache")
     assert batch["applied"] is False and batch["size_mismatches"] == 25
     assert batch["size_mismatch_indices"] == list(range(20))
+    stale = dict(row, type_matches=False, size_matches=True, current_type="Row *", requested_type="Other *")
+    combined, = server._write_summary("set_type", [row, stale, dict(row, type_matches=False)], 1, "cache")
+    assert combined["size_mismatch_indices"] == [0, 2] and combined["size_mismatches"] == 2
+    assert combined["type_mismatch_indices"] == [1, 2] and combined["type_mismatches"] == 2
 
 
 @pytest.mark.parametrize("failure", ["missing", "reverse", "conflict", "unmapped"])

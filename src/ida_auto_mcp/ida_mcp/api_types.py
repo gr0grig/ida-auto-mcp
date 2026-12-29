@@ -2133,6 +2133,7 @@ def _global_resize_preview(ea, tif, offset):
         items.append(row)
     return {"ok": True, "applied": False, "addr": hex(ea), "physical_size": physical,
             "declared_size": declared.get_size() if has_type else None, "requested_size": size,
+            "current_type": str(declared) if has_type else "", "requested_type": str(tif),
             "items": items, "next_offset": stop if stop < extent else None}
 
 
@@ -2454,7 +2455,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
     Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). A unique local_id with a stale variable name and no other location selectors also returns observed_name and rejects the edit. These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.
-    For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
+    For globals expected_size checks the proposed type in bytes. Optional expected_type checks the current stored type exactly (empty string for no stored type). Preview returns current_type, requested_type and, for supplied guards, type_matches and size_matches without writing. Either mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
@@ -2823,18 +2824,30 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 if head != ea:
                     raise ValueError(f"{ea:#x} is inside the item starting at {head:#x}")
                 current_type = ida_typeinf.tinfo_t()
-                if ida_nalt.get_tinfo(current_type, ea) and current_type.is_func():
+                has_type = ida_nalt.get_tinfo(current_type, ea)
+                if has_type and current_type.is_func():
                     raise ValueError(f"{ea:#x} has a function declaration; use kind=function")
 
                 tif = get_type_by_name(edit["ty"])
                 mismatch = "expected_size" in edit and edit["expected_size"] != tif.get_size()
+                observed = str(current_type) if has_type else ""
+                stale = "expected_type" in edit and edit["expected_type"] != observed
                 if edit.get("preview"):
                     preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
                     if "expected_size" in edit:
                         preview.update(expected_size=edit["expected_size"], size_matches=not mismatch)
                         if mismatch:
                             preview.update(can_apply=False, warning="expected_size must match the proposed type size")
+                    if "expected_type" in edit:
+                        preview["type_matches"] = edit["expected_type"] == preview["current_type"]
+                        if not preview["type_matches"]:
+                            preview.update(can_apply=False, warning=(preview.get("warning", "") +
+                                           " Stale expected_type. Refresh the global preview.").strip())
                     results.append(preview)
+                    continue
+                if stale:
+                    results.append(dict(edit=edit, ok=False, applied=False, observed_type=observed,
+                                        error="Stale expected_type. Refresh the global preview."))
                     continue
                 if mismatch:
                     raise ValueError(f"Expected {edit['expected_size']} bytes but {tif} occupies {tif.get_size()}")

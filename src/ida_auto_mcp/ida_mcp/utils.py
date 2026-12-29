@@ -270,7 +270,7 @@ class TypeEdit(TypedDict, total=False):
     local_id: Annotated[str, "Definition and storage identifier returned by list_locals"]
     struct: Annotated[str, "Named structure for kind=field"]
     field: Annotated[str, "Direct member name for kind=field"]
-    expected_type: Annotated[str, "Exact current member type from ida://struct/{name} or local type from list_locals"]
+    expected_type: Annotated[str, "Exact current member type from ida://struct/{name}, local type from list_locals or global current_type from preview (empty string for no stored type)"]
     preview: Annotated[bool, "Preview a field layout, global resize, function-only preflight or local-only batch without retaining changes"]
     offset: Annotated[int, "Global preview byte offset from the data item start; follow next_offset"]
     allow_resize: Annotated[bool, "Allow a change of member width. The record size stays protected unless keep_size=false."]
