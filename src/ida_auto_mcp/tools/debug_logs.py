@@ -92,7 +92,7 @@ def _save_integrity(response):
     summary = {}
     integrity = body.get("data_integrity")
     if isinstance(integrity, dict):
-        for key in ("checked", "mismatches"):
+        for key in ("checked", "mismatches", "explained", "unresolved"):
             if type(integrity.get(key)) is int:
                 summary[key] = integrity[key]
         if type(integrity.get("complete")) is bool:
@@ -638,6 +638,8 @@ class DebugLogs:
                                 checks = _save_integrity(response)
                                 if checks:
                                     row["save_integrity"] = checks
+                                    if checks.get("warning"):
+                                        row["warning"] = True
                             if level == "full":
                                 row["payload"] = _client_frame(response, conn.get("prefix"))
                             else:

@@ -310,6 +310,15 @@ def _write_summary(name, value, limit, cache_id):
                                      "rolled_back_by", "applied", "applied_count", "operation_id") if k in row}
         if row.get("integrity_warning"):
             item["integrity_warning"] = row["integrity_warning"]
+        if name == "idb_save":
+            verification = row.get("verification")
+            if isinstance(verification, dict) and type(verification.get("ok")) is bool:
+                item["verification"] = {"ok": verification["ok"]}
+                decomp = verification.get("decompilation")
+                if isinstance(decomp, dict) and type(decomp.get("ok")) is bool:
+                    item["verification"]["decompilation"] = {"ok": decomp["ok"]}
+            if row.get("error"):
+                item["error"] = str(row["error"])[:100]
         item.update(truncated=True, cache_id=cache_id, data_integrity=brief)
         if row is value:
             return item

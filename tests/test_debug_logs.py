@@ -345,6 +345,7 @@ def test_save_layout_warning_is_separate_from_failures(setup, level):
         assert not logs
         return
     assert logs[-1]["failed"] is False
+    assert logs[-1]["warning"] is True
     assert logs[-1]["save_integrity"] == dict(complete=True, checked=42239, mismatches=3800, warning=True)
     if level == "normal":
         assert "database_ids" not in logs[-1]
@@ -368,3 +369,32 @@ def test_full_log_uses_registered_paths_in_target_order(setup):
     assert rows(s)[-1]["database_ids"] == [digest(b), digest(a)]
     send(s, request("server_health", instance_id="unknown"))
     assert rows(s)[-1]["database_ids"] == [None]
+
+
+@pytest.mark.parametrize("verified", [True, False, None])
+@pytest.mark.parametrize("unresolved", [0, 997])
+def test_compact_save_checks_are_independent(setup, verified, unresolved):
+    from ida_auto_mcp.server import _write_summary
+
+    s, a, _ = setup
+    policy(s, action="enable", instance_id=a, level="normal")
+    report = dict(checked=8798, complete=True, mismatches=1002, explained=1002-unresolved,
+                  unresolved=unresolved)
+    body = dict(ok=verified is not False, data_integrity=report)
+    if verified is not None:
+        body["verification"] = dict(ok=verified, details="private verification data")
+    if unresolved:
+        body["integrity_warning"] = "private layout warning"
+    compact = _write_summary("idb_save", body, 256, "cache")
+    s.router.route_request = Mock(return_value=dict(structuredContent=compact, content=[]))
+    send(s, request("idb_save", instance_id=a))
+    row = rows(s)[-1]
+    expected = dict(report)
+    if verified is not None:
+        expected["verified"] = verified
+    if unresolved:
+        expected["warning"] = True
+    assert row["save_integrity"] == expected
+    assert bool(row.get("warning")) == bool(unresolved)
+    assert row["failed"] == (verified is False)
+    assert "private" not in json.dumps(row)

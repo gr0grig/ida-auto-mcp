@@ -181,3 +181,28 @@ def test_real_database_reopened_with_saved_policy(build, tmp_path):
         assert c.call("debug_logs")["level"] == "off"
         assert c.call("debug_logs", action="inherit")["level"] == "errors"
         policy(c.server, action="disable", scope="global")
+
+
+def test_save_warning_survives_compact_snapshot(build, tmp_path):
+    with live_session(build("decomp_callsite")) as c:
+        status = c.call("debug_logs", action="enable", level="full")
+        c.python("""
+import ida_bytes as b, ida_typeinf as ti, ida_nalt as n, ida_segment
+ea=0x50000000
+assert ida_segment.add_segm(0,ea,ea+4096,'test_data','DATA')
+b.put_bytes(ea,b'test'+bytes(1))
+assert b.create_strlit(ea,5,n.STRTYPE_C)
+assert n.set_tinfo(ea,ti.tinfo_t(ti.BTF_UINT32))
+""")
+        out = c.call("idb_save", path=str(tmp_path / "snapshot.i64"), verify_decompilation="sample",
+                     max_output_chars=256, timeout_sec=120)
+        assert out["ok"] and out["truncated"] and out["integrity_warning"]
+        assert out["verification"]["ok"] is True
+        assert out["verification"]["decompilation"]["ok"] is True
+        events = [json.loads(line) for line in Path(status["file"]).read_bytes().splitlines()]
+        row, = [e for e in events if e["tool"] == "idb_save" and e["event"] == "response"]
+        assert row["failed"] is False and row["warning"] is True
+        report = row["save_integrity"]
+        assert report["verified"] and report["warning"] and report["complete"]
+        assert report["unresolved"] >= 1
+        assert report["mismatches"] == report["explained"] + report["unresolved"]
