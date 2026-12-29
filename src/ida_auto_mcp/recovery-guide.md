@@ -29,6 +29,8 @@ Before calling `ida_close`, verify the PID with `list_instances` and pass the ex
 - Use `analyze_batch` for several functions or `decompile_to_file` for a longer listing. Use `xref_query` for references and call sites.
 - Declare records, enums and callback types with `declare_type`. For a function note use `append_comments` with `scope="func"`. To replace a note use `apply_annotations` with `func_comment`.
 
+Only if you retain the complete guide, reuse its first-page `guide_sha256` at offset zero. On `not_modified=true`, use that retained text. Otherwise read the new pages.
+
 ## Full recovery checklist
 
 Apply this checklist to each module in scope. Work through known library code first, then recover shared data types and globals before refining the application functions that use them.

@@ -80,6 +80,32 @@ class TestRecoveryGuide:
             route.assert_not_called()
         assert len(parts) > 1 and "".join(parts) == guide
 
+    def test_guide_reuse_and_change_between_pages(self, server, monkeypatch):
+        import hashlib
+
+        def fetch(**args):
+            return _call(server, "tools/call", {"name": "get_instructions", "arguments": args})["result"]
+
+        guide = "one Ж😀\nsecond"
+        monkeypatch.setattr("ida_auto_mcp.server._SERVER_INSTRUCTIONS", guide)
+        first = fetch(size=4)["structuredContent"]
+        digest = hashlib.sha256(guide.encode()).hexdigest()
+        assert first["guide_sha256"] == digest
+        with patch.object(server.router, "route_request") as route:
+            hit = fetch(guide_sha256=digest.upper())
+            assert hit["structuredContent"] == json.loads(hit["content"][0]["text"]) == dict(
+                offset=0, next_offset=None, total_chars=len(guide), text="", not_modified=True, guide_sha256=digest)
+            assert fetch()["structuredContent"]["text"] == guide
+            args = dict(offset=first["next_offset"], guide_sha256=digest)
+            assert first["text"] + fetch(**args)["structuredContent"]["text"] == guide
+            monkeypatch.setattr("ida_auto_mcp.server._SERVER_INSTRUCTIONS", guide.replace("one", "two"))
+            assert fetch(**args)["isError"]
+            changed = fetch(guide_sha256=digest)["structuredContent"]
+            assert changed["text"].startswith("two") and changed["guide_sha256"] != digest
+            for bad in ("", "z" * 64, 42, False, None):
+                assert fetch(guide_sha256=bad)["isError"]
+            route.assert_not_called()
+
     def test_unicode_and_end_offset(self, server, monkeypatch):
         monkeypatch.setattr("ida_auto_mcp.server._SERVER_INSTRUCTIONS", "aЖ😀\nb")
         for offset, text, next_offset in [(1, "Ж😀", 3), (3, "\nb", None), (5, "", None)]:
@@ -101,7 +127,8 @@ class TestRecoveryGuide:
         with patch.object(server, "_discover_ida_tools", return_value=[{"name": "get_instructions"}]):
             server._refresh_tools()
         props = server._tool_cache["get_instructions"]["inputSchema"]["properties"]
-        assert set(props) == {"offset", "size"}
+        assert set(props) == {"offset", "size", "guide_sha256"}
+        assert props["guide_sha256"]["pattern"] == "^[0-9a-fA-F]{64}$"
 
 
 class TestToolsCall:

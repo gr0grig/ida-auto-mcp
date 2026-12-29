@@ -257,7 +257,9 @@ Hex-Rays accepts `MAX_FUNCSIZE` in KiB, `MAX_STRLIT_LENGTH` in characters and `R
 
 The [tool index](tool-index.md#central-server) groups server commands by task. `idb_save` and `ida_close` run on the selected worker and appear here alongside the session controls.
 
-### get_instructions(offset=0, size=3500)
+### get_instructions(offset=0, size=3500, guide_sha256=None)
+
+The first page includes the SHA-256 of the entire UTF-8 guide. If you have the full text, pass its digest at offset zero. A match returns `not_modified=true`, empty text and a null cursor. A mismatch returns the new first page. During pagination, pass the first page's digest with nonzero offsets to reject mixed versions. On a change, restart without the digest. Never reuse a digest if the complete guide is unavailable.
 
 If the startup instructions end before **End of recovery guide**, call `get_instructions()`. Pass each non-null `next_offset` as the next `offset` and concatenate the `text` fields without separators. Pages can end early at line breaks. Reduce `size` to fit a smaller client limit. Offsets and sizes count Unicode characters.
 

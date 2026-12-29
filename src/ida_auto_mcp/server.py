@@ -168,6 +168,22 @@ def _instruction_page(arguments: dict) -> dict:
     if type(size) is not int or not 1 <= size <= _GUIDE_PAGE_SIZE:
         return {"error": f"size must be an integer from 1 to {_GUIDE_PAGE_SIZE}"}
 
+    # Take the digest from the same in-memory guide that supplies this page.
+    known = arguments.get("guide_sha256")
+    metadata = {}
+    if "guide_sha256" in arguments or offset == 0:
+        digest = hashlib.sha256(_SERVER_INSTRUCTIONS.encode("utf-8")).hexdigest()
+        if "guide_sha256" in arguments:
+            if not isinstance(known, str) or len(known) != 64 or any(
+                    ch not in "0123456789abcdefABCDEF" for ch in known):
+                return {"error": "guide_sha256 must contain 64 hexadecimal characters"}
+            if offset and known.lower() != digest:
+                return {"error": "Guide changed during pagination. Restart at offset 0 without guide_sha256."}
+            if not offset and known.lower() == digest:
+                return dict(offset=0, next_offset=None, total_chars=total, text="",
+                            guide_sha256=digest, not_modified=True)
+        if not offset:
+            metadata["guide_sha256"] = digest
     end = min(offset + size, total)
     if end < total:
         # Prefer complete lines while still making progress on long paragraphs.
@@ -176,7 +192,7 @@ def _instruction_page(arguments: dict) -> dict:
             end = newline + 1
     return {
         "offset": offset, "next_offset": end if end < total else None,
-        "total_chars": total, "text": _SERVER_INSTRUCTIONS[offset:end],
+        "total_chars": total, "text": _SERVER_INSTRUCTIONS[offset:end], **metadata,
     }
 
 
@@ -1292,6 +1308,8 @@ class IdaAutoMcpServer:
                 "properties": {
                     "offset": {"type": "integer", "minimum": 0, "default": 0,
                                "description": "Zero-based character offset in the guide."},
+                    "guide_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$",
+                                     "description": "At offset 0, send only for a complete retained copy. At later offsets pin the digest from page one."},
                     "size": {"type": "integer", "minimum": 1, "maximum": _GUIDE_PAGE_SIZE,
                              "default": _GUIDE_PAGE_SIZE, "description": "Maximum characters per page."},
                 },
@@ -1301,6 +1319,7 @@ class IdaAutoMcpServer:
                 "properties": {
                     "offset": {"type": "integer"}, "next_offset": {"type": ["integer", "null"]},
                     "total_chars": {"type": "integer"}, "text": {"type": "string"},
+                    "guide_sha256": {"type": "string"}, "not_modified": {"type": "boolean"},
                 },
                 "required": ["offset", "next_offset", "total_chars", "text"],
             },
