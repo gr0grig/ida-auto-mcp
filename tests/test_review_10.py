@@ -1475,6 +1475,14 @@ def test_review_blocks_match_full_serialization_after_edits_and_undo():
     assert decode.saved is snapshot and read() == json.loads(original)
 
 
+def test_saved_review_links_are_numeric_before_reconfirmation():
+    links = _worker_function("api_reviews.py", "_saved_links", {"IDAError": ValueError})
+    assert links({"related": [0, 0x180123456]}) == [0, 0x180123456]
+    for malformed in (["renamed"], ["0x10"], [True], [None], 42, {}):
+        with pytest.raises(ValueError, match="Invalid saved review addresses"):
+            links({"related": malformed})
+
+
 def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypatch):
     import sys
     from types import SimpleNamespace as NS
@@ -1490,7 +1498,7 @@ def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypa
     env = dict(__package__="fixture", _save_batch=writes, _components=components,
                _name_signature=lambda *_: None, _key=lambda row: row["ea"],
                parse_address=lambda value: int(value, 16))
-    for name in ("_review_matches", "_record_many"):
+    for name in ("_review_matches", "_saved_links", "_record_many"):
         _worker_function("api_reviews.py", name, env)
     items = [dict(row, note="original") for row in data.values()]
     records = {}
@@ -1499,7 +1507,8 @@ def test_mixed_retry_rebuilds_all_fingerprints_and_reuses_equal_records(monkeypa
     old = records.copy()
     items[0]["note"] = "edited"
     components.side_effect = lambda row, *_: {"state": "new" if row["ea"] == "0x3" else row["ea"]}
-    run(items, records)
+    compact = run(items, records, compact_success=True)
+    assert compact == [{"review_id": hex(i)} for i in (1, 2, 3)]
     assert components.call_count == 6 and writes.call_count == 2
     assert records["0x2"] is old["0x2"]
     assert records["0x1"]["note"] == "edited"

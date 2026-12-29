@@ -1499,6 +1499,32 @@ for ea in records:
         copy.python(check)
 
 
+def test_review_batch_malformed_links(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        item = dict(row, note="Checked fixture", related_addrs=[addr])
+        key = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+records = json.loads(node.getblob(0, "R"))
+records[{key!r}]["related"] = [{addr!r}]
+nn._invalid_test_blob = json.dumps(records).encode()
+assert node.setblob(nn._invalid_test_blob, 0, "R")
+""")
+        for args in (dict(reconfirm=[key]), dict(groups=[dict(function=addr, rule=row["rule"], review_ids=[key])]),
+                     dict(items=[dict(row, note="Edited note")])):
+            reply = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+                "instance_id": c.instance, **args}})
+            assert reply["isError"] and "Invalid saved review addresses" in reply["content"][0]["text"], reply
+        c.python("""import ida_netnode as nn
+assert nn.netnode("$ ida_auto_mcp.finding_reviews.v1").getblob(0, "R") == nn._invalid_test_blob
+del nn._invalid_test_blob""")
+        assert c.call("review_batch", items=[item])["saved"] == 1
+
+
 def test_review_batch_mixed_items_and_ids(build):
     with live_session(build("decomp_callsite")) as c:
         c.python("""
@@ -1539,6 +1565,12 @@ for i in range(170):
         last = mixed["reviews"][-1]
         assert last["review_id"] == key and last["note"] == previous["note"]
         assert last["related_addrs"] == [addr]
+        compact = c.call("review_batch", reconfirm=[key])
+        assert compact["reviews"] == [dict(review_id=key, index=0, status="recorded")]
+        group = dict(function=addr, rule="ida_problem", review_ids=[key])
+        assert c.call("review_batch", groups=[group]) == compact
+        assert c.call("review_batch", groups=[group], verbose=True)["reviews"] == [dict(last, index=0)]
+        assert c.call("review_finding", action="reconfirm", review_id=key)["related_addrs"] == [addr]
         keys = [x["review_id"] for x in mixed["reviews"]]
         assert c.call("review_batch", items=items[:5], reconfirm=[key], failures_only=True) == dict(
             saved=6, skipped=0, total=6, reviews=[])

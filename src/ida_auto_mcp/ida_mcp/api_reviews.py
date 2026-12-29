@@ -692,7 +692,7 @@ def _saved_matches(candidates, item, site, indexes):
     return [row for row in candidates if _extended(item, row)]
 
 
-def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False, exact_entries=False, expected_ids=None, summary_only=False):
+def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False, exact_entries=False, expected_ids=None, summary_only=False, compact_success=False):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
@@ -934,7 +934,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             # A note-only edit must not silently narrow the evidence fingerprint.
             # Resolve inherited links only after matching the exact current finding.
             if previous is not None and item.get("related_addrs") is None:
-                related = previous["related"]
+                related = _saved_links(previous)
                 validate_links(related, i)
             from .rpc import MCP_SERVER
             candidate = {"finding": row, "note": note, "related": related,
@@ -950,13 +950,23 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             if previous != candidate:
                 records[key] = candidate
                 replaced.add(key)
-        if summary_only:
+        # Compact only after validating and fingerprinting the complete record.
+        if summary_only or compact_success:
             result.append({"review_id": key})
         else:
             result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     if persist and seen and (replaced or not ida_netnode.netnode(_NODE).altval(0)):
         _save_batch(records, replaced=replaced)
     return result
+
+
+def _saved_links(record):
+    # _record_many validates and copies these integers into a sorted list.
+    # Do not let a malformed stored string resolve to a symbol or a new ID.
+    links = record["related"]
+    if not isinstance(links, list) or any(type(a) is not int for a in links):
+        raise IDAError("Invalid saved review addresses")
+    return links
 
 
 def _reconfirm(ids, records, *, fresh=None, **options):
@@ -970,7 +980,7 @@ def _reconfirm(ids, records, *, fresh=None, **options):
             raise IDAError("Saved review ID no longer matches its finding")
         if fresh is not None:
             expected[len(items)] = key
-        items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
+        items.append(dict(old["finding"], note=old["note"], related_addrs=_saved_links(old)))
     if fresh is not None:
         return _record_many(items, records, expected_ids=expected, **options)
     return _record_many(items, records, reconfirm_ids=ids, **options)
@@ -1002,7 +1012,7 @@ def _expand_groups(groups, records, expected_ids):
                 used_ids.add(rid)
                 expected_ids[len(items)] = rid
                 items.append(dict(row, note=saved["note"],
-                                  related_addrs=[hex(a) for a in saved["related"]]))
+                                  related_addrs=_saved_links(saved)))
             continue
         keys = set(group) - {"note_prefix"} if isinstance(group, dict) else set()
         if keys not in ({"function", "rule", "rows"}, {"site", "rule", "rows"},
@@ -1086,7 +1096,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
         raise IDAError("Choose either verbose or failures_only")
     if summary_only and (verbose or failures_only):
         raise IDAError("Use summary_only without verbose or failures_only")
-    options = dict(partial=partial, use_cache=use_cache, summary_only=summary_only)
+    options = dict(partial=partial, use_cache=use_cache, summary_only=summary_only, compact_success=not verbose)
     if groups is not None:
         records, expected_ids = _records(), {}
         expanded = _expand_groups(groups, records, expected_ids)
@@ -1119,7 +1129,5 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
         if "review_id" not in row:
             continue
         saved += 1
-        if not verbose:
-            rows[i] = dict(review_id=row["review_id"])
-        rows[i].update(index=i, status="recorded")
+        row.update(index=i, status="recorded")
     return dict(saved=saved, skipped=len(rows)-saved, total=len(rows), reviews=rows)
