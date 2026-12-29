@@ -216,3 +216,17 @@ def test_funcargvec_hint_only_for_sdk_index_overflow(api):
     assert api._script_hint(OverflowError("integer too large"), "") is None
     assert api._script_hint(OverflowError(message.replace("funcargvec", "other")), "") is None
     assert api._script_hint(ValueError(message), "") is None
+
+
+def test_byte_digest_context_and_bad_reads(api):
+    import hashlib
+    ctx = create(api)
+    for data in (b"", b"abc", bytes(range(256)) * 20):
+        result = api.py_eval(f"mcp_sha256({data!r})", json_result=True, context_id=ctx)
+        assert not result["stderr"] and result["result"] == hashlib.sha256(data).hexdigest()
+        assert api._sha256_bytes(bytearray(data)) == result["result"]
+    for raw in ("None", "42", "'abc'", "[1,2,3]"):
+        assert "expects bytes" in api.py_eval(f"mcp_sha256({raw})")["stderr"]
+    assert "mcp_sha256" not in str(api.py_context("inspect", context_id=ctx)["variables"])
+    err = api.py_eval("import hashlib")["stderr"]
+    assert "not allowed" in err and "mcp_sha256" in err and "server_health" in err

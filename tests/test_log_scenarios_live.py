@@ -1286,3 +1286,16 @@ print('once')
         assert "OverflowError" in failure["stderr"] and "p[p.size() - 1]" in failure["stderr"], failure
         good = c.call("py_eval", code=setup + "if p.size() > 0: print(p[p.size() - 1].type.get_size())")
         assert not good["stderr"] and len(good["stdout"].splitlines()) == 2, good
+
+
+def test_digest_of_ida_bytes(build):
+    import hashlib
+    with live_session(build("decomp_callsite")) as c:
+        ea = c.exports["three_values"]
+        raw = bytes.fromhex(c.python(f"import ida_bytes; print(ida_bytes.get_bytes({ea}, 16).hex())"))
+        assert len(raw) == 16
+        code = f"import ida_bytes; mcp_sha256(ida_bytes.get_bytes({ea}, 16))"
+        result = c.call("py_eval", code=code, json_result=True)
+        assert not result["stderr"] and result["result"] == hashlib.sha256(raw).hexdigest()
+        assert "expects bytes" in c.call("py_eval", code="mcp_sha256(None)")["stderr"]
+        assert "not allowed" in c.call("py_eval", code="import hashlib")["stderr"]

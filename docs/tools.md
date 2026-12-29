@@ -419,7 +419,9 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ## Python Execution
 
-In `py_eval`, use `mcp_type_name(value)` to return a plain class name and `mcp_counts(iterable)` for a frequency dictionary. For example, `mcp_counts(mcp_type_name(v) for v in mcp_data)` counts JSON value types. Use string keys with `json_result=true`. No additional modules are exposed. The [worker](../src/ida_auto_mcp/ida_mcp/api_python.py) appends suggestions for common SDK spelling errors to the traceback. An error never causes a second execution.
+In `py_eval`, use `mcp_sha256(ida_bytes.get_bytes(ea, size))` for a lowercase SHA-256 digest of bytes from the current database. Check for `None` when a read can fail. The helper accepts `bytes` or `bytearray`, including empty buffers. For the stored input file fingerprint use `server_health(identity_only=true)`.
+
+Use `mcp_type_name(value)` to return a plain class name and `mcp_counts(iterable)` for a frequency dictionary. For example, `mcp_counts(mcp_type_name(v) for v in mcp_data)` counts JSON value types. Use string keys with `json_result=true`. No additional modules are exposed. The [worker](../src/ida_auto_mcp/ida_mcp/api_python.py) appends suggestions for common SDK spelling errors to the traceback. An error never causes a second execution.
 
 ### Recovery diagnostics
 

@@ -140,6 +140,14 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _sha256_bytes(value):
+    """Fingerprint an explicit byte buffer. Never interpret integers as lengths or addresses."""
+    import hashlib
+    if type(value) not in (bytes, bytearray):
+        raise TypeError("mcp_sha256 expects bytes or bytearray. Check ida_bytes.get_bytes for None.")
+    return hashlib.sha256(bytes(value)).hexdigest()
+
+
 def _counts(values):
     counts = {}
     for value in values:
@@ -214,7 +222,7 @@ def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=
     if level != 0 or not any(module_name.startswith(p) for p in allowed_prefixes):
         hint = {
             "collections": "For a frequency dict use mcp_counts(values). For groups use groups.setdefault(key, []).append(value).",
-            "hashlib": "For stored input hashes call server_health(identity_only=true) via MCP.",
+            "hashlib": "Use mcp_sha256(ida_bytes.get_bytes(ea, size)) for memory. For stored input hashes call server_health(identity_only=true) via MCP.",
         }.get(module_name, "Use IDA modules (ida_*, idaapi, idautils, idc), json, re or time. Pass input as data (mcp_data).")
         raise ImportError(f"Module '{module_name}' is not allowed in py_eval. {hint}")
     try:
@@ -631,7 +639,7 @@ def py_eval(
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
     Legacy get_ordinal_qty and tinfo_t.get_type_alignment calls fall back to get_ordinal_limit and get_alignment when absent.
-    Use mcp_type_name(value) for a type name and mcp_counts(iterable) for a frequency dict.
+    Use mcp_type_name(value), mcp_counts(iterable) and mcp_sha256(bytes) for class names, counts and hex digests.
     Read lvar.is_overlapped_var, has_user_type and has_user_name without parentheses.
     Use sorted(__builtins__) for available builtins. After edits use
     ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.
@@ -728,6 +736,7 @@ def py_eval(
             "mcp_type_name": _type_name,
             "_mcp_sdk_method": _sdk_method,
             "mcp_counts": _counts,
+            "mcp_sha256": _sha256_bytes,
             "re": _lazy_ida_import("re"),
             "json": _lazy_ida_import("json"),
             "time": _lazy_ida_import("time"),
