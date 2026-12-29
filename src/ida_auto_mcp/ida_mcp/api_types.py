@@ -914,55 +914,66 @@ def _verify_overlaps(ea, cf, previous):
 
 
 def _local_plan(edits):
-    """Bind all eligible edits against a single fresh cfunc. No IDB writes here."""
+    """Bind eligible edits against one fresh cfunc per function. No IDB writes here."""
     if len(edits) < 2 or not all(map(_is_local_edit, edits)) or any("stack_tail_gap" in e for e in edits):
         return None
     try:
-        entries = {idaapi.get_func(parse_address(e["addr"])).start_ea for e in edits}
-        if len(entries) != 1:
+        groups = {}
+        for i, edit in enumerate(edits):
+            ea = idaapi.get_func(parse_address(edit["addr"])).start_ea
+            groups.setdefault(ea, []).append(i)
+        if len(groups) > 1 and (len(groups) == len(edits) or not all(e.get("local_id") for e in edits)):
             return None
-        ea = entries.pop()
-        check_type_budget(ea)
-        cf = decompile_checked(ea, fresh=True)
-        cf.get_pseudocode()
-        slots = _independent_locals(ea, cf)
-        bindings = None
-        keys = {e.get("local_id") for e in edits}
-        if all(keys) and len(keys) == len(edits) and not keys.issubset(slots):
-            slots, bindings = _register_batch_slots(ea, cf, keys)
-            if slots.keys() != keys:
+        plans = []
+        for ea, indices in groups.items():
+            plan = _plan_function_locals(ea, [edits[i] for i in indices])
+            if plan is None:
                 return None
-            # Retyping can change generated names. Without a caller type guard
-            # only batch explicitly named registers, verified again after saving.
-            for edit in edits:
-                if "expected_type" not in edit:
-                    var = slots[edit["local_id"]]
-                    if not var.has_user_name or not var.name:
-                        return None
-        previous = ida_hexrays.lvar_uservec_t()
-        ida_hexrays.restore_user_lvar_settings(previous, ea)
-        plan = {}
-        for edit in edits:
-            check_type_budget()
-            var = _resolve_local(ea, cf, edit, slots)
-            key = local_id(ea, var)
-            if key not in slots or key in plan:
-                return None
-            tif = _requested_local_type(edit, var)
-            if tif.get_size() != var.width:
-                return None
-            saved = ida_hexrays.lvar_saved_info_t()
-            saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
-            saved.type = tif
-            if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
-                return None
-            plan[key] = (var.name, saved)
-        return ea, plan, bindings, _overlap_ids(ea, cf)
+            plans.append((indices, plan))
+        return plans
     except (CancelledError, IDASyncError):
         raise
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, IDAError):
-        # The regular path provides individual diagnostics and supports frame repair.
         return None
+
+
+def _plan_function_locals(ea, edits):
+    check_type_budget(ea)
+    cf = decompile_checked(ea, fresh=True)
+    cf.get_pseudocode()
+    slots = _independent_locals(ea, cf)
+    bindings = None
+    keys = {e.get("local_id") for e in edits}
+    if all(keys) and len(keys) == len(edits) and not keys.issubset(slots):
+        slots, bindings = _register_batch_slots(ea, cf, keys)
+        if slots.keys() != keys:
+            return None
+        # Retyping can change generated names. Without a caller type guard
+        # only batch explicitly named registers, verified again after saving.
+        for edit in edits:
+            if "expected_type" not in edit:
+                var = slots[edit["local_id"]]
+                if not var.has_user_name or not var.name:
+                    return None
+    previous = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(previous, ea)
+    plan = {}
+    for edit in edits:
+        check_type_budget()
+        var = _resolve_local(ea, cf, edit, slots)
+        key = local_id(ea, var)
+        if key not in slots or key in plan:
+            return None
+        tif = _requested_local_type(edit, var)
+        if tif.get_size() != var.width:
+            return None
+        saved = ida_hexrays.lvar_saved_info_t()
+        saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
+        saved.type = tif
+        if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
+            return None
+        plan[key] = (var.name, saved)
+    return ea, plan, bindings, _overlap_ids(ea, cf)
 
 
 def _binding_change_reason(before, after):
@@ -985,14 +996,24 @@ def _binding_change_reason(before, after):
 
 
 def _apply_local_plan(edits, batch, rows):
-    ea, plan, bindings, overlaps = batch
-    for i, (_, saved) in enumerate(plan.values()):
+    # Preserve request order for progress, failure indexes and timeout reporting.
+    writes = [None] * len(edits)
+    for indices, (ea, plan, _, _) in batch:
+        for i, (_, saved) in zip(indices, plan.values()):
+            writes[i] = (ea, saved)
+    for i, (ea, saved) in enumerate(writes):
         operation_progress(ea, phase="edit", edit_index=i, edits_total=len(edits))
         check_type_budget()
         rows.append(dict(edit=edits[i], ok=False, local_batch=True))
         if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
             rows[i]["error"] = f"Could not save local type at edit {i}"
             raise ValueError(rows[i]["error"])
+    for indices, function_plan in batch:
+        _verify_function_locals(indices, function_plan, rows)
+
+
+def _verify_function_locals(indices, function_plan, rows):
+    ea, plan, bindings, overlaps = function_plan
     ida_hexrays.mark_cfunc_dirty(ea)
     check_type_budget(ea)
     fresh = decompile_checked(ea, fresh=True)
@@ -1005,7 +1026,7 @@ def _apply_local_plan(edits, batch, rows):
         if current != bindings or slots.keys() != plan.keys():
             reason = _binding_change_reason(bindings, current)
             raise ValueError(f"Register bindings changed during batch ({reason}). Refresh list_locals")
-    for i, (key, (name, saved)) in enumerate(plan.items()):
+    for i, (key, (name, saved)) in zip(indices, plan.items()):
         check_type_budget()
         v = slots.get(key)
         if (v is None or v.defea != saved.ll.defea or v.location.compare(saved.ll.location) != 0
@@ -2361,7 +2382,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     result. Check operation_status.recent_type_operations with the operation_id before retrying.
     Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced
     and may return a suggested prototype_edit to review before submitting to set_type.
-    Independent same-width locals in one function share a verified undo_token. Use preview=true on every local edit for a rollback preview.
+    Eligible same-width locals share a verified undo_token. Across functions supply local_id for every edit with at least two edits in one function. Use preview=true on every local edit for a rollback preview.
     Stack local edits require undo support. Check rolled_back on failure and use the returned
     local_id after success because the first definition can move when combining partial stores.
     To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer

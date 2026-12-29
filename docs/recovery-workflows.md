@@ -240,3 +240,7 @@ result = review_batch(groups=[group], failures_only=True, timeout_sec=600)
 ```
 
 Use an empty string for an absent subject. Each row needs its own nonempty note and may append a list of related addresses. A group can supply a literal `note_prefix`. The match is exact, including an empty subject. Use `partial=True` only when saving the matching subset is intended. Review skipped indexes against fresh findings.
+
+### Local types across functions
+
+For a single `set_type` call spanning several functions, supply each current `local_id` and preferably `expected_type` from `list_locals`. The fast path requires at least two edits in one function and eligible same-width slots throughout. It binds once per function, writes in input order and verifies each function from fresh pseudocode. Successful `local_batch` rows share one undo token. Failure rolls back the group. Check `rolled_back` before retrying. Other selections use ordinary per-edit diagnostics. Use `preview=true` on all local edits to request rollback after verification.

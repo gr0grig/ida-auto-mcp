@@ -453,6 +453,12 @@ def test_full_scan_rechecks_every_tree_and_discards_interrupted_repeat(build, tm
         c.python("""
 from ida_auto_mcp.ida_mcp import api_decomp_scan as m
 m._decompile = m.hx.decompile
+m._prime = m._prime_selection
+def prime(*args):
+    result = m._prime(*args)
+    m._primed = list(m._fresh)
+    return result
+m._prime_selection = prime
 m._index = m.Inspection._index_tree
 m._walk = m.Inspection._inspect_expressions
 m._digest = m._ctree_digest
@@ -495,7 +501,8 @@ m._fresh, m._indexed, m._walked, m._digested = [], [], [], []
 from ida_auto_mcp.ida_mcp import api_decomp_scan as m
 expected = {addresses[:1] * 2 + addresses[1:] * 2!r}
 assert m._indexed == m._walked == expected, (m._indexed, m._walked)
-assert m._fresh == expected, m._fresh
+assert m._primed in ([], [hex(m.ida_funcs.get_prev_func(int(expected[0],16)).start_ea), *{addresses!r}]), m._primed
+assert m._fresh == m._primed + expected, m._fresh
 assert m._digested == (expected[:-1] if m._fault == "timeout" else expected)
 """)
                 if fault == "none":
@@ -528,6 +535,8 @@ assert m._digested == (expected[:-1] if m._fault == "timeout" else expected)
             c.python("""
 from ida_auto_mcp.ida_mcp import api_decomp_scan as m
 m.hx.decompile = m._decompile
+m._prime_selection = m._prime
+del m._prime, m._primed
 m.Inspection._index_tree = m._index
 m.Inspection._inspect_expressions = m._walk
 m._ctree_digest = m._digest
@@ -742,6 +751,15 @@ print(json.dumps(types._calls))
 types._calls.clear()
 """
             calls = json.loads(c.python(read_calls))
+            assert all(row["local_batch"] for row in rows)
+            assert calls == [[int(ea, 16), True] for ea in addresses] * 2, calls
+            # Name-only selectors across functions must still take the fallback path.
+            named = [{k: v for k, v in e.items() if k != "local_id"} for e in edits]
+            result = c.call("set_type", edits=named, max_output_chars=0)
+            rows = result["result"] if isinstance(result, dict) else result
+            assert len(rows) == 6 and all(x["ok"] and x["rolled_back"] for x in rows), rows
+            assert [x["local_id"] for x in rows] == [e["local_id"] for e in edits]
+            calls = json.loads(c.python(read_calls))
             # One binding, first read and three fresh post-write checks per function.
             assert len(calls) == 10 and all(fresh for _, fresh in calls), calls
             assert sorted(sum(a == ea for a, _ in calls) for ea in {a for a, _ in calls}) == [5, 5]
@@ -933,3 +951,61 @@ def test_mixed_stack_register_transaction(build, tmp_path):
         assert len({x["undo_token"] for x in applied}) == 1
         assert c.call("undo_annotations", undo_token=applied[0]["undo_token"])["rolled_back"]
         assert read() == original
+
+
+def test_multifunction_local_transaction(build, tmp_path):
+    with live_session(workload(build, tmp_path)) as c:
+        addresses = [c.exports[f"sample{i}"] for i in range(3)]
+        a, b, d = [edits_for(c, ea) for ea in addresses]
+        edits = [a[0], b[0], *d[:10], a[1], d[10]]
+
+        def state():
+            return [c.call("list_locals", addr=ea, count=500, max_output_chars=0)["locals"]
+                    for ea in addresses]
+
+        def run(items):
+            result, ms = timed(c, "set_type", edits=items)
+            rows = result["result"] if isinstance(result, dict) else result
+            print("MULTI", ms, sum(bool(x.get("local_batch")) for x in rows), flush=True)
+            return rows
+
+        original = state()
+        trial = run([dict(e, preview=True) for e in edits])
+        assert all(r["ok"] and r["rolled_back"] for r in trial), trial[:1]
+        assert state() == original
+        assert all(r.get("local_batch") for r in trial)
+        stale = [dict(e, preview=True) for e in edits]
+        stale[-1]["expected_type"] = "unsigned char *"
+        refused = run(stale)
+        assert not refused[-1]["ok"] and "expected_type" in refused[-1]["error"]
+        assert not any(r.get("local_batch") for r in refused)
+        assert state() == original
+        c.python("""
+import ida_hexrays as hx
+hx._real_modify = hx.modify_user_lvar_info
+hx._writes = 0
+def lose_write(*args):
+    import ida_hexrays as hx
+    hx._writes += 1
+    return True if hx._writes == 13 else hx._real_modify(*args)
+hx.modify_user_lvar_info = lose_write
+""")
+        try:
+            failed = run(edits)
+        finally:
+            c.python("""
+import ida_hexrays as hx
+hx.modify_user_lvar_info = hx._real_modify
+del hx._writes, hx._real_modify
+""")
+        assert len(failed) == len(edits) and all(
+            not r["ok"] and r["rolled_back"] and r["rolled_back_by"] == 12 for r in failed
+        ), failed
+        assert state() == original
+        rows = run(edits)
+        assert [r["local_id"] for r in rows] == [e["local_id"] for e in edits]
+        assert all(r["ok"] and r["local_batch"] for r in rows)
+        assert len({r["undo_token"] for r in rows}) == 1
+        assert all(x != y for x, y in zip(state(), original))
+        assert c.call("undo_annotations", undo_token=rows[0]["undo_token"])["rolled_back"]
+        assert state() == original
