@@ -3517,3 +3517,47 @@ print(hex(next(a for a in idautils.FuncItems({ea}) if idc.print_insn_mnem(a)=='m
         assert "OVERLAPPED" not in code
         for field in ("high", "low"):
             assert result["new"]["name"] + "." + field + " =" in code
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_declared_callback_table(build, tmp_path, architecture):
+    src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
+    saved = tmp_path / "table.i64"
+    cc = "__stdcall" if architecture == "x86" else "__fastcall"
+    stride = 4 if architecture == "x86" else 8
+    with live_session(src) as c:
+        c.declare("struct Job { int base; };",
+                  f"typedef int ({cc} *Callback)(const Job *job, int value);")
+        c.types(via_table="int __cdecl f(unsigned index, const Job *job, int value)")
+        addr = c.exports["callback_table"]
+        caller = c.exports["via_table"]
+        check = f"""
+import ida_bytes, ida_nalt, idautils
+ea = {addr}
+for i, target in enumerate([{c.exports['subtract']}, {c.exports['accumulate']}]):
+    slot = ea + i * {stride}
+    head = ida_bytes.get_item_head(slot)
+    assert target in idautils.DataRefsFrom(head)
+    assert head in idautils.DataRefsTo(target)
+print(ida_nalt.is_userti(ea))
+"""
+        def findings(session):
+            return session.scan(addrs=caller, kinds="callback_prototype")["findings"]
+
+        def apply(ty):
+            c.edit("set_type", edits={"kind": "global", "addr": addr, "ty": ty})
+
+        assert c.python(check) == "False"
+        apply("void *const[3]")
+        assert any(r["subject"].startswith("slot ") for r in findings(c))
+        c.python(f"import ida_nalt; ida_nalt.clr_userti({addr})")
+        apply("const Callback[3]")
+        assert c.python(check) == "True"
+        assert not findings(c)
+        c.python(f"import ida_nalt; ida_nalt.clr_userti({addr})")
+        assert findings(c), "A guessed callback table must still be flagged"
+        apply("const Callback[3]")
+        assert c.call("idb_save", path=str(saved), verify_decompilation="sample")["ok"]
+    with live_session(saved, load_exports=False) as c:
+        assert c.python(check) == "True"
+        assert not findings(c)

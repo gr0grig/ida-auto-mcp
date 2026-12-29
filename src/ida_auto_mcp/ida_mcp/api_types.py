@@ -2656,6 +2656,12 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     ida_nalt.set_tinfo(ea, tif)
                     has_type = ida_nalt.get_tinfo(saved_type, ea)
                 verified = applied and has_type and saved_type == tif
+                # set_tinfo preserves references but does not mark the declaration
+                # definite. Only promote an exact readback of an explicit edit.
+                if verified and (reference_slot is not None or tif.is_array()):
+                    if not ida_nalt.is_userti(ea):
+                        ida_nalt.set_userti(ea)
+                    verified = ida_nalt.is_userti(ea)
                 size = saved_type.get_size() if has_type else None
                 result = {
                     "edit": edit,

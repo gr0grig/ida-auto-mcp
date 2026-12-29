@@ -7,6 +7,10 @@ typedef struct Hooks { unsigned tag; Callback run; } Hooks;
 API int __stdcall accumulate(const Job *job, int value) { return job->base + value; }
 API int __stdcall subtract(const Job *job, int value) { return job->base - value; }
 __declspec(dllexport) Callback volatile active_callback = accumulate;
+__declspec(dllexport) const Callback callback_table[3] = {subtract, accumulate, 0};
+API int via_table(unsigned index, const Job *job, int value) {
+    return callback_table[index & 1](job, value) + 12;
+}
 
 API int via_argument(Callback cb, const Job *job, int value) { return cb(job, value) + 1; }
 API int via_global(const Job *job, int value) { return active_callback(job, value) + 2; }
