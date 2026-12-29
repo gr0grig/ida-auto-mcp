@@ -16,7 +16,7 @@ Check `server_health(instance_id=...)` for `ida_version` and `sdk_adapter` befor
 
 The plugin detects SDK capabilities at runtime. It removes Hex-Rays 9.5 inline argument hints from MCP pseudocode while preserving literal text and user comments. IDA's display preferences stay local to the GUI. When transferring an exported function prototype, the parser preserves parameter names by checking the rendered declaration.
 
-To type several independent locals, send one `set_type` list per function. Use `expected_type` to guard against stale selections. For rows marked `local_batch`, undo once with the shared token. Set `preview=true` on every local edit for a rollback preview. See [local type batches](.ssot/contracts/tool_contract.md).
+To type several independent locals, send one `set_type` list per function. Use `expected_type` to guard against stale selections. When also naming reused registers, rename first, refresh bindings and use exact `local_id` values. This lets `set_type` verify the saved names in one transaction. For rows marked `local_batch`, undo once with the shared token. Set `preview=true` on every local edit for a rollback preview. See [local type batches](.ssot/contracts/tool_contract.md).
 
 Use `local_id` from `list_locals` when editing a local across decompilations. Automatic names can change as analysis finishes. Hex-Rays can also recover a switch from a comparison chain or print a pointer guard as an explicit comparison with zero.
 

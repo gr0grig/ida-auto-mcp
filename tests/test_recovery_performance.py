@@ -865,3 +865,30 @@ del hx._writes, hx._real_modify
         assert all(r.get("local_batch") and r["ok"] for r in changed), changed
         assert c.call("undo_annotations", undo_token=changed[0]["undo_token"])["rolled_back"]
         assert read() == original
+
+        # Without a type guard, automatic names can change during inference.
+        plain = [{k: value for k, value in edit.items() if k != "expected_type"} for edit in edits]
+        def preview(rows):
+            return c.call("set_type", edits=[dict(r, preview=True) for r in rows], max_output_chars=0)
+        fallback = preview(plain)
+        assert not any(r.get("local_batch") for r in fallback), fallback
+        assert read() == original
+        names = [dict(func_addr=ea, old=v["local_id"], new=f"sampleValue{i}")
+                 for i, v in enumerate(same[:3])]
+        named = c.call("rename", batch=dict(local=names), compact_locals=True)
+        assert named["local_verified"] == 3, named
+        saved = read()
+        guarded = [dict(plain[0], expected_type="wrong"), *plain[1:]]
+        stale = preview(guarded)
+        assert not stale[0]["ok"] and stale[0]["observed_type"] == same[0]["type"], stale
+        assert read() == saved
+        verified = preview(plain)
+        assert len(verified) == 3 and all(
+            r.get("local_batch") and r["ok"] and r["rolled_back"] for r in verified
+        ), verified
+        assert read() == saved
+        applied = c.call("set_type", edits=plain, max_output_chars=0)
+        assert len(applied) == 3 and all(r.get("local_batch") and r["ok"] for r in applied)
+        assert len({r["undo_token"] for r in applied}) == 1
+        assert c.call("undo_annotations", undo_token=applied[0]["undo_token"])["rolled_back"]
+        assert read() == saved

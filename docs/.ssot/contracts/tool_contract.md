@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.149
+Version: v1.150
 
 ## Store width and byte lifetimes
 
@@ -56,6 +56,8 @@ Preview `separate_stores(addr="function", sites=["first_store"])` for x86/x64 co
 ## Inferred types within a local batch
 
 For local-only `set_type` requests, `expected_type` must match the initial binding. When an earlier successful edit in the same function causes Hex-Rays to infer the exact requested type, the worker still writes and verifies the explicit local override. This requires an unchanged definition, location and width, and excludes arguments and split variables. A different inferred type or a stale initial request still fails.
+
+For [register type batches](../../../src/ida_auto_mcp/ida_mcp/api_types.py), use distinct current `local_id` values in one function. A reused register without `expected_type` is eligible only with an explicit saved name. Supplied type guards always apply. Fresh verification compares all binding IDs, widths, names, name provenance, argument and split flags, unselected explicit types and the requested types. New overlaps or changed bindings cause rollback. [The live regression](../../../tests/test_recovery_performance.py) checks automatic names, stale type guards, preview and undo.
 
 ## Local rename batches
 

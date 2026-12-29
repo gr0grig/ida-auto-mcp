@@ -889,7 +889,7 @@ def _register_batch_slots(ea, cf, keys):
                 return {}, None
             slots[key] = v
         bindings[key] = (v.width, v.name, v.is_arg_var, v.is_split_var(),
-                         None if selected or not v.has_user_type else str(v.type()))
+                         None if selected or not v.has_user_type else str(v.type()), bool(v.has_user_name))
     return slots, bindings
 
 
@@ -918,11 +918,17 @@ def _local_plan(edits):
         slots = _independent_locals(ea, cf)
         bindings = None
         keys = {e.get("local_id") for e in edits}
-        if (all(keys) and len(keys) == len(edits) and not keys.issubset(slots)
-                and all("expected_type" in e for e in edits)):
+        if all(keys) and len(keys) == len(edits) and not keys.issubset(slots):
             slots, bindings = _register_batch_slots(ea, cf, keys)
             if slots.keys() != keys:
                 return None
+            # Retyping can change generated names. Without a caller type guard
+            # only batch explicitly named registers, verified again after saving.
+            for edit in edits:
+                if "expected_type" not in edit:
+                    var = slots[edit["local_id"]]
+                    if not var.has_user_name or not var.name:
+                        return None
         previous = ida_hexrays.lvar_uservec_t()
         ida_hexrays.restore_user_lvar_settings(previous, ea)
         plan = {}
@@ -958,10 +964,10 @@ def _binding_change_reason(before, after):
         if new is None:
             return f"missing {key}"
         if old != new:
-            fields = ("width", "name", "argument", "split", "explicit type")
+            fields = ("width", "name", "argument", "split", "explicit type", "explicit name")
             changes = [field for field, a, b in zip(fields, old, new) if a != b]
             detail = ", ".join(changes)
-            if changes == ["name"]:
+            if changes in (["name"], ["name", "explicit name"]):
                 detail += f" {old[1][:48]!r} -> {new[1][:48]!r}"
             return f"{key} changed {detail}"
     added = next((key for key in after if key not in before), None)
