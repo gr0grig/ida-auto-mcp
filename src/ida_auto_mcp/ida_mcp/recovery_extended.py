@@ -300,6 +300,11 @@ def _verified_writes(ea, cache, path=()):
             target=static_callee(ins)
             if target is None:
                 raise IDAError(f"Unknown indirect call effects at {site:#x}")
+            # A direct self-call contributes the same register set as this
+            # body. Finish checking every instruction and non-self callee
+            # before caching it. Mutual recursion still fails the path guard.
+            if target == ea and ins.ops[0].type == ida_ua.o_near:
+                continue
             regs.update(_verified_writes(target, cache, path + (ea,)))
             continue
         if ins.get_canon_mnem() in ("ret", "retn", "retf"):

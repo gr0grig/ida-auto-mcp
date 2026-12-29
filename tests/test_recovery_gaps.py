@@ -1005,3 +1005,48 @@ print([(m.offset//8,m.size//8,m.name,m.is_gap()) for m in t.iter_udt() if m.offs
         assert binding()["width"] == 100 and "neighbor" in frame()
         assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
         assert frame() == before and binding() == old
+
+
+def test_register_spoils_direct_recursion_checks_rest_of_body(build, tmp_path):
+    body = """
+walk proc frame
+  sub rsp,28h
+  .allocstack 28h
+  .endprolog
+  test ecx,ecx
+  jz short done
+  dec ecx
+  call walk
+  call leaf
+  mov r9d,eax
+done:
+  add rsp,28h
+  ret
+walk endp
+"""
+    bad = body.replace("walk", "unknownCall").replace("done", "unknownDone").replace("call leaf", "call r11")
+    cycle = body.replace("walk", "cycleA").replace("done", "cycleDone").replace("call leaf", "call cycleB")
+    dll = assemble(tmp_path, ".code" + body + bad + cycle + """
+leaf proc
+  mov r8d,ecx
+  mov eax,ecx
+  ret
+leaf endp
+cycleB proc
+  call cycleA
+  ret
+cycleB endp
+""", "walk leaf unknownCall cycleA cycleB")
+    with database(dll, create=True) as (c, _):
+        a = c.exports = exports(c)
+        c.types(**{n: f"int __fastcall {n}(int count)" for n in ("walk", "unknownCall", "cycleA")})
+        for name, message in (("unknownCall", "indirect"), ("cycleA", "Recursive")):
+            with pytest.raises(AssertionError, match=message):
+                c.call("register_evidence", addrs=a[name], spoils="preview")
+        plan = c.call("register_evidence", addrs=a["walk"], spoils="preview")
+        written = set(plan["rows"][0]["written"])
+        assert {"r8", "r9", "rax", "rcx"} <= written and not written & {"r10", "r11"}
+        saved = c.call("register_evidence", addrs=a["walk"], spoils="apply")
+        assert saved["applied"] and saved["rows"] == plan["rows"]
+        assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
+        assert c.call("register_evidence", addrs=a["walk"], spoils="preview") == plan
