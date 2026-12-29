@@ -10,6 +10,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def private_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_AUTO_MCP_REUSE_DIR", str(tmp_path / "reuse"))
+
+
 def test_generation(build):
     with live_session(build("decomp_scan")) as c:
         info = c.server.registry.get_instance(c.instance)
@@ -38,7 +43,7 @@ def test_cache_routing(build, monkeypatch):
     from ida_auto_mcp.server import IdaAutoMcpServer
 
     with live_session(build("decomp_scan")) as c:
-        config = c.call("cache_control", action="configure", enabled=True)
+        config = c.call("cache_control", action="status")
         assert config["settings"]["enabled"]
         router = c.server.router
         original = router._send_request
@@ -131,3 +136,36 @@ print(json.dumps([data,call('cache_control',action='stats')['process_counts']]))
             assert c.call("cache_read", **args, if_digest=observed["digest"])["unchanged"]
             assert c.call("cache_read", **args, fresh=True)["result"] == observed["result"]
         c.call("cache_control", action="stop")
+
+
+def test_distinct_workers_share_only_verified_payloads(build, tmp_path):
+    import shutil
+
+    binary = build("decomp_scan")
+    second = tmp_path / "second" / binary.name
+    second.parent.mkdir()
+    shutil.copyfile(binary, second)
+    for index, target in enumerate((binary, second)):
+        with live_session(target) as c:
+            if not index:
+                c.call("cache_control", action="configure", scope="global", compress=False, memory_mb=0)
+            c.call("analysis_wait")
+            c.call("server_health")
+            def read():
+                return c.call("list_funcs", queries={"count": 100}, max_output_chars=0)
+            result = read()
+            assert read() == result
+            stats = c.call("cache_control", action="stats", scope="global")
+            if not index:
+                original = result
+                assert stats["disk_entries"] == 1, stats
+                continue
+            assert result == original
+            assert stats["disk_entries"] == 2, stats
+            counts = stats["process_counts"]
+            assert counts["shared_payload_writes"] and counts["shared_payload_reads"], stats
+            print("shared bytes", counts["disk_bytes_saved"], flush=True)
+            addr = c.exports["raw_record"]
+            c.python(f"assert ida_name.set_name({addr},'secondOnlyName',ida_name.SN_NOWARN)")
+            c.call("analysis_wait")
+            assert "secondOnlyName" in str(read()) and "secondOnlyName" not in str(original)

@@ -1,4 +1,4 @@
-"""Opt-in caching for complete, detached, generation-checked MCP read responses."""
+"""Shared caching for complete, detached, generation-checked MCP read responses."""
 
 from collections import Counter, OrderedDict
 import hashlib
@@ -12,7 +12,7 @@ import time
 import uuid
 
 from . import read_generation
-from .filelock import FileLock
+from .filelock import FileLock, FileLockTimeout
 from .reuse_store import digest, encode, root, transaction
 from .vendor.zeromcp.jsonrpc import RequestCancelledError
 
@@ -26,14 +26,14 @@ CREATE INDEX IF NOT EXISTS eviction ON entries(touched);
 CREATE TABLE IF NOT EXISTS leases(key TEXT PRIMARY KEY, owner TEXT, deadline REAL);
 """
 DEFAULT = dict(
-    enabled=False, verify=False, measure_tokens=False, memory_mb=256, disk_mb=2048, ttl_sec=900, compress=True
+    enabled=True, verify=False, measure_tokens=False, memory_mb=256, disk_mb=2048, ttl_sec=86400, compress=True
 )
 LIMIT = 8 << 20
 GLOBAL = "*"
 CONTROL = dict(
     name="cache_control",
-    description="Local result cache. Disabled by default. Per-IDB settings inherit global defaults. "
-    "Set disk_mb=0 for memory only. verify compares hits with live reads. Emergency stop clears all scopes.",
+    description="Local result cache. Enabled by default for eligible IDALib reads. Per-IDB settings inherit global defaults. "
+    "TTL defaults to 24 hours. Identical disk payloads are shared across independently verified instances. Set disk_mb=0 for memory only. verify compares hits with live reads. Emergency stop clears all scopes.",
     inputSchema=dict(
         type="object",
         required=["action"],
@@ -49,6 +49,23 @@ CONTROL = dict(
         },
     ),
 )
+
+
+# A zero-length payload references an identical nonempty entry. Keep each
+# worker's own generation, policy and expiration. Older readers safely miss
+# on an empty payload. Install lazily for stores created by previous releases.
+def _share_schema(db):
+    db.execute("CREATE INDEX IF NOT EXISTS content_key ON entries(checksum,codec,size)")
+    db.execute("""
+        CREATE TRIGGER IF NOT EXISTS transfer_content BEFORE DELETE ON entries
+        WHEN length(OLD.payload)>0
+        BEGIN
+          UPDATE entries SET payload=OLD.payload WHERE key=(
+            SELECT key FROM entries WHERE checksum=OLD.checksum AND codec=OLD.codec
+            AND size=OLD.size AND length(payload)=0 ORDER BY expires DESC LIMIT 1
+          );
+        END
+    """)
 
 
 def _db(write=False):
@@ -143,12 +160,22 @@ class ReadCache:
 
     def _policy(self, scope):
         # The settings generation is an inter-process fence. Unreadable state is never a hit.
+        marker = root(create=False) / "policy.epoch"
         try:
-            epoch = (root(create=False) / "policy.epoch").read_bytes()
+            epoch = marker.read_bytes()
         except FileNotFoundError:
-            return dict(DEFAULT), None
+            # Bootstrap without resetting stored overrides. A concurrent stop
+            # must win even if it runs between the first read and the lock.
+            root()
+            try:
+                with FileLock(str(marker) + ".lock", timeout=1):
+                    if not marker.exists():
+                        marker.write_bytes(uuid.uuid4().hex.encode())
+                    epoch = marker.read_bytes()
+            except FileLockTimeout:
+                return dict(DEFAULT, enabled=False), None
         if len(epoch) != 32:
-            return dict(DEFAULT), None
+            return dict(DEFAULT, enabled=False), None
         with self.lock:
             if self.policies.get(scope, (None,))[0] == epoch:
                 return self.policies[scope][1:]
@@ -261,6 +288,18 @@ class ReadCache:
                 "WHERE key=? AND created<=? AND expires>? AND length(payload)<=?",
                 (key, now, now, LIMIT),
             ).fetchone()
+            if row and row[3] == b"":
+                # The alias itself passed the worker-specific key and TTL checks.
+                # A donor is only a byte store. Verify against the alias digest.
+                donor = db.execute(
+                    "SELECT payload FROM entries WHERE checksum=? AND codec=? AND size=? "
+                    "AND length(payload) BETWEEN 1 AND ? LIMIT 1",
+                    (row[5], row[2], row[4], LIMIT),
+                ).fetchone()
+                if not donor:
+                    return None, None
+                row = (*row[:3], donor[0], *row[4:])
+                self._count("shared_payload_reads")
         if row:
             raw = _decode(*row[2:])
             if raw:
@@ -303,18 +342,32 @@ class ReadCache:
                     ).fetchone()
                 ):
                     return
+                _share_schema(db)
+                # DELETE explicitly so that the transfer trigger also runs on refresh.
                 db.execute("DELETE FROM entries WHERE expires<=? OR created>?", (now, now))
+                db.execute("DELETE FROM entries WHERE key=?", (key,))
+                checksum = hashlib.sha256(raw).hexdigest()
+                if len(packed) >= 512 and db.execute(
+                    "SELECT 1 FROM entries WHERE checksum=? AND codec=? AND size=? AND payload=? LIMIT 1",
+                    (checksum, codec, len(raw), packed),
+                ).fetchone():
+                    self._count("shared_payload_writes")
+                    self._count("disk_bytes_saved", len(packed))
+                    packed = b""
                 db.execute(
-                    "INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?,?,?,?,?)",
-                    (key, scope, now, expires, now, codec, hashlib.sha256(raw).hexdigest(), len(raw), packed),
+                    "INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?)",
+                    (key, scope, now, expires, now, codec, checksum, len(raw), packed),
                 )
-                total = db.execute("SELECT sum(length(payload)) FROM entries").fetchone()[0]
+                # Account for alias metadata too. Evicting a donor can move its
+                # bytes to another live entry without reducing payload size.
+                total = db.execute("SELECT sum(256+length(payload)) FROM entries").fetchone()[0]
                 while total > cap:
                     oldest, n = db.execute(
                         "SELECT key,length(payload) FROM entries ORDER BY touched LIMIT 1"
                     ).fetchone()
+                    changed = db.total_changes
                     db.execute("DELETE FROM entries WHERE key=?", (oldest,))
-                    total -= n
+                    total -= 256 + (n if db.total_changes == changed + 1 else 0)
                     self._count("evictions")
         self._remember(key, raw, now, expires, cfg["memory_mb"] << 20)
 

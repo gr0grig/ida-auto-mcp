@@ -22,7 +22,6 @@ def case(tmp_path, monkeypatch):
     def run(cache=c, send=fetch, identity=info, event=None):
         return cache.read(identity, dict(name="list_funcs", arguments={}), event, send)
 
-    c.control(None, dict(action="configure", enabled=True))
     return c, generation, run, calls, info
 
 
@@ -182,9 +181,12 @@ def test_disabled_policy_has_no_storage_or_generation_side_effects(tmp_path, mon
             lambda: calls.append(1) or {"structuredContent": {"n": len(calls)}},
         )["structuredContent"]["n"]
 
-    assert (read(), read()) == (1, 2)
-    assert not markers and not folder.exists()
+    assert not folder.exists()
     other.control(None, dict(action="configure", enabled=False))
+    files = set(folder.iterdir())
+    assert (read(), read()) == (1, 2)
+    assert not markers and set(folder.iterdir()) == files
+    assert not server.control(None, dict(action="stats"))["disk_entries"]
     assert read() == 3 and not markers
     other.control(None, dict(action="configure", enabled=True))
     assert (read(), read()) == (4, 4)
@@ -193,3 +195,67 @@ def test_disabled_policy_has_no_storage_or_generation_side_effects(tmp_path, mon
     other.control(None, dict(action="stop"))
     assert (read(), read()) == (5, 6)
     assert len(markers) == previous
+
+
+def test_default_policy_survives_restart_and_respects_stop(case, tmp_path):
+    c, _, run, calls, _ = case
+    marker = tmp_path / "policy.epoch"
+    assert not marker.exists()
+    assert run() == run(rc.ReadCache()) and len(calls) == 1
+    epoch = marker.read_bytes()
+    marker.write_bytes(b"")
+    assert run() == run() and len(calls) == 3
+    marker.write_bytes(epoch)
+    c.control(None, dict(action="stop"))
+    marker.unlink()
+    assert not rc.ReadCache().control(None, dict(action="status"))["settings"]["enabled"]
+    assert run() == run() and len(calls) == 5
+    c.control(None, dict(action="inherit"))
+    assert run() == run() and len(calls) == 6
+
+
+def test_shared_disk_bytes_keep_separate_authority(case, monkeypatch):
+    cache, gen, run, calls, info = case
+    cache.control(None, dict(action="configure", compress=False, memory_mb=0))
+    other = dict(info, idb_path="second.idb", pid=22, port=89)
+    first = run()
+    assert run(identity=other) == first and len(calls) == 2
+    assert cache.metrics["shared_payload_writes"] == 1
+    with rc._db() as db:
+        lengths = sorted(x[0] for x in db.execute("SELECT length(payload) FROM entries"))
+    assert lengths == [0, cache.metrics["disk_bytes_saved"]] and lengths[1] > 5000
+    remote = rc.ReadCache()
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 3600)
+    assert run(remote, identity=other) == first and len(calls) == 2
+    assert remote.metrics["shared_payload_reads"] == 1
+
+    class Registry:
+        def get_instance(self, _):
+            return info
+
+    cache.control(Registry(), dict(action="clear", scope="database"))
+    assert run(remote, identity=other) == first and len(calls) == 2
+    assert run() == first and len(calls) == 3
+    gen[0] = "changed"
+    different = {"structuredContent": {"blob": "b" * 5000}}
+    assert run(identity=other, send=lambda: different) == different
+    assert run(remote, identity=other) == different
+    assert run(remote) == first and len(calls) == 4
+    monkeypatch.setattr(time, "time", lambda: now + 92000)
+    assert run(remote) == first and len(calls) == 5
+
+
+def test_corrupt_shared_payload_forces_live_read(case):
+    cache, _, run, calls, info = case
+    cache.control(None, dict(action="configure", compress=False, memory_mb=0))
+    second = dict(info, idb_path="other.idb", pid=42)
+    original = run()
+    assert run(identity=second) == original and len(calls) == 2
+    with rc._db(True) as db:
+        db.execute("UPDATE entries SET payload=X'00' WHERE length(payload)>0")
+    assert run(identity=second) == original and len(calls) == 3
+    # Check before acquiring the lease and again after obtaining it.
+    assert cache.metrics["corrupt"] == 2
+    assert run() == original and len(calls) == 4
+    assert run(identity=second) == run() == original and len(calls) == 4
