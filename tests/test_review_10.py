@@ -1154,3 +1154,36 @@ def test_register_binding_diagnostics():
         "id changed width, split, explicit type"
     )
     assert len(reason(old, {"id": (4, "x" * 1000, False, False, None)})) < 100
+
+
+def test_review_batch_reuses_exact_ranges_only_within_one_request(monkeypatch):
+    import hashlib
+    import json
+    import sys
+    from types import SimpleNamespace as Obj
+    pkg = "ida_auto_mcp.ida_mcp"
+    monkeypatch.setitem(sys.modules, pkg + ".api_analysis", Obj(_snapshot_function=None))
+    reads, lookups = [], []
+    end, content = 24, "original"
+    env = dict(__package__=pkg, hashlib=hashlib, json=json,
+               ida_funcs=Obj(get_func=lambda ea: lookups.append(ea) or Obj(start_ea=16)),
+               ida_name=Obj(get_ea_name=lambda _: "test"),
+               idautils=Obj(Chunks=lambda _: [(16, end)]),
+               ida_nalt=Obj(is_type_guessed_by_hexrays=lambda _: False),
+               idc=Obj(get_type=lambda _: "int ()"),
+               _range_digest=lambda a, b: reads.append((a, b)) or [a, b, content],
+               _review_ctree=lambda *_: None)
+    entity = _worker_function("api_reviews.py", "_entity", env)
+    def fresh():
+        return {"batch_owners": {}, "batch_ranges": {}}
+    cache = fresh()
+    shallow = entity(17, False, cache)
+    deep = entity(17, True, cache)
+    assert deep != shallow and entity(18, True, cache) == deep
+    assert reads == [(16, 24)] and lookups == [17, 18]
+    assert entity(17, True, {}) == deep and entity(17, False, {}) == shallow
+    content = "changed"
+    assert entity(17, True, fresh()) != deep
+    end = 25
+    assert entity(17, True, cache, legacy=True) != deep
+    assert reads[-1] == (16, 25)

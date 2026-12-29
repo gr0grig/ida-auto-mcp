@@ -240,8 +240,15 @@ def _review_ctree(start, cache):
 
 
 def _entity(ea, detailed, cache, legacy=False):
-    func = ida_funcs.get_func(ea)
-    start = func.start_ea if func else ida_bytes.get_item_head(ea)
+    owners = cache.get("batch_owners")
+    if owners is not None and ea in owners:
+        start, func = owners[ea]
+    else:
+        owner = ida_funcs.get_func(ea)
+        func = bool(owner)
+        start = owner.start_ea if func else ida_bytes.get_item_head(ea)
+        if owners is not None:
+            owners[ea] = start, func
     key = (start, detailed, legacy)
     if key in cache:
         return cache[key]
@@ -250,7 +257,19 @@ def _entity(ea, detailed, cache, legacy=False):
     # First decompilation may populate a previously absent guessed prototype.
     # The detailed snapshot already covers the effective ctree type.
     guessed = func and not legacy and ida_nalt.is_type_guessed_by_hexrays(start)
-    state = [name, None if guessed else idc.get_type(start), [_range_digest(a, b) for a, b in ranges]]
+    # The same bytes can occur in both a shallow xref and a detailed target.
+    # Reuse only identical bounds during this synchronous batch. Keep the two
+    # entity fingerprints, type checks and all per-site xrefs independent.
+    digests = cache.get("batch_ranges")
+    chunks = []
+    for a, b in ranges:
+        if digests is not None and (a, b) in digests:
+            chunks.append(digests[a, b])
+        else:
+            chunks.append(_range_digest(a, b))
+            if digests is not None:
+                digests[a, b] = chunks[-1]
+    state = [name, None if guessed else idc.get_type(start), chunks]
     if detailed and not func:
         from .api_analysis import _referenced_layout
 
@@ -505,7 +524,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
-    grouped, prepared, cache = {}, [], {}
+    grouped, prepared, cache = {}, [], {"batch_owners": {}, "batch_ranges": {}}
     missing = set()
     functions, mapped = {}, set()
     required_entry = None
