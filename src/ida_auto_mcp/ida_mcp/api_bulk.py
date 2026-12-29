@@ -160,6 +160,33 @@ def _local_rows(check, cf, plain, all_locals, context_lines, include_placeholder
     return dict(rows=list(variables.values()), lines=lines, **({"protected_ids": protected} if include_placeholders else {}))
 
 
+def _prototype_name_audit(check, cf):
+    """Check declared parameter names independently of lvar overrides."""
+    ea = cf.entry_ea
+    declared, args = ti.tinfo_t(), ti.func_type_data_t()
+    result = dict(checked=0, mismatches=0, conflicts=[])
+    if not ida_nalt.get_tinfo(declared, ea):
+        return dict(result, status="absent")
+    if not declared.is_func() or not declared.get_func_details(args):
+        return dict(result, status="unreadable")
+    positions = list(cf.argidx)
+    variables = cf.get_lvars()
+    if (len(positions) != len(args) or len(set(positions)) != len(positions)
+            or any(not 0 <= i < len(variables) or not variables[i].is_arg_var for i in positions)):
+        return dict(result, status="unbound", declared=len(args), visible=len(positions))
+    for index, (arg, pos) in enumerate(zip(args, positions)):
+        check()
+        if not arg.name:
+            continue
+        result["checked"] += 1
+        var = variables[pos]
+        if var.name != arg.name:
+            result["conflicts"].append(dict(index=index, local_id=local_id(ea, var),
+                                            saved_name=arg.name, current_name=var.name))
+    result["mismatches"] = len(result["conflicts"])
+    return dict(result, status="checked")
+
+
 def _saved_name_audit(check, cf):
     """Compare saved locators and visible names without assuming drift is an error."""
     ea = cf.entry_ea
@@ -203,7 +230,7 @@ def local_evidence(
     detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."] = "full",
     include_code: Annotated[bool, "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."] = False,
     names: Annotated[list[str] | None, "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."] = None,
-    audit_saved_names: Annotated[bool, "Compare all saved Hex-Rays local names with visible local IDs on both passes. saved_names reports conflicts regardless of row filters. A moved or missing binding needs manual review."] = False,
+    audit_saved_names: Annotated[bool, "Check saved_names (Hex-Rays locals) and prototype_names (declared arguments) separately on both passes, regardless of row filters. Inspect conflicts and prototype_names.status before using the counts."] = False,
 ) -> dict:
     """Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]
     and one-based line references for local naming. Function warnings and colored spans are unfiltered.
@@ -224,6 +251,7 @@ def local_evidence(
         fields = _local_rows(check, cf, plain, all_locals or selected is not None, context_lines, include_placeholders)
         if audit_saved_names:
             fields["saved_names"] = _saved_name_audit(check, cf)
+            fields["prototype_names"] = _prototype_name_audit(check, cf)
         if include_code:
             fields["code"] = "\n".join(plain)
         return fields

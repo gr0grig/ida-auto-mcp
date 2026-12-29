@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.218
+Version: v1.219
 
 ## Stack addresses in pointer differences
 
@@ -196,7 +196,7 @@ The [coverage tools](../../../src/ida_auto_mcp/ida_mcp/api_coverage.py) and [wor
 
 ## Local naming evidence
 
-[local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. For stable functions only, `detail="bindings"` returns local IDs, names and types. `detail="assignments"` also includes assignments. Both omit the line map and preserve diagnostic metadata and protected IDs. The default `full` includes all columns. Reduction happens after both full reads match. With `audit_saved_names=true`, both passes also check every named Hex-Rays saved locator against visible locals before filtering. The per-function `saved_names` object contains `checked`, `mismatches` and `conflicts`. Each conflict lists the stored `local_id`, `saved_name`, `current_names` at that location and all `visible_ids` using the saved name. A mismatch alone does not establish a lost edit. Generated locals are selected by default. `include_placeholders=true` adds numbered placeholders, including arguments and saved names. `protected_ids` identifies saved names in this mode. Prefer body references over declaration lines. `decomp_scan` can attach `instruction_context` to findings for scalar comparisons and x87 leaves without changing their status. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
+[local_evidence](../../../src/ida_auto_mcp/ida_mcp/api_bulk.py) compares two fresh observations, including the paired diagnostic fingerprints, warnings, red spans and projection. For stable functions only, `detail="bindings"` returns local IDs, names and types. `detail="assignments"` also includes assignments. Both omit the line map and preserve diagnostic metadata and protected IDs. The default `full` includes all columns. Reduction happens after both full reads match. With `audit_saved_names=true`, both passes also check every named Hex-Rays saved locator against visible locals before filtering. The per-function `saved_names` object contains `checked`, `mismatches` and `conflicts`. Each conflict lists the stored `local_id`, `saved_name`, `current_names` at that location and all `visible_ids` using the saved name. A mismatch alone does not establish a lost edit. `prototype_names` independently checks named arguments in the stored function type against `cf.argidx`. It reports `checked`, `mismatches`, `conflicts` and `status` (`checked`, `absent`, `unreadable` or `unbound`). An unbound prototype has no reliable one-to-one mapping. Conflict indexes are zero-based. Generated locals are selected by default. `include_placeholders=true` adds numbered placeholders, including arguments and saved names. `protected_ids` identifies saved names in this mode. Prefer body references over declaration lines. `decomp_scan` can attach `instruction_context` to findings for scalar comparisons and x87 leaves without changing their status. Calls identify zero-based argument positions. Fields identify byte offsets. Context matches are lexical hints. Unstable observations and failures are separate from accepted rows. See [live comparisons](../../../tests/test_bulk_evidence_live.py).
 
 ## Database metadata differences
 

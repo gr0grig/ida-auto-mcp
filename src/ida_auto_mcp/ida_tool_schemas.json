@@ -4756,7 +4756,7 @@
         },
         "audit_saved_names": {
           "type": "boolean",
-          "description": "Compare all saved Hex-Rays local names with visible local IDs on both passes. saved_names reports conflicts regardless of row filters. A moved or missing binding needs manual review."
+          "description": "Check saved_names (Hex-Rays locals) and prototype_names (declared arguments) separately on both passes, regardless of row filters. Inspect conflicts and prototype_names.status before using the counts."
         }
       },
       "required": [

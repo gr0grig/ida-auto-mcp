@@ -1587,3 +1587,23 @@ def test_saved_name_audit_distinguishes_register_source_and_stack_destination():
         dict(local_id=src.key, saved_name="after", current_names=["v10"], visible_ids=[dest.key])])
     src.name = settings.lvvec[0].name = "requestedAfter"
     assert audit(lambda: None, cf) == dict(checked=1, mismatches=0, conflicts=[])
+
+
+@pytest.mark.parametrize("positions", [[0], [0, 0], [0, -1], [1, 2], [0, 2]])
+def test_prototype_audit_does_not_infer_missing_bindings(positions):
+    from types import SimpleNamespace as Obj
+    args = [Obj(name="input"), Obj(name="output")]
+    typ = Obj(is_func=lambda: True, get_func_details=lambda _: True)
+    api = Obj(tinfo_t=lambda: typ, func_type_data_t=lambda: args)
+    nalt = Obj(get_tinfo=lambda *_: True)
+    audit = _worker_function("api_bulk.py", "_prototype_name_audit", dict(ti=api, ida_nalt=nalt))
+    cf = Obj(entry_ea=1, argidx=positions, get_lvars=lambda: [
+        Obj(is_arg_var=True), Obj(is_arg_var=True), Obj(is_arg_var=False)])
+    report = audit(lambda: None, cf)
+    assert report["status"] == "unbound" and report["checked"] == 0
+    assert report["declared"] == 2 and report["visible"] == len(positions)
+    nalt.get_tinfo = lambda *_: False
+    assert audit(lambda: None, cf)["status"] == "absent"
+    nalt.get_tinfo = lambda *_: True
+    typ.get_func_details = lambda _: False
+    assert audit(lambda: None, cf)["status"] == "unreadable"

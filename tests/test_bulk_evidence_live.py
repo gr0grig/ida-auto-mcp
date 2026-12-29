@@ -603,3 +603,41 @@ h.mark_cfunc_dirty({ea})
     with live_session(saved, load_exports=False) as copy:
         copy.call("decompile", addr=ea)
         assert audit(copy) == result
+
+
+def test_local_evidence_prototype_name_override(build, tmp_path):
+    saved = tmp_path / "overridden.i64"
+    with live_session(build("decomp_callsite")) as c:
+        ea = c.exports["three_values"]
+        c.types(three_values="int __cdecl three_values(int first, int middle, int last);")
+
+        def audit(client):
+            out = client.call("local_evidence", addrs=ea, detail="bindings", names=["first"],
+                              audit_saved_names=True, context_lines=0)
+            assert not out["partial"], out
+            fields = out["functions"][ea]
+            assert [r[1] for r in fields["rows"]] == ["first"]
+            return fields["prototype_names"], fields["saved_names"]
+
+        original, _ = audit(c)
+        assert original == dict(status="checked", checked=3, mismatches=0, conflicts=[])
+        c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({ea},flags=h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+arg=cf.get_lvars()[cf.argidx[1]]
+info=h.lvar_saved_info_t()
+info.ll=h.lvar_locator_t(arg.location,arg.defea)
+info.name="visibleMiddle"
+assert h.modify_user_lvar_info({ea},h.MLI_NAME,info)
+h.mark_cfunc_dirty({ea})
+""")
+        proto, local = audit(c)
+        assert proto["checked"] == 3 and proto["mismatches"] == 1, (proto, local)
+        conflict, = proto["conflicts"]
+        assert conflict["index"] == 1 and conflict["saved_name"] == "middle"
+        assert conflict["current_name"] == "visibleMiddle" and conflict["local_id"]
+        assert local["checked"] >= 1 and not local["conflicts"]
+        assert c.call("idb_save", path=str(saved), verify_decompilation="sample", timeout_sec=120)["ok"]
+    with live_session(saved, load_exports=False) as copy:
+        assert audit(copy) == (proto, local)

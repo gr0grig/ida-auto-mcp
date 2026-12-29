@@ -269,6 +269,9 @@ name or outgoing references before saving. See
 Use `local_evidence(addrs=[...], detail="bindings", audit_saved_names=true)`
 after a prototype change or when a saved name appears on another variable.
 Compare `saved_names.conflicts` with the assignments before renaming.
+For arguments also inspect `prototype_names.status` and `prototype_names.conflicts`.
+A saved local override can disagree with the declared parameter even if the
+local itself matches. Only `status="checked"` confirms a mapped prototype.
 An incoming register and its stack copy may have separate lifetimes.
 The audit covers all saved names even with a `names` filter. Check
 `unstable_functions` and `errors` before using the results.
