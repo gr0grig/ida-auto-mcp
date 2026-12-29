@@ -500,7 +500,7 @@ def _review_matches(candidates, item, site, indexes):
     return indexes[key].get((subject or None, evidence or None), ())
 
 
-def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False, exact_entries=False):
+def _record_many(items, records, *, persist=True, use_cache=False, partial=False, reconfirm_ids=None, single_function=False, exact_entries=False, expected_ids=None):
     from .api_decomp_scan import (Inspection, RULES, DATA_AUDIT, _code_spans, _global_row,
                                   _unnamed_global, _data_audit_rows, _hidden_rows)
 
@@ -625,6 +625,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             standalone[site] = [r for r in rows if r["ea"] == hex(ea) and r["rule"] == rule]
         candidates = rows if entry is not None or site is None else standalone[site]
         matches = _review_matches(candidates, item, site, indexes)
+        if expected_ids and i in expected_ids:
+            matches = [r for r in matches if _key(r) == expected_ids[i]]
         if not matches and reconfirm_ids:
             matches = [r for r in candidates if _extended(item, r)]
         if len(matches) != 1:
@@ -678,11 +680,34 @@ def _reconfirm(ids, records, **options):
     return _record_many(items, records, reconfirm_ids=ids, **options)
 
 
-def _expand_groups(groups):
+def _expand_groups(groups, records, expected_ids):
     if not isinstance(groups, list) or not 1 <= len(groups) <= 100:
         raise IDAError("Expected 1..100 review groups")
     items = []
+    used_ids = set()
     for index, group in enumerate(groups):
+        if isinstance(group, dict) and set(group) == {"function", "rule", "review_ids"}:
+            ids = group["review_ids"]
+            if not isinstance(ids, list) or not ids or len(items) + len(ids) > 500:
+                raise IDAError("Expected nonempty groups with at most 500 total rows")
+            entry = group["function"]
+            if type(entry) not in (int, str) or (isinstance(entry, str) and not entry.strip()):
+                raise IDAError(f"Group {index} requires a function entry")
+            entry = parse_address(entry)
+            for rid in ids:
+                if not isinstance(rid, str) or rid not in records or rid in used_ids:
+                    raise IDAError(f"Group {index} contains an unknown or duplicate review ID")
+                saved = records[rid]
+                row = saved["finding"]
+                if (row.get("rule") != group["rule"] or not row.get("function")
+                        or parse_address(row["function"]) != entry or not row.get("evidence")
+                        or _key(row) != rid):
+                    raise IDAError(f"Group {index} does not match the saved finding")
+                used_ids.add(rid)
+                expected_ids[len(items)] = rid
+                items.append(dict(row, note=saved["note"],
+                                  related_addrs=[hex(a) for a in saved["related"]]))
+            continue
         keys = set(group) - {"note_prefix"} if isinstance(group, dict) else set()
         if keys not in ({"function", "rule", "rows"}, {"site", "rule", "rows"}):
             raise IDAError(f"Group {index} requires rule, rows, either function or site, and optionally note_prefix")
@@ -730,7 +755,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None,
                  failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False,
                  forget: Annotated[list[str] | None, {"minItems": 1, "maxItems": 500}, "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."] = None,
-                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. 500 rows total, flat indexes."] = None) -> dict:
+                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."] = None) -> dict:
     """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
     if groups is not None and any(x is not None for x in (items, function_items, reconfirm, forget)):
         raise IDAError("Provide groups alone")
@@ -755,7 +780,9 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
         raise IDAError("Choose either verbose or failures_only")
     options = dict(partial=partial, use_cache=use_cache)
     if groups is not None:
-        rows = _record_many(_expand_groups(groups), _records(), exact_entries=True, **options)
+        records, expected_ids = _records(), {}
+        expanded = _expand_groups(groups, records, expected_ids)
+        rows = _record_many(expanded, records, exact_entries=True, expected_ids=expected_ids, **options)
     elif function_items is not None:
         if items is not None or reconfirm is not None or not 1 <= len(function_items) <= 500:
             raise IDAError("Provide 1..500 function_items alone")

@@ -6631,7 +6631,7 @@
           ],
           "minItems": 1,
           "maxItems": 100,
-          "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. 500 rows total, flat indexes."
+          "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."
         }
       },
       "required": []

@@ -265,6 +265,21 @@ for i in range(170):
         expected = {r[0]: g["note_prefix"] + r[0] for g in compressed for r in g["rows"]}
         assert {x["ea"]: x["review_note"] for x in scan() if x.get("review_state") == "reviewed"} == expected
         ids = [row["review_id"] for row in cached["reviews"]]
+        reuse = dict(function=addr, rule="ida_problem", review_ids=ids[:100])
+        mixed = [reuse, packed[1]]
+        for bad in (dict(function="0x30000001"), dict(rule="warning"), dict(note_prefix="x"),
+                    dict(review_ids=[]), dict(review_ids=[None]), dict(review_ids=["missing"]),
+                    dict(review_ids=ids[:1]*2), dict(review_ids=ids*3)):
+            reject(groups=[packed[1], dict(reuse, **bad)], partial=True)
+        reject(groups=[reuse, reuse], partial=True)
+        reject(groups=[reuse, packed[0]])
+        reject(groups=[reuse, groups(stale)[1]])
+        assert {x["ea"]: x["review_note"] for x in scan() if x.get("review_state") == "reviewed"} == expected
+        assert c.call("review_batch", groups=mixed, max_output_chars=0) == result
+        current = [x for x in scan() if x.get("review_state") == "reviewed"]
+        assert [x["review_note"] for x in current] == [
+            expected[x["ea"]] if i < 100 else items[i]["note"] for i, x in enumerate(current)]
+        assert len(current) == 170
         for invalid in ([], ids + ["missing"], ids + ids[:1], ids[:1] + [None], ids * 3):
             reject(forget=invalid)
         for other in (dict(items=items[:1]), dict(reconfirm=ids[:1]), dict(function_items=items),
@@ -279,6 +294,11 @@ for i in range(170):
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 170
         c.python("import ida_problems as p; p.forget_problem(p.PR_ILLADDR, 0x30000000)")
         reject(function_items=items, use_cache=True)
+        reject(groups=[compressed[1], reuse])
+        assert all(x["review_note"] == items[0]["note"] for x in scan() if x.get("review_state") == "reviewed")
+        stale_ids = c.call("review_batch", groups=[compressed[1], reuse], partial=True, failures_only=True)
+        assert stale_ids["saved"] == 169 and stale_ids["skipped"] == 1
+        assert stale_ids["reviews"][0]["index"] == 70 and stale_ids["reviews"][0]["status"] == "stale"
         assert sum(row.get("review_state") == "reviewed" for row in scan()) == 169
 
 
