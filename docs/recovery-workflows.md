@@ -287,3 +287,14 @@ All supplied selectors must still match. With `partial=true`, a stale row's
 At the same site, a matching storage ID takes precedence over an outdated
 local index in the suggestions. Check the evidence before resubmitting.
 `summary_only=true` omits suggestions.
+
+### Split stack records
+
+`decomp_scan(kinds="raw_fields")` can flag a stack buffer that appears as
+several locals. The call must pass its address or array followed by a constant
+count (3..65536) and compare its return value with that count for equality
+or inequality. The initial local must be smaller than the count. At least
+two distinct interior offsets must have stack references at higher instruction
+addresses. This is a review candidate. Check the actual units, control flow,
+field widths and stack bounds before applying a structure. The evidence shows
+up to twelve offsets. Rescan the function after applying the type.

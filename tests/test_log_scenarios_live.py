@@ -2440,3 +2440,46 @@ def test_scan_local_ids_and_review_guard(build):
         assert c.call("review_batch", items=[item])["saved"] == 1
         reviewed = c.call("decomp_scan", **opts, include_reviewed=True)
         assert reviewed["findings"][0]["review_state"] == "reviewed"
+
+
+def test_raw_fields_split_stack_transfer(build, tmp_path):
+    source = tmp_path / "stackrecord.c"
+    source.write_text("""
+typedef int (*Transfer)(void *, void *, unsigned int, unsigned int);
+__declspec(dllexport) int fixture(Transfer cb) {
+    unsigned char data[88];
+    if (cb(0, data, 88, 0) != 88) return 0;
+    return *(int *)(data + 4) + *(int *)(data + 68) + *(int *)(data + 80);
+}
+__declspec(dllexport) int small(Transfer cb) {
+    unsigned char data[8];
+    if (cb(0, data, 8, 0) != 8) return 0;
+    return *(int *)(data + 1) + data[5] + data[6];
+}
+__declspec(dllexport) int mismatch(Transfer cb) {
+    unsigned char data[88];
+    if (cb(0, data, 88, 0) != 1) return 0;
+    return *(int *)(data + 4) + *(int *)(data + 68) + *(int *)(data + 80);
+}
+""", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        addr = c.exports["fixture"]
+        c.declare("struct __attribute__((packed)) Transfer88 { int start; int base; char pad[60]; int length; int extra; int unknown; int offset; int end; };",
+                  "struct __attribute__((packed)) Transfer8 { char tag; int value; char x; char y; char end; };")
+        for name, count, offsets in (("fixture", 88, [4, 68, 80]), ("small", 8, [1, 5, 6]),
+                                     ("mismatch", 88, [])):
+            addr = c.exports[name]
+            c.types(**{name: f"int {name}(int (*cb)(void *io, void *buffer, unsigned int byteCount, unsigned int offset))"})
+            def scan():
+                result = c.scan(addrs=addr, kinds="raw_fields", verify_stability=True)
+                assert not result["errors"] and not result["unstable_functions"]
+                return [x for x in result["findings"] if "split stack record" in x["evidence"]]
+            if not offsets:
+                assert not scan()
+                continue
+            row, = scan()
+            assert f"{count} bytes" in row["evidence"] and str(offsets) in row["evidence"], row
+            local = c.call("list_locals", addr=addr, max_output_chars=0)["locals"][int(row["subject"].split()[1])]
+            c.edit("set_type", edits=dict(kind="local", addr=addr, local_id=local["local_id"],
+                                         variable=local["name"], ty=f"Transfer{count}"))
+            assert not scan()
