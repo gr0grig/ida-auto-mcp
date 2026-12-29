@@ -271,7 +271,7 @@ class TypeEdit(TypedDict, total=False):
     struct: Annotated[str, "Named structure for kind=field"]
     field: Annotated[str, "Direct member name for kind=field"]
     expected_type: Annotated[str, "Exact current member type from ida://struct/{name} or local type from list_locals"]
-    preview: Annotated[bool, "Preview a field layout, global resize or local-only batch without retaining changes"]
+    preview: Annotated[bool, "Preview a field layout, global resize, function-only preflight or local-only batch without retaining changes"]
     offset: Annotated[int, "Global preview byte offset from the data item start; follow next_offset"]
     allow_resize: Annotated[bool, "Allow a change of member width. The record size stays protected unless keep_size=false."]
     keep_size: Annotated[bool, "Preserve total record size and other offsets by default. Allow an intentional record resize only with false and allow_resize=true."]

@@ -2348,7 +2348,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
     Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
-    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function signature preview is unsupported.
+    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.
     For globals expected_size checks the proposed type in bytes. A preview reports size_matches without writing. A mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
     reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
@@ -2380,10 +2380,14 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         return [dict(edit=e, ok=False, applied=False, error="stack_tail_gap requires local edits") for e in edits]
     if any(type(e.get("preview", False)) is not bool for e in edits):
         return [dict(edit=e, ok=False, applied=False, error="preview must be boolean") for e in edits]
-    if any(e.get("preview") and (e.get("kind") == "function" or
-           (not e.get("kind") and "signature" in e)) for e in edits):
-        return [dict(edit=e, ok=False, applied=False, error="Function signature preview is unsupported. No edits applied")
-                for e in edits]
+    preview_functions = [bool(e.get("preview") and (e.get("kind") == "function" or
+                         (not e.get("kind") and "signature" in e))) for e in edits]
+    if any(preview_functions):
+        if atomic_calls or not all(preview_functions):
+            return [dict(edit=e, ok=False, applied=False, error="Submit function previews separately")
+                    for e in edits]
+        return [dict(row, applied=False, preview=True, preview_mode="preflight")
+                for row in _edit_types(edits)]
     if atomic_calls:
         try:
             return _set_callsite_group(edits)
@@ -2583,6 +2587,8 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     continue
 
                 if not func:
+                    if edit.get("preview"):
+                        raise ValueError("Function preview requires an existing function")
                     seg = idaapi.getseg(ea)
                     existing = ida_typeinf.tinfo_t()
                     if not (seg and seg.type in (idaapi.SEG_CODE, idaapi.SEG_XTRN)
@@ -2624,6 +2630,23 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 if lost and edit.get("allow_rename") is not True:
                     results.append(dict(edit=edit, ok=False, applied=False, lost_names=lost,
                                         error="Explicit argument rename requires allow_rename=true"))
+                    continue
+                if edit.get("preview"):
+                    start = func.start_ea
+                    name = idc.get_name(start) or ida_funcs.get_func_name(start)
+                    proposed = ida_typeinf.print_tinfo("", 0, 0, ida_typeinf.PRTYPE_1LINE, tif, name, "")
+                    if not proposed:
+                        raise ValueError("Cannot render proposed signature")
+                    errors = {hex(k): v for k, v in (baseline or {}).items() if isinstance(v, str)}
+                    row = dict(edit=edit, ok=not errors, addr=hex(start),
+                               current_signature=idc.get_type(start), proposed_signature=proposed,
+                               preserved_arguments=carried, lost_names=lost,
+                               callers_selected=len(entries) - 1, more_callers=more_callers)
+                    if errors:
+                        row.update(error="Cannot verify local baselines", baseline_errors=errors)
+                    if saved_settings is not None:
+                        row["saved_local_count"] = len(saved_settings.lvvec)
+                    results.append(row)
                     continue
                 previous = ida_typeinf.tinfo_t()
                 old_args = ida_typeinf.func_type_data_t()

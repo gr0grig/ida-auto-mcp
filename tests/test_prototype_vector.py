@@ -100,6 +100,18 @@ print(bool(d[0].flags & t.FAI_HIDDEN))
 """
         assert c.python(inspect) == "True"
         edit = dict(kind="function", addr=addr, preserve_locals=True, caller_limit=0)
+        planned = dict(edit, signature=signature, verify_locals=True, preview=True)
+        inferred = dict(planned)
+        del inferred["kind"]
+        conflict = dict(inferred, signature=signature.replace("void *", "char *"))
+        rows = c.call("set_type", edits=[planned, inferred, conflict], max_output_chars=0)
+        assert [x["ok"] for x in rows] == [True, True, False], rows
+        assert all(x["preview"] and not x["applied"] and "undo_token" not in x for x in rows)
+        assert rows[0]["saved_local_count"] == 1 and rows[0]["proposed_signature"] == rows[1]["proposed_signature"]
+        assert "saved argument 1" in rows[2]["error"]
+        mixed = c.call("set_type", edits=[planned, dict(edit, signature=signature)])
+        assert all(not x["ok"] and not x["applied"] for x in mixed)
+        assert c.python(inspect) == "True"
         row, = c.call("set_type", edits=dict(edit, signature=signature))
         assert row["ok"], row
         assert c.python(inspect) == "False"

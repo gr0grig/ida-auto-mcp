@@ -107,7 +107,9 @@ def test_no_write_on_preview(build):
                 kind="function", addr=addr, preview=True, signature="float __cdecl read_index(float x);"
             ),
         )[0]
-        assert signature() == old and not result["applied"] and "preview" in result["error"]
+        assert signature() == old and not result["applied"] and result["ok"]
+        assert result["preview_mode"] == "preflight" and "float" in result["proposed_signature"]
+        assert "stored_signature" not in result
         c.declare("struct ActualRecord { int count; };")
         result = c.call(
             "set_type",
