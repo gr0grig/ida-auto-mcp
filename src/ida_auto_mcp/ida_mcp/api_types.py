@@ -2122,7 +2122,17 @@ def _global_resize_preview(ea, tif, offset):
         flags = ida_bytes.get_flags(pos)
         head = ida_bytes.get_item_head(pos)
         label = idc.get_name(pos)
-        comments = [s for repeat in (False, True) if (s := ida_bytes.get_cmt(pos, repeat))]
+        if pos == head:
+            comments = [s for repeat in (False, True) if (s := ida_bytes.get_cmt(pos, repeat))]
+        elif ida_bytes.has_cmt(flags):
+            # get_cmt(tail) returns the head text. The original comments at
+            # this offset survive a merge and reappear if the item is split.
+            import ida_netnode
+            node = ida_netnode.netnode(ida_nalt.ea2node(pos))
+            comments = [s for index in (ida_nalt.NSUP_CMT, ida_nalt.NSUP_REPCMT)
+                        if (s := node.supstr(index))]
+        else:
+            comments = []
         incoming = [{"from": hex(x.frm), "type": x.type} for x in idautils.XrefsTo(pos)]
         outgoing = [{"to": hex(x.to), "type": x.type} for x in idautils.XrefsFrom(pos)]
         if not (ida_bytes.is_head(flags) or label or comments or incoming or outgoing):

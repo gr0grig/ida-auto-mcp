@@ -2066,3 +2066,32 @@ assert node.setblob(b'{"z":{},"a":{"finding":null}}', 0, "R")
             result = c.call("review_finding", action="audit_ids", offset=i, count=1)
             assert result == dict(checked=2, mismatches=2, conflicts=[dict(review_id=key, expected_id=None)],
                                   next_offset=1 if i == 0 else None)
+
+
+def test_global_preview_reads_actual_tail_comments(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes as b, ida_segment, ida_xref as xr
+ea = 0x30000000
+assert ida_segment.add_segm(0, ea, ea+4096, "preview_table", "DATA")
+for offset in (0, 4, 1024):
+    assert b.create_dword(ea+offset, 4)
+    assert b.set_cmt(ea+offset, 'комментарий '+str(offset), False)
+    assert b.set_cmt(ea+offset, 'repeat '+str(offset), True)
+assert b.del_items(ea, b.DELIT_SIMPLE, 1200)
+assert b.create_data(ea, b.FF_DWORD, 1200, -1)
+assert b.get_cmt(ea+4, False) == 'комментарий 0'
+assert b.create_dword(ea+2048, 4)
+assert xr.add_dref(ea+2048, ea+16, xr.dr_O | xr.XREF_USER)
+""")
+        edit = dict(kind="global", addr="0x30000000", ty="unsigned int[300]", preview=True)
+        for offset, expected in ((0, [0, 4, 16]), (1024, [1024])):
+            page, = c.call("set_type", edits=[dict(edit, offset=offset)], max_output_chars=0)
+            assert page["next_offset"] == (1024 if offset == 0 else None)
+            assert [int(r["addr"], 16)-0x30000000 for r in page["items"]] == expected
+            for row, delta in zip(page["items"], expected):
+                assert row["item_head"] == "0x30000000" and row["item_size"] == 1200
+                if delta == 16:
+                    assert "comments" not in row and row["incoming"][0]["from"] == "0x30000800"
+                else:
+                    assert row["comments"] == [f"комментарий {delta}", f"repeat {delta}"]
