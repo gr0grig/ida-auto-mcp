@@ -211,3 +211,27 @@ def test_union_references_audit_and_global_size_guard(build):
         failure = c.call("set_type", edits=edit)[0]
         assert not failure["ok"] and "Expected 1 bytes" in failure["error"]
         assert before == c.python(f"print(idc.get_type({address}), idc.get_item_size({address}))")
+
+
+def test_sdk_hints_operand_type_and_member_by_name(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["read_index"]
+        c.declare("struct MemberLookupExample { int first; int second; };")
+        setup = """
+import ida_typeinf as ti, ida_nalt, ida_idaapi
+tif = ti.tinfo_t()
+assert tif.get_named_type(None, 'MemberLookupExample')
+"""
+        for line, hint in [
+            (f"ti.get_op_tinfo(ti.tinfo_t(), {addr}, 0)", "ida_nalt.get_op_tinfo(tif, ea, opnum)"),
+            ("tif.get_udm_by_name('first')", "index, member = tif.get_udm(name). Check member is not None and index >= 0"),
+        ]:
+            reply = c.call("py_eval", code=setup + line)
+            assert "AttributeError" in reply["stderr"] and hint in reply["stderr"], reply
+        c.python(setup + f"""
+index, member = tif.get_udm('first')
+assert index == 0 and member.name == 'first'
+assert tif.get_udm_tid(index) != ida_idaapi.BADADDR
+assert tif.get_udm('missing') == (-1, None)
+assert isinstance(ida_nalt.get_op_tinfo(ti.tinfo_t(), {addr}, 0), bool)
+""")

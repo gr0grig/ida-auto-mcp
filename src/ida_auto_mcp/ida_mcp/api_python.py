@@ -195,6 +195,8 @@ def _script_hint(exc, code):
             ("tinfo_t", "get_final_type"): "Use tif.get_realtype() for the type code, not a tinfo_t object.",
             ("ida_typeinf", "reg_info_t"): "Use ida_idp.reg_info_t() for processor register information.",
             ("ida_typeinf", "get_tinfo"): "Use ida_nalt.get_tinfo(tif, ea) with an ida_typeinf.tinfo_t() output.",
+            ("ida_typeinf", "get_op_tinfo"): "Use ida_nalt.get_op_tinfo(tif, ea, opnum) with an ida_typeinf.tinfo_t() output.",
+            ("tinfo_t", "get_udm_by_name"): "Use index, member = tif.get_udm(name). Check member is not None and index >= 0 before tif.get_udm_tid(index).",
             ("lvar_t", "is_overlapped"): "Read local.is_overlapped_var as a boolean property.",
             ("hexwarn_t", "str"): "Read warning.text, warning.id and warning.ea.",
             ("hexwarn_t", "get_mtext"): "Read warning.text, warning.id and warning.ea.",
