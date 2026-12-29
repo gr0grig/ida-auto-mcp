@@ -172,3 +172,35 @@ def test_saved_scope_index_matches_previous_selection(size, rule, suffix):
     updated = dict(base, evidence=nested["evidence"] + suffix + "more")
     assert env["_saved_matches"]([updated, updated] + rows, nested, site, {}) == (
         [] if rule == "local_name" else [updated, updated])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows owner notifications")
+@pytest.mark.parametrize("orphaned", [False, True])
+def test_worker_owner_loss_preserves_close_failure(orphaned):
+    import os
+    import subprocess
+    import uuid
+    from ida_auto_mcp.idalib_win_close import ENV_NAME, OWNER_PID
+
+    script = """
+import os, sys, threading
+from ida_auto_mcp.idalib_win_close import watch_for_close, request_close, ENV_NAME
+done = threading.Event()
+class Server:
+    _running = True
+    def stop(self):
+        print('shutdown-stage=native-close', file=sys.stderr, flush=True)
+        done.set()
+watch_for_close(Server())
+if sys.argv[1] == 'False':
+    assert request_close(os.environ[ENV_NAME], os.getpid())
+assert done.wait(5)
+sys.exit(77)
+"""
+    env = dict(os.environ)
+    env[ENV_NAME] = uuid.uuid4().hex
+    env[OWNER_PID] = "4294967294" if orphaned else str(os.getpid())
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(orphaned)],
+                            env=env, capture_output=True, timeout=15)
+    assert result.returncode == 77, result.stderr
+    assert (b"shutdown-stage=native-close" in result.stderr) == (not orphaned)

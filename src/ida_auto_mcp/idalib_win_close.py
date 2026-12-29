@@ -34,6 +34,18 @@ def request_close(namespace, pid):
     return True
 
 
+def _detach_orphan_stderr():
+    # The manager was the only reader of this worker's diagnostics pipe.
+    # CPython retries buffered writes at exit and reports 120 on a broken
+    # pipe, masking the actual result of the database close.
+    fd = os.open(os.devnull, os.O_WRONLY)
+    if fd != 2:
+        try:
+            os.dup2(fd, 2, inheritable=False)
+        finally:
+            os.close(fd)
+
+
 def watch_for_close(server):
     import _overlapped
     import _winapi
@@ -62,9 +74,17 @@ def watch_for_close(server):
     def wait():
         try:
             if process is not None:
-                _winapi.WaitForMultipleObjects([handle, process], False, _winapi.INFINITE)
+                result = _winapi.WaitForMultipleObjects([process, handle], False, _winapi.INFINITE)
+                orphaned = result == _winapi.WAIT_OBJECT_0
             else:
                 _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+                orphaned = bool(owner)  # OpenProcess reported an absent manager.
+            if orphaned:
+                try:
+                    _detach_orphan_stderr()
+                except OSError:
+                    # An unavailable diagnostic sink must never block IDB close.
+                    pass
             # A startup timeout can arrive before serve() has bound its socket.
             while not server._running:
                 time.sleep(0.05)
