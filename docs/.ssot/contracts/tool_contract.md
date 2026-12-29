@@ -1,7 +1,7 @@
 # Tool Federation Contract
 
 Last updated: 2026-12-29
-Version: v1.215
+Version: v1.216
 
 ## Stack addresses in pointer differences
 
@@ -51,7 +51,7 @@ Preview `separate_stores(addr="function", sites=["first_store"])` for x86/x64 co
 
 ## Repeated review writes
 
-[review_batch and review_finding](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) validate each finding and rebuild its fingerprints before comparing the complete record. An identical retry counts as accepted without rewriting the database blob. A changed record, a moved review key or a missing migration marker still requires a write. [Live tests](../../../tests/test_log_scenarios_live.py) check retries, changed evidence and migration.
+[review_batch and review_finding](../../../src/ida_auto_mcp/ida_mcp/api_reviews.py) validate each finding and rebuild its fingerprints before comparing the complete record. `review_finding(action="audit_ids")` checks stored IDs against saved findings without decompilation or writes. It returns `checked`, `mismatches`, `conflicts` and `next_offset`. The offset and count page only conflicts sorted by ID. `expected_id` is null when the identity cannot be computed. Current evidence still requires a scan. An identical retry counts as accepted without rewriting the database blob. A changed record, a moved review key or a missing migration marker still requires a write. [Live tests](../../../tests/test_log_scenarios_live.py) check retries, changed evidence and migration.
 
 ## Two assignments to the same stack slot
 

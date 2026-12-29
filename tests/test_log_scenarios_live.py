@@ -2010,3 +2010,59 @@ assert ida_bytes.create_dword(0x30000004, 4)
         saved, = c.call("review_finding", action="list")["reviews"]
         assert saved["finding"]["global_ea"] == item["ea"]
         assert c.call("review_batch", reconfirm=[saved["review_id"]])["saved"] == 1
+
+
+@pytest.mark.parametrize("mode", ["scan", "single", "batch", "mixed", "replace"])
+def test_review_id_mismatch_never_retargets_a_note(build, mode):
+    with live_session(build("decomp_callsite")) as c:
+        items = []
+        for i, name in enumerate(("one_value", "three_values")):
+            addr = c.exports[name]
+            c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_{i+7}')")
+            row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+            items.append(dict(row, note=f"Original {i}"))
+        first, second = [r["review_id"] for r in c.call("review_batch", items=items)["reviews"]]
+        assert c.call("review_finding", action="audit_ids") == dict(
+            checked=2, mismatches=0, conflicts=[], next_offset=None)
+        # Simulate a saved finding copied into a different record while its
+        # original ID, fingerprint and note remain untouched.
+        c.python(f"""
+import ida_netnode as nn, json
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1")
+disk = json.loads(node.getblob(0, "R"))
+disk[{first!r}]["finding"] = disk.pop({second!r})["finding"]
+assert node.setblob(json.dumps(disk).encode(), 0, "R")
+""")
+        before = c.call("review_finding", action="list")
+        assert c.call("review_finding", action="audit_ids") == dict(
+            checked=1, mismatches=1, conflicts=[dict(review_id=first, expected_id=second)], next_offset=None)
+        if mode == "scan":
+            reopened, = c.scan(addrs=c.exports["one_value"], kinds="placeholder_name")["findings"]
+            assert reopened["review_state"] == "reopened"
+            assert reopened["changed_components"] == ["review_id"]
+            assert "review_note" not in reopened
+        else:
+            tool = "review_finding" if mode == "single" else "review_batch"
+            args = dict(action="reconfirm", review_id=first) if mode == "single" else dict(
+                reconfirm=[first], partial=True)
+            if mode == "mixed":
+                args["items"] = [items[0]]
+            elif mode == "replace":
+                args = dict(items=items[::-1], partial=True)
+            reply = c.server.router.route_request("tools/call", {"name": tool, "arguments": {
+                "instance_id": c.instance, **args}})
+            assert reply.get("isError") and "no longer matches" in str(reply), reply
+        assert c.call("review_finding", action="list") == before
+
+
+def test_review_id_audit_pages_only_conflicts(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_netnode as nn
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1", 0, True)
+assert node.setblob(b'{"z":{},"a":{"finding":null}}', 0, "R")
+""")
+        for i, key in enumerate(("a", "z")):
+            result = c.call("review_finding", action="audit_ids", offset=i, count=1)
+            assert result == dict(checked=2, mismatches=2, conflicts=[dict(review_id=key, expected_id=None)],
+                                  next_offset=1 if i == 0 else None)

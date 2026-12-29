@@ -442,6 +442,11 @@ class ReviewFilter:
                 self.unreviewed_by_rule[rule] = self.unreviewed_by_rule.get(rule, 0) + 1
             return True
         record = self.records[key]
+        # An intact fingerprint cannot authenticate a note whose saved finding
+        # belongs to another ID. Never display that note against the current row.
+        if record["finding"] != row and _key(record["finding"]) != key:
+            row.update(review_id=key, review_state="reopened", changed_components=["review_id"])
+            return True
         previous = record.get("components")
         if previous is None or expanded or _extended(record["finding"], row):
             accepted = False
@@ -517,7 +522,7 @@ class ReviewFilter:
 @tool
 @idasync
 def review_finding(
-    action: Annotated[str, "record, list, reconfirm or forget"],
+    action: Annotated[str, "record, list, audit_ids, reconfirm or forget"],
     rule: Annotated[str, "Exact rule from decomp_scan"] = "",
     addr: Annotated[str, "Evidence address (ea) of the finding"] = "",
     function: Annotated[str, "Containing function from decomp_scan; omit for standalone database findings"] = "",
@@ -526,16 +531,29 @@ def review_finding(
     subject: Annotated[str | None, "Optional exact subject to distinguish findings at the same address"] = None,
     evidence: Annotated[str, "Optional exact finding text to guard against a stale decision"] = "",
     review_id: Annotated[str, "Saved review ID for forget"] = "",
-    offset: Annotated[int, "First saved review for list"] = 0,
-    count: Annotated[int, "Maximum saved reviews to list (1..100)"] = 25,
+    offset: Annotated[int, "First saved review for list or first conflict for audit_ids"] = 0,
+    count: Annotated[int, "Maximum saved reviews or ID conflicts to list (1..100)"] = 25,
     timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
     use_cache: Annotated[bool, "Allow cached ctrees. Leave off after edits."] = False,
 ) -> dict:
-    """Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions."""
+    """Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes. audit_ids checks all saved IDs against their stored findings and pages only conflicts without decompiling. Use decomp_scan(include_reviewed=true) to verify current evidence. Forget removes one decision. Save the IDB to persist records across sessions."""
     records = _records()
-    if action == "list":
+    if action in ("list", "audit_ids"):
         if offset < 0 or not 1 <= count <= 100:
             raise IDAError("Expected offset >= 0 and count in 1..100")
+        if action == "audit_ids":
+            conflicts = []
+            for key, record in records.items():
+                try:
+                    expected = _key(record["finding"])
+                except (KeyError, TypeError, AttributeError):
+                    expected = None
+                if expected != key:
+                    conflicts.append((key, expected))
+            conflicts.sort()
+            page = [dict(review_id=k, expected_id=v) for k, v in conflicts[offset:offset+count]]
+            return dict(checked=len(records), mismatches=len(conflicts), conflicts=page,
+                        next_offset=offset+count if offset+count < len(conflicts) else None)
         keys = sorted(records)
         rows = [dict(review_id=k, finding=copy.deepcopy(records[k]["finding"]), note=records[k]["note"],
                      rules_version=records[k].get("rules_version"), legacy="components" not in records[k], related_addrs=[hex(a) for a in records[k]["related"]]) for k in keys[offset:offset+count]]
@@ -549,7 +567,7 @@ def review_finding(
         _save(records)
         return {"forgotten": review_id}
     if action != "record":
-        raise IDAError("Expected record, list or forget")
+        raise IDAError("Expected record, list, audit_ids, reconfirm or forget")
     return _record_many([dict(addr=addr, function=function, note=note, rule=rule, related_addrs=related_addrs,
                               subject=subject, evidence=evidence)], records, use_cache=use_cache)[0]
 
@@ -793,6 +811,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                     raise IDAError(f"Item {i} already has a newer review. Inspect it before reconfirming.")
                 records.pop(reconfirm_ids[i])
             previous = records.get(key)
+            if previous is not None and previous["finding"] != row and _key(previous["finding"]) != key:
+                raise IDAError(f"Item {i}: saved review ID no longer matches its finding. Inspect before replacing.")
             from .rpc import MCP_SERVER
             candidate = {"finding": row, "note": note, "related": related,
                          "components": _components(row, related, cache), "rules_version": MCP_SERVER.version}
@@ -823,9 +843,9 @@ def _reconfirm(ids, records, *, fresh=None, **options):
         if not isinstance(key, str) or key not in records:
             raise IDAError("Unknown review ID")
         old = records[key]
+        if _key(old["finding"]) != key:
+            raise IDAError("Saved review ID no longer matches its finding")
         if fresh is not None:
-            if _key(old["finding"]) != key:
-                raise IDAError("Saved review ID no longer matches its finding")
             expected[len(items)] = key
         items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
     if fresh is not None:

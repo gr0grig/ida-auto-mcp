@@ -6725,13 +6725,13 @@
   },
   {
     "name": "review_finding",
-    "description": "Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions.",
+    "description": "Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes. audit_ids checks all saved IDs against their stored findings and pages only conflicts without decompiling. Use decomp_scan(include_reviewed=true) to verify current evidence. Forget removes one decision. Save the IDB to persist records across sessions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "record, list, reconfirm or forget"
+          "description": "record, list, audit_ids, reconfirm or forget"
         },
         "rule": {
           "type": "string",
@@ -6784,11 +6784,11 @@
         },
         "offset": {
           "type": "integer",
-          "description": "First saved review for list"
+          "description": "First saved review for list or first conflict for audit_ids"
         },
         "count": {
           "type": "integer",
-          "description": "Maximum saved reviews to list (1..100)"
+          "description": "Maximum saved reviews or ID conflicts to list (1..100)"
         },
         "timeout_sec": {
           "type": "integer",
