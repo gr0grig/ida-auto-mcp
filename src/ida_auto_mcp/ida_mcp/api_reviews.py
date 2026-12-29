@@ -887,9 +887,15 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:
             if not partial:
+                hint = ""
+                if not matches and candidates:
+                    hint = f"{len(candidates)} candidate(s) at this site. "
+                    if reconfirm_ids and len(candidates) == 1 and _scope(candidates[0]) == _scope(item):
+                        if candidates[0].get("evidence") != item.get("evidence"):
+                            hint = "Evidence changed for the sole same-scope candidate. Inspect it before recording a new review. "
                 raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "
                                f"function {item.get('function')}, subject {item.get('subject')}). "
-                               "Nothing saved. Use partial=true to record remaining items.")
+                               f"{hint}Nothing saved. Use partial=true to record remaining items.")
             # Rank suggestions only after the strict decision. A crowded site
             # can have hundreds of locals sharing one instruction address.
             if summary_only:

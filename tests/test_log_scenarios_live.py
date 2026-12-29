@@ -1271,6 +1271,34 @@ def test_review_groups_require_exact_subject_and_keep_first_note(build, tmp_path
         assert current["subject"] == row["subject"] and current["review_note"] == "Проверено"
 
 
+def test_reconfirm_changed_evidence_hint(build, tmp_path):
+    src = tmp_path / "allocator.c"
+    src.write_text("""
+__declspec(dllexport) __declspec(noinline) void *allocate(unsigned long long bytes) { return (void *)bytes; }
+__declspec(dllexport) void *caller(unsigned long long count) { return allocate(16 * count); }
+""")
+    with live_session(build(str(src), "x64")) as c:
+        addr = c.exports["caller"]
+        c.declare("struct Entry { unsigned __int64 key, value; };")
+        c.types(allocate="void *f(unsigned __int64 bytes);", caller="Entry *f(unsigned __int64 count);")
+        row, = c.scan(addrs=addr, kinds="return_cast")["findings"]
+        assert "count" in row["evidence"]
+        saved = c.call("review_batch", items=[dict(row, note="Reviewed previous expression")])
+        key = saved["reviews"][0]["review_id"]
+        c.types(caller="Entry *f(unsigned __int64 newCapacity);")
+        current, = c.scan(addrs=addr, kinds="return_cast")["findings"]
+        assert current["evidence"] == row["evidence"].replace("count", "newCapacity")
+        before = c.call("review_finding", action="list")
+        for tool, args in [("review_finding", dict(action="reconfirm", review_id=key)),
+                           ("review_batch", dict(reconfirm=[key]))]:
+            reply = c.server.router.route_request("tools/call", {"name": tool, "arguments": {
+                "instance_id": c.instance, **args}})
+            assert reply["isError"] and "Evidence changed" in reply["content"][0]["text"], reply
+        result = c.call("review_batch", reconfirm=[key], partial=True)
+        assert result["saved"] == 0 and result["reviews"][0]["status"] == "stale"
+        assert c.call("review_finding", action="list") == before
+
+
 def test_reconfirm_requires_original_scope(build):
     with live_session(build("decomp_callsite")) as c:
         addr = c.exports["three_values"]
@@ -1302,7 +1330,7 @@ assert node.setblob(json.dumps({{{old!r}: record}}).encode(), 0, "R")
                                ("review_batch", dict(reconfirm=[old]))]:
                 reply = c.server.router.route_request("tools/call", {"name": tool, "arguments": {
                     "instance_id": c.instance, **args}})
-                assert reply["isError"], reply
+                assert reply["isError"] and "Evidence changed" not in reply["content"][0]["text"], reply
             assert c.call("review_finding", action="list") == before
 
 
