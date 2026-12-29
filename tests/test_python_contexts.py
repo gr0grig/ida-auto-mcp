@@ -208,3 +208,11 @@ def test_calling_convention_hint_uses_available_sdk_member(api, accessor, missin
     spelling = "details.cc" if accessor == "cc" else f"details.{accessor}()"
     assert spelling in hint
     assert (owner.cc if accessor == "cc" else getattr(owner, accessor)()) == 48
+
+
+def test_funcargvec_hint_only_for_sdk_index_overflow(api):
+    message = "in method 'funcargvec_t___getitem__', argument 2 of type 'size_t'"
+    assert "p.size() > 0" in api._script_hint(OverflowError(message), "")
+    assert api._script_hint(OverflowError("integer too large"), "") is None
+    assert api._script_hint(OverflowError(message.replace("funcargvec", "other")), "") is None
+    assert api._script_hint(ValueError(message), "") is None

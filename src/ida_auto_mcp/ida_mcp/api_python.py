@@ -149,6 +149,10 @@ def _counts(values):
 
 def _script_hint(exc, code):
     """Offer known SDK spellings without rewriting or retrying the script."""
+    if isinstance(exc, OverflowError) and str(exc) == (
+            "in method 'funcargvec_t___getitem__', argument 2 of type 'size_t'"):
+        return ("IDA function argument indices must satisfy 0 <= i < p.size(). "
+                "For the last argument use p[p.size() - 1] only if p.size() > 0.")
     if isinstance(exc, NameError):
         return {
             "type": "Use mcp_type_name(value) for a name or isinstance(value, cls) for a type check.",

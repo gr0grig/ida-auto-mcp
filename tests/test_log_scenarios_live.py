@@ -1272,3 +1272,17 @@ assert node.setblob(json.dumps({{{old!r}: record}}).encode(), 0, "R")
                     "instance_id": c.instance, **args}})
                 assert reply["isError"], reply
             assert c.call("review_finding", action="list") == before
+
+
+def test_funcargvec_index_hint(build):
+    with live_session(build("decomp_callsite")) as c:
+        setup = """import ida_typeinf
+p = ida_typeinf.func_type_data_t()
+p.push_back(ida_typeinf.funcarg_t())
+print('once')
+"""
+        failure = c.call("py_eval", code=setup + "print(p[-1].type.get_size())")
+        assert failure["stdout"].strip() == "once", failure
+        assert "OverflowError" in failure["stderr"] and "p[p.size() - 1]" in failure["stderr"], failure
+        good = c.call("py_eval", code=setup + "if p.size() > 0: print(p[p.size() - 1].type.get_size())")
+        assert not good["stderr"] and len(good["stdout"].splitlines()) == 2, good
