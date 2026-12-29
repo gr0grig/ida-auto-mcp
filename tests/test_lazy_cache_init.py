@@ -452,11 +452,18 @@ def test_only_dismiss_current_known_warning(ida_mcp_modules, monkeypatch):
     label.text.return_value = "Error: bad call add_dref(from=409458, to=40CE9C): no defined item at 'from'"
     assert core._modal_dialogs("")["dialogs"][0]["dismissible"]
     assert "error" in core._modal_dialogs(row["token"])
+    label.text.return_value = "Internal error 51552 has occurred and further decompilation is impossible."
+    internal, = core._modal_dialogs("")["dialogs"]
+    assert not internal["dismissible"]
+    assert "error" in core._modal_dialogs(internal["token"])
+    ok.click.assert_not_called()
     label.text.return_value = "Overwrite database?"
     assert not core._modal_dialogs("")["dialogs"][0]["dismissible"]
     assert "error" in core._modal_dialogs(row["token"])
     ok.click.assert_not_called()
     label.text.return_value = "Decompilation failure:\ninvalid argument"
+    assert core._modal_dialogs(row["token"], lambda: False)["dismissal"] == "not_started"
+    ok.click.assert_not_called()
     assert core._modal_dialogs(row["token"])["dismissed"] == row["token"]
     ok.click.assert_called_once()
     cancel.click.assert_not_called()
@@ -492,3 +499,69 @@ def test_missing_metadata_blocks_gui_close_before_save(exit_session, missing):
     core.ida_loader.save_database.assert_not_called()
     core.ida_kernwin.execute_ui_requests.assert_not_called()
     pro.qexit.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["rejected", "expired", "late", "in_progress", "success"])
+def test_dialog_timeout_claim(ida_mcp_modules, monkeypatch, stage):
+    core, _ = ida_mcp_modules
+    now = [0.0]
+    queued = []
+    clicked = []
+    monkeypatch.setattr(core, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    core.ida_kernwin.is_idaq.return_value = True
+
+    def inspect(token, claim):
+        if stage == "expired":
+            now[0] = 2.1
+        if claim():
+            clicked.append(token)
+            return {"dismissed": token}
+        return {"error": "expired", "dismissal": "not_started"}
+
+    def queue(items):
+        queued.extend(items)
+        if stage == "rejected":
+            return False
+        if stage == "late":
+            now[0] = 2.1
+        elif stage == "in_progress":
+            # The dispatcher may still be inside a synchronous button handler.
+            import threading
+            thread = threading.Thread(target=items[0])
+            thread.start()
+            assert entered.wait(1)
+            now[0] = 2.1
+            threads.append(thread)
+        else:
+            items[0]()
+        return True
+
+    import threading
+    entered, finish = threading.Event(), threading.Event()
+    threads = []
+
+    def dispatch(token, claim):
+        result = inspect(token, claim)
+        if stage == "in_progress":
+            entered.set()
+            finish.wait(3)
+        return result
+
+    monkeypatch.setattr(core, "_modal_dialogs", dispatch)
+    core.ida_kernwin.execute_ui_requests.side_effect = queue
+    try:
+        result = core.instance_dialogs("token")
+    finally:
+        finish.set()
+        for thread in threads:
+            thread.join(2)
+    if stage == "success":
+        assert result == {"dismissed": "token"}
+    elif stage == "in_progress":
+        assert result["dismissal"] == "unconfirmed"
+    else:
+        assert result["dismissal"] == "not_started"
+        now[0] = 0.1
+        if stage in ("late", "rejected"):
+            queued[0]()
+    assert clicked == (["token"] if stage in ("success", "in_progress") else [])

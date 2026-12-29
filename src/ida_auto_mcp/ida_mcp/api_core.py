@@ -1375,7 +1375,7 @@ def cancel_operation(operation_id: Annotated[str, "Exact operation_id from opera
     return request_cancel(operation_id)
 
 
-def _modal_dialogs(dismiss):
+def _modal_dialogs(dismiss, claim=None):
     if not ida_kernwin.is_idaq():
         return {"error": "Requires an IDA GUI"}
     import hashlib
@@ -1406,7 +1406,10 @@ def _modal_dialogs(dismiss):
                           and sorted(names) == ["No","Yes"] and buttons[names.index("No")].isEnabled())
         allowed = allowed or decline_search
         if dismiss == token and allowed:
-            buttons[names.index("No" if decline_search else "OK")].click()
+            button = buttons[names.index("No" if decline_search else "OK")]
+            if claim is not None and not claim():
+                return {"error": "Dialog request expired before dismissal", "dismissal": "not_started"}
+            button.click()
             return {"dismissed": token}
         rows.append(dict(token=token, title=title, message=message[:1024], buttons=names, dismissible=allowed))
     if dismiss:
@@ -1424,17 +1427,35 @@ def instance_dialogs(dismiss: Annotated[str, "Exact token of a listed, dismissib
     done = threading.Event()
     reply = {}
     deadline = time.monotonic() + 2
+    gate = threading.Lock()
+    expired = started = False
+
+    def claim():
+        nonlocal started
+        with gate:
+            if expired or started or time.monotonic() >= deadline:
+                return False
+            started = True
+            return True
 
     def inspect_ui():
         try:
             if time.monotonic() < deadline:
-                reply.update(_modal_dialogs(dismiss))
+                reply.update(_modal_dialogs(dismiss, claim))
         except Exception as exc:
             reply["error"] = str(exc)
         finally:
             done.set()
         return False
 
-    if ida_kernwin.execute_ui_requests([inspect_ui]) and done.wait(2) and reply:
+    queued = ida_kernwin.execute_ui_requests([inspect_ui])
+    if queued and done.wait(max(0, deadline - time.monotonic())) and reply:
         return reply
-    return {"error": "GUI did not process the dialog request within two seconds"}
+    with gate:
+        expired = True
+        result = {"error": "GUI did not process the dialog request within two seconds" if queued
+                  else "GUI rejected the dialog request",
+                  "hint": "Check operation_status. A busy GUI does not establish that a dialog is open."}
+        if dismiss:
+            result["dismissal"] = "unconfirmed" if started else "not_started"
+        return result
