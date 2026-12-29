@@ -2291,3 +2291,32 @@ __declspec(dllexport) unsigned __cdecl field(unsigned char *p, unsigned off) {
             mismatch = row["pointer_return_mismatch"]
             assert "ViewRecord" in mismatch["prototype_type"]
             assert mismatch["expression_type"] in ("unsigned __int8 *", "unsigned char *")
+
+
+def test_review_id_same_site(build, tmp_path):
+    from collections import Counter
+
+    source = tmp_path / "shared.c"
+    source.write_text(
+        "__declspec(dllexport) int sample(" + ",".join(f"int x{k}" for k in range(80))
+        + ") { return " + "+".join(f"x{k}" for k in range(80)) + "; }", encoding="ascii")
+    with live_session(build(str(source), optimization="/Od")) as c:
+        addr = c.exports["sample"]
+        findings = c.call("decomp_scan", addrs=[addr], kinds=["argument_name"],
+                          limit=500, max_output_chars=0)["findings"]
+        site, count = Counter(r["ea"] for r in findings).most_common(1)[0]
+        assert count >= 8
+        selected = [dict(r, note="fixture") for r in findings if r["ea"] == site][:80]
+        saved = c.call("review_batch", function_items=selected, max_output_chars=0)
+        requests = [dict(ea=site, function=addr, rule="argument_name", review_id=r["review_id"],
+                         note="fixture") for r in saved["reviews"]]
+        items = [requests[i % len(requests)] for i in range(500)]
+        items[497] = dict(items[497], review_id="missing")
+        items[498] = dict(items[498], subject="missing")
+        result = c.call("review_batch", function_items=items, partial=True, summary_only=True, max_output_chars=0)
+        assert result["saved"] == len(requests)
+        assert result["skipped_indices"] == {
+            "stale": [497, 498], "duplicate": [i for i in range(len(requests), 500) if i not in (497, 498)]}
+        brief = c.call("review_batch", function_items=items, partial=True, max_output_chars=256)
+        assert brief["skipped_ranges"] == {
+            "stale": [[497, 498]], "duplicate": [[len(requests), 496], [499, 499]]}

@@ -789,7 +789,20 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         else:
             matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
         if i in expected_ids:
-            matches = [r for r in matches if _key(r) == expected_ids[i]]
+            # Several hundred locals can share a site. Index the already
+            # filtered candidates once per selector within this request.
+            # Keep all collisions so ambiguous IDs cannot select a winner.
+            expected = expected_ids[i]
+            if site is not None and len(matches) >= 8 and not reconfirm_ids:
+                lookup = ("review_id", site, item.get("subject") or None, item.get("evidence") or None)
+                if lookup not in indexes:
+                    by_id = {}
+                    for candidate in matches:
+                        by_id.setdefault(_key(candidate), []).append(candidate)
+                    indexes[lookup] = by_id
+                matches = indexes[lookup].get(expected, ())
+            else:
+                matches = [r for r in matches if _key(r) == expected]
         if global_targets and i in global_targets:
             matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:
@@ -808,7 +821,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                                current=current, current_total=len(candidates)))
             continue
         row = matches[0]
-        key = _key(row)
+        key = expected_ids[i] if i in expected_ids else _key(row)
         if key in seen:
             if not partial:
                 raise IDAError(f"Duplicate review in item {i} at {ea:#x}")

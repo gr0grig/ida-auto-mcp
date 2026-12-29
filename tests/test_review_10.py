@@ -1663,3 +1663,40 @@ def test_truncated_callsite_diagnostics_preserve_counts_and_undo():
     rows[-1]["data_integrity"] = dict(complete=False, mismatches=1)
     limited = server._write_summary("apply_call_types", result, 256, "cache")
     assert limited["data_integrity"]["mismatches"] == 1 and limited["callsite_diagnostics"] == expected
+
+
+@pytest.mark.parametrize("size", [7, 8, 500])
+def test_review_id_lookup_respects_filters_duplicates_and_revisions(monkeypatch, size):
+    import sys
+    from types import SimpleNamespace as NS
+
+    data = [dict(ea="0x10", rule="fixture", subject=f"v{i}", evidence="shared") for i in range(size)]
+    scan = NS(Inspection=None, RULES=set(), DATA_AUDIT={"fixture"}, _code_spans=None,
+              _global_row=None, _unnamed_global=None, _hidden_rows=None,
+              _data_audit_rows=lambda ea, rules: data)
+    monkeypatch.setitem(sys.modules, "fixture.api_decomp_scan", scan)
+    key = Mock(side_effect=lambda row: row["subject"])
+    env = dict(__package__="fixture", _key=key, IDAError=ValueError, parse_address=lambda v: int(v, 16))
+    for name in ("_review_matches", "_review_preview", "_record_many"):
+        _worker_function("api_reviews.py", name, env)
+    items = [dict(ea="0x10", rule="fixture", review_id=f"v{i}", note="note") for i in range(size)]
+
+    def run(request, **kw):
+        return env["_record_many"](request, {}, persist=False, partial=True, **kw)
+
+    result = run(items, summary_only=True)
+    assert [r["review_id"] for r in result] == [r["review_id"] for r in items]
+    if size >= 8:
+        assert key.call_count == size
+    data[-1]["subject"] = "v0"
+    data[-1]["evidence"] = "other"
+    data[-1]["global_ea"] = "0x27"
+    data[0]["global_ea"] = "0x21"
+    req = [items[0], items[-1], dict(items[0], evidence="shared", global_ea="0x27"),
+           dict(items[0], subject="v1"), dict(items[0], global_ea="0x27"), items[1], items[1]]
+    rows = run(req)
+    assert rows[0]["status"] == "ambiguous" and rows[0]["current_total"] == size
+    assert [rows[i]["status"] for i in (1, 2, 3, 6)] == ["stale", "stale", "stale", "duplicate"]
+    assert rows[4]["finding"] == data[-1] and rows[5]["finding"] == data[1]
+    with pytest.raises(ValueError, match="Matched 2"):
+        env["_record_many"](req, {}, persist=False)
