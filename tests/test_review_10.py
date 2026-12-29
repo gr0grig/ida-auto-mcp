@@ -1369,3 +1369,59 @@ def test_repeat_selection_checks_revision_and_completion(monkeypatch, event):
     if event == "resume_failed":
         assert prime([1], 10, {}) == (2, True)
         assert calls == [1, 2, 1, 2]
+
+
+def test_review_blocks_match_full_serialization_after_edits_and_undo():
+    import functools
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    node = Mock()
+    node.altval.return_value = 1
+    state = [None]
+    node.getblob.side_effect = lambda *_: state[0]
+    def write(payload, *_):
+        state[0] = payload
+        return True
+
+    node.setblob.side_effect = write
+    env = dict(functools=functools, ida_netnode=SimpleNamespace(netnode=lambda *_: node),
+               _NODE="current", _PREVIOUS_NODE="old", json=json, IDAError=ValueError)
+    decode, read, _, save = [_worker_function("api_reviews.py", name, env)
+                             for name in ("_decoded_reviews", "_records", "_save", "_save_batch")]
+
+    def check(records):
+        expected = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode()
+        save(records)
+        assert expected == state[0] and read() == json.loads(expected)
+        assert all(block.obj is state[0] for _, block in decode.saved[2])
+
+    source = {str(i): {"note": "Пример 🔎", "shape": (i, None)} for i in range(769)}
+    check(source)
+    original = state[0]
+    source["0"]["note"] = "mutated input"
+    assert read()["0"]["note"] == "Пример 🔎"
+    for i in (0, 127, 128, 511, 768, 769):
+        data = read()
+        data[str(i)] = {"note": f"changed {i}", "related": [0x1000+i]}
+        check(data)
+    data = read()
+    del data["120"]
+    check(data)
+    data = read()
+    data["4"] = data.pop("4")
+    check(data)
+    state[0] = original
+    assert read() == json.loads(original)
+    assert decode.saved is None
+    check(read())
+    snapshot = decode.saved
+    node.setblob.side_effect = lambda *_: True
+    with pytest.raises(ValueError, match="readback"):
+        save(dict(read(), unexpected={"note": "never saved"}))
+    assert decode.saved is snapshot and read() == json.loads(original)
+    node.setblob.side_effect = KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        save(dict(read(), interrupted={}))
+    assert decode.saved is snapshot and read() == json.loads(original)

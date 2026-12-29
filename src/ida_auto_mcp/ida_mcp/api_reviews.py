@@ -39,6 +39,12 @@ def _decoded_reviews(blob):
 def _records():
     node = ida_netnode.netnode(_NODE)
     blob = node.getblob(0, "R")
+    saved = getattr(_decoded_reviews, "saved", None)
+    if saved is not None:
+        if blob == saved[0] and node.altval(0):
+            return saved[1].copy()
+        # Undo, database switch, migration or an external edit.
+        _decoded_reviews.saved = None
     if blob and node.altval(0):
         # Read IDA on every call, including after undo and external changes.
         # Keep one bounded snapshot. Never cache evidence checks or writes.
@@ -52,9 +58,52 @@ def _records():
     return current
 
 
-def _save(records):
+def _save_batch(records):
+    """Reuse unchanged JSON blocks for large batches without changing the IDB format.
+
+    _record_many replaces complete records. Only reuse blocks whose ordered
+    keys and record identities match the last verified, detached snapshot.
+    Normalize changed blocks through JSON before exposing them to a new read.
+    """
+    if len(records) < 512:
+        _save(records)
+        return
+    saved = getattr(_decoded_reviews, "saved", None)
+    old = saved[1] if saved else {}
+    blocks = []
+    normalized = {}
+    keys = list(records)
+    for start in range(0, len(keys), 128):
+        chunk = keys[start:start + 128]
+        index = len(blocks)
+        if (saved and index < len(saved[2]) and saved[2][index][0] == chunk
+                and all(records[key] is old[key] for key in chunk)):
+            blocks.append(saved[2][index])
+            normalized.update((key, old[key]) for key in chunk)
+        else:
+            part = json.dumps({key: records[key] for key in chunk},
+                              ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            normalized.update(json.loads(part))
+            blocks.append((chunk, part[1:-1]))
+    payload = b"{" + b",".join(block for _, block in blocks) + b"}"
+    _save(records, payload)
+    _decoded_reviews.cache_clear()
+    _decoded_reviews.saved = None
+    if len(payload) <= 16 * 1024 * 1024:
+        # Rebase every slice, including reused ones, onto this single payload.
+        # Otherwise a stream of small writes could retain older snapshots.
+        view = memoryview(payload)
+        offset = 1
+        for i, (chunk, block) in enumerate(blocks):
+            blocks[i] = (chunk, view[offset:offset + len(block)])
+            offset += len(block) + 1
+        _decoded_reviews.saved = payload, normalized, blocks
+
+
+def _save(records, payload=None):
     node = ida_netnode.netnode(_NODE, 0, True)
-    payload = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if payload is None:
+        payload = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if not node.setblob(payload, 0, "R"):
         raise IDAError("Could not save finding reviews in this database")
     if node.getblob(0, "R") != payload:
@@ -711,7 +760,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             changed = changed or previous != records[key]
         result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     if persist and seen and (changed or not ida_netnode.netnode(_NODE).altval(0)):
-        _save(records)
+        _save_batch(records)
     return result
 
 
