@@ -294,7 +294,7 @@ def test_cpp_address_only_argument_rejects_global_pointer_load(monkeypatch):
 
 
 def test_autoanalysis_lost_declaration_flags_entire_batch():
-    watch = Mock(before={16: (24, 123, "S", True, {})})
+    watch = Mock(flexible={}, before={16: (24, 123, "S", True, {})})
     created = Mock(idle=False, auto={16}, records=set())
     created.protect.return_value = 0
     data = Mock()
@@ -391,7 +391,7 @@ def test_ctree_digest_normalizes_gui_literal_spelling_only():
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_pending_types_never_report_success_when_analysis_cannot_finish(enabled):
-    watch, created = Mock(before={}), Mock(idle=False)
+    watch, created = Mock(flexible={}, before={}), Mock(idle=False)
     auto = Mock()
     auto.peek_auto_queue.return_value = 0x401000
     auto.is_auto_enabled.return_value = enabled
@@ -492,7 +492,7 @@ def test_scattered_names_use_exact_sdk_locator_without_saved_width():
 
 
 def test_raised_edit_finishes_type_propagation_under_both_hooks():
-    watch, created = Mock(before={}), Mock(idle=True)
+    watch, created = Mock(flexible={}, before={}), Mock(idle=True)
     auto = Mock()
     auto.peek_auto_queue.return_value = 0x401000
     def propagate():
@@ -573,7 +573,7 @@ def test_rollback_cause_survives_minimal_summary(index):
 
 
 def test_guard_keeps_original_exception_and_propagation_failure():
-    watch, created = Mock(before={}), Mock(idle=False)
+    watch, created = Mock(flexible={}, before={}), Mock(idle=False)
     created.protect.return_value = 0
     auto = Mock()
     auto.peek_auto_queue.return_value = 42
@@ -763,7 +763,7 @@ def test_null_literal_evidence_preserves_names_strings_and_comments():
 
 @pytest.mark.parametrize("stage", ["unhook", "protect", "get_tinfo", "hook"])
 def test_secondary_guard_failure(stage):
-    watch = Mock(before={16: (24, 123, "S", True, {})})
+    watch = Mock(flexible={}, before={16: (24, 123, "S", True, {})})
     created = Mock(idle=True, auto={16}, records=set())
     created.protect.return_value = 0
     data = Mock(get_item_size=Mock(return_value=4), get_item_head=Mock(return_value=16))

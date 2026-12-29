@@ -113,12 +113,57 @@ class _Created(ida_idp.IDB_Hooks):
         return count
 
 
+def flexible_record(ea):
+    """The physical extent includes the tail, unlike the UDT's static size."""
+    if not b.is_struct(b.get_flags(ea)):
+        return None
+    tid = ida_nalt.get_strid(ea)
+    typ = ti.tinfo_t()
+    if tid == BADADDR or not typ.get_type_by_tid(tid) or not typ.is_varstruct():
+        return None
+    import ida_name
+    current = ti.tinfo_t()
+    return dict(addr=hex(ea), type=str(typ), physical_tid=hex(tid),
+                header_size=typ.get_size(), physical=b.get_item_size(ea),
+                name=ida_name.get_name(ea) or "", automatic=b.has_auto_name(b.get_flags(ea)),
+                declaration=str(current) if ida_nalt.get_tinfo(current, ea) else "")
+
+
+def _check_flexible(ea, original, refs):
+    import ida_name
+    current = ti.tinfo_t()
+    typed = ida_nalt.get_tinfo(current, ea)
+    declaration = str(current) if typed else ""
+    tid = hex(ida_nalt.get_strid(ea)) if b.is_struct(b.get_flags(ea)) else None
+    size = b.get_item_size(ea)
+    name = ida_name.get_name(ea) or ""
+    reasons = []
+    if tid != original["physical_tid"]:
+        reasons.append("physical structure TID changed")
+    if size != original["physical"] or b.get_item_head(ea) != ea:
+        reasons.append("physical extent changed")
+    if declaration != original["declaration"] and not (
+            typed and current.is_varstruct() and hex(current.get_tid()) == original["physical_tid"]):
+        reasons.append("declaration changed independently of the flexible layout")
+    if original["name"] and name != original["name"]:
+        reasons.append("original name changed")
+    if refs:
+        observed = _outgoing(ea)
+        if any(observed.get(target) != kind for target, kind in refs.items()):
+            reasons.append("outgoing data references lost or changed")
+    if reasons:
+        return dict(original, restored=False, original_size=original["physical"], physical=size,
+                    current_tid=tid, current_type=declaration, current_name=name,
+                    error="Flexible structure: " + ", ".join(reasons))
+
+
 class _Records(ida_idp.IDP_Hooks):
     def __init__(self):
         super().__init__()
         self.before = {}
         self.typed = set()
         self.references = {}
+        self.flexible = {}
         self.created = None
 
     def ev_undefine(self, ea):
@@ -129,7 +174,11 @@ class _Records(ida_idp.IDP_Hooks):
         return 0
 
     def _ev_undefine(self, ea):
-        if ea not in self.before and b.is_struct(b.get_flags(ea)):
+        if ea not in self.before and ea not in self.flexible and b.is_struct(b.get_flags(ea)):
+            layout = flexible_record(ea)
+            if layout:
+                self.flexible[ea] = (layout, _outgoing(ea))
+                return 0
             t = ti.tinfo_t()
             size = b.get_item_size(ea)
             # A script can clear semantic tinfo before undefining the
@@ -247,7 +296,7 @@ def protect_records(call):
                 # A nonempty queue does not exempt subsequent AU_TYPE work. Run
                 # pending analyses under both hooks before protecting rebuilt heads.
                 if (ida_auto.peek_auto_queue(0, ida_auto.AU_TYPE) != BADADDR
-                        or (not created.idle and (created.records or watch.before)
+                        or (not created.idle and (created.records or watch.before or watch.flexible)
                             and ida_auto.peek_auto_queue(0, ida_auto.AU_USED) != BADADDR)):
                     if not ida_auto.is_auto_enabled():
                         raise RuntimeError("Type propagation pending with analysis disabled. Edits may persist.")
@@ -334,6 +383,13 @@ def protect_records(call):
             for row in changed:
                 if int(row["addr"], 16) in pending_refs and row["restored"]:
                     row.update(restored=False, error=str(exc))
+    for ea, (layout, refs) in watch.flexible.items():
+        try:
+            issue = _check_flexible(ea, layout, refs)
+            if issue:
+                changed.append(issue)
+        except Exception as exc:
+            record_error(f"verify flexible structure {ea:#x}", exc)
     failed = [r for r in changed if not r["restored"]]
     report = dict(complete=not errors and propagation is None, affected=len(changed), mismatches=len(failed), protected=protected,
                   examples=(failed or changed)[:20])

@@ -2842,6 +2842,16 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 mismatch = "expected_size" in edit and edit["expected_size"] != tif.get_size()
                 observed = str(current_type) if has_type else ""
                 stale = "expected_type" in edit and edit["expected_type"] != observed
+                from .data_guard import flexible_record
+                layout = flexible_record(ea)
+                blocked = layout and not (
+                    tif.get_size() == layout["physical"] and tif.is_varstruct()
+                    and hex(tif.get_tid()) == layout["physical_tid"]
+                )
+                if blocked:
+                    reason = (f"Existing flexible structure {layout['type']} at {ea:#x} has a "
+                              f"{layout['header_size']}-byte header and {layout['physical']}-byte extent. "
+                              "A different declaration could detach its layout or remove the original name.")
                 if edit.get("preview"):
                     preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
                     if "expected_size" in edit:
@@ -2853,6 +2863,9 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                         if not preview["type_matches"]:
                             preview.update(can_apply=False, warning=(preview.get("warning", "") +
                                            " Stale expected_type. Refresh the global preview.").strip())
+                    if blocked:
+                        preview.update(can_apply=False, original_layout=layout,
+                                       warning=(preview.get("warning", "") + " " + reason).strip())
                     results.append(preview)
                     continue
                 if stale:
@@ -2861,6 +2874,10 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                     continue
                 if mismatch:
                     raise ValueError(f"Expected {edit['expected_size']} bytes but {tif} occupies {tif.get_size()}")
+                if blocked:
+                    results.append(dict(edit=edit, addr=hex(ea), ok=False, applied=False,
+                                        original_layout=layout, error=reason))
+                    continue
                 old_name = idc.get_name(ea) if ida_bytes.has_user_name(ida_bytes.get_flags(ea)) else ""
                 applied, reference_slot = _apply_global_tinfo(ea, tif)
                 if old_name and idc.get_name(ea) != old_name:

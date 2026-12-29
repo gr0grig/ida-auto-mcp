@@ -1915,3 +1915,73 @@ assert ida_bytes.set_cmt(ea, "Comment " + "x" * 2000, False)
         assert edit(ty="TargetRow *", preview=True)["current_type"] == "SourceRow *"
         assert edit(ty="TargetRow *", expected_type=preview["current_type"], expected_size=8)["ok"]
         assert edit(ty="SourceRow *", preview=True)["current_type"] == "TargetRow *"
+
+
+@pytest.mark.parametrize("mode", ["direct", "global", "physical", "refs"])
+def test_flex_layout(build, mode, tmp_path):
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("struct FlexRow { int level; void *first; void *second; };",
+                  "struct FlexHeader { unsigned int values[4]; FlexRow rows[]; };",
+                  "struct FixedHeader { unsigned int values[4]; FlexRow rows[1]; };")
+        setup="""import ida_typeinf as ti, ida_bytes as b, ida_nalt as na, ida_name as nm
+ea=0x50000080
+tid=ti.get_named_type_tid('FlexHeader')
+other=ti.get_named_type_tid('FixedHeader')
+"""
+        c.python(setup+"""
+assert ida_segment.add_segm(0,0x50000000,0x50001000,'layouts','DATA')
+b.put_bytes(ea,bytes(28))
+assert b.create_struct(ea,28,tid)
+na.del_tinfo(ea)
+assert nm.set_name(ea,'auto_table_491',nm.SN_AUTO|nm.SN_NOWARN)
+t=ti.tinfo_t()
+assert t.get_type_by_tid(tid)
+assert t.get_size()==16 and t.is_varstruct()
+import ida_xref as xr
+assert xr.add_dref(ea,ea+128,xr.dr_O|xr.XREF_USER)
+""")
+        check = setup + """
+assert nm.get_name(ea)=='auto_table_491' and b.has_auto_name(b.get_flags(ea))
+assert b.get_item_size(ea)==28 and na.get_strid(ea)==tid
+assert not na.get_tinfo(ti.tinfo_t(),ea)
+assert ea+128 in list(idautils.DataRefsFrom(ea))
+"""
+        c.python(check)
+        if mode == "refs":
+            result = c.call_result("py_eval", code=setup + """
+import ida_xref as xr
+assert b.del_items(ea,b.DELIT_SIMPLE,28) and b.create_struct(ea,28,tid)
+na.del_tinfo(ea)
+assert nm.set_name(ea,'auto_table_491',nm.SN_AUTO|nm.SN_NOWARN)
+xr.del_dref(ea,ea+128)
+""")
+            assert not result["stderr"] and result["status"] == "integrity_failed", result
+            issue, = result["data_integrity"]["examples"]
+            assert issue["error"] == "Flexible structure: outgoing data references lost or changed"
+            return
+        if mode == "global":
+            edit = dict(kind="global", addr="0x50000080", ty="const FixedHeader", expected_size=28)
+            preview, = c.call("set_type", edits=[dict(edit, preview=True)])
+            assert not preview["can_apply"] and preview["original_layout"]["header_size"] == 16
+            result, = c.call("set_type", edits=[edit])
+            assert not result["ok"] and not result["applied"] and result["original_layout"]["automatic"]
+            c.python(check)
+            snapshot = tmp_path / "flexible.i64"
+            assert c.call("idb_save", path=str(snapshot), verify_decompilation="sample", timeout_sec=120)["ok"]
+        else:
+            change="assert b.del_items(ea,b.DELIT_SIMPLE,28) and b.create_struct(ea,28,other)\n" if mode=='physical' else ""
+            result=c.call_result("py_eval", code=setup+change+"""
+t=ti.tinfo_t()
+assert t.get_type_by_tid(other)
+t.set_const()
+assert na.set_tinfo(ea,t)
+""")
+            assert not result["stderr"] and result["status"] == "integrity_failed", result
+            issue, = result["data_integrity"]["examples"]
+            assert issue["name"] == "auto_table_491" and issue["current_type"] == "const FixedHeader"
+            assert (issue["physical_tid"] == issue["current_tid"]) == (mode == "direct")
+            if mode == "physical":
+                assert "original name changed" in issue["error"]
+            return
+    with live_session(snapshot, load_exports=False) as copy:
+        copy.python(check)

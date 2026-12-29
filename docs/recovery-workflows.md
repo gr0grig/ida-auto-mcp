@@ -252,3 +252,14 @@ When a `review_batch` reply is truncated, `skipped_indices` groups skipped rows 
 For retries where only the outcome matters, use `review_batch(..., partial=true, summary_only=true)`. This sends `saved`, `skipped`, `total` and `skipped_indices`. It omits the reviews array, IDs and candidate evidence even in the cached response. Use a fresh scan for current evidence. Keep `partial` off for atomic writes. Select only one of `summary_only`, `failures_only` and `verbose`.
 
 `register_evidence(spoils="preview")` accepts a direct near call to the current function entry. It checks the entire body, including instructions and callees after the recursive call. An unresolved callee or mutual recursion still prevents application. Inspect the written registers and compare caller diagnostics before and after applying.
+
+### Flexible global structures (2026-12-29)
+
+Before changing a global, inspect `set_type` with `preview=true`. A flexible array
+can extend past the declared header. A fixed replacement with the same total byte
+count can still detach the physical structure or discard an automatic name.
+When blocked, compare `original_layout.header_size`, `physical` and `physical_tid`.
+A raw `py_eval` modification may persist even on `integrity_failed`. Inspect
+`data_integrity.examples` for changes to the declaration, physical layout,
+name or outgoing references before saving. See
+`src/ida_auto_mcp/ida_mcp/api_types.py` and `data_guard.py`.

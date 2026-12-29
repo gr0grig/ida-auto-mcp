@@ -31,7 +31,7 @@ def test_guard_checks_replacement_even_when_physical_item_did_not_shrink():
     from unittest.mock import Mock, MagicMock
     from test_review_10 import _worker_function
 
-    watch = Mock(before={16: (24, 123, "S", True, {})})
+    watch = Mock(flexible={}, before={16: (24, 123, "S", True, {})})
     created = Mock(idle=True, auto=set(), records=set())
     created.protect.return_value = 0
     data = Mock(
