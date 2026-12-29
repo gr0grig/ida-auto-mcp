@@ -2518,10 +2518,10 @@ def _edit_types(edits, *, in_transaction=False, results=None):
     bound = _bind_local_edits(edits, baselines)
     local_only = bool(baselines) and all(map(_is_local_edit, edits))
     updated_functions = set()
-    verified = {} if local_only else None
+    local_cache = {} if local_only else None
     for i, edit in enumerate(edits):
-        if verified is not None and (i == 0 or not results[-1].get("ok")):
-            verified.clear()
+        if local_cache is not None and (i == 0 or not results[-1].get("ok")):
+            local_cache.clear()
         if in_transaction:
             check_type_budget()
             operation_progress(edit.get("addr"), phase="edit", edit_index=i, edits_total=len(edits),
@@ -2765,7 +2765,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                 ea = func.start_ea
                 baseline = baselines.get(i) if local_only and ea in updated_functions else None
                 result = _set_local_type(ea, resolved, guard_frame=not in_transaction,
-                                         protected=in_transaction, baseline=baseline, verified=verified)
+                                         protected=in_transaction, baseline=baseline, verified=local_cache)
                 if result.get("ok"):
                     updated_functions.add(ea)
                 results.append(dict(result, edit=edit))
