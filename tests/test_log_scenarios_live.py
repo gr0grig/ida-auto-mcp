@@ -2268,6 +2268,22 @@ __declspec(dllexport) unsigned __cdecl field(unsigned char *p, unsigned off) {
         result = c.call("set_type", edits=[same], max_output_chars=0)
         row, = result["result"] if isinstance(result, dict) else result
         assert row["ok"] and "pointer_return_mismatch" not in row, row
+        short = c.call("set_type", edits=[dict(edit, preview=True)], max_output_chars=256)
+        first, = short["result"] if isinstance(short, dict) else short
+        assert first["truncated"] and first["cache_id"]
+        assert first["callsite_diagnostics"] == {"pointer_return_mismatch": 1}
+        inferred = c.call("apply_call_types", addrs=[addr], callee=c.exports["span"], arg_index=2,
+                          by_value={"20": edit["ty"]}, preview=True, max_output_chars=256)
+        assert inferred["truncated"] and inferred["preview"] and inferred["cache_id"]
+        assert inferred["callsite_diagnostics"] == first["callsite_diagnostics"]
+        assert inferred["results_total"] == inferred["evidence_total"] == 1 and inferred["failed"] == 0
+        import json
+        for summary in (first, inferred):
+            cached = c.server.server.registry.methods["tools/call"](
+                name="get_cached_output", arguments=dict(cache_id=summary["cache_id"], offset=0, size=0))
+            full = json.loads(cached["structuredContent"]["chunk"])
+            rows = full.get("results", full.get("result")) if isinstance(full, dict) else full
+            assert "ViewRecord" in rows[0]["pointer_return_mismatch"]["prototype_type"]
         for preview in (True, False):
             result = c.call("set_type", edits=[dict(edit, preview=preview)], max_output_chars=0)
             row, = result["result"] if isinstance(result, dict) else result

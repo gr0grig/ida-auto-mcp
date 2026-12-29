@@ -282,10 +282,32 @@ def _add_skipped_summary(summary, skipped, limit):
                     del summary["skipped_counts"]
 
 
+_CALLSITE_DIAGNOSTICS = (
+    "pointer_return_mismatch", "pointer_argument_mismatches",
+    "enum_argument_mismatches", "discarded_return_type",
+)
+
+
 def _write_summary(name, value, limit, cache_id):
     """Keep write outcomes parseable even when a single detail exceeds the budget."""
     rows = value.get("result") if isinstance(value, dict) else value
     meta = dict(truncated=True, cache_id=cache_id)
+    inferred = name == "apply_call_types" and isinstance(value, dict)
+    if inferred:
+        rows = value.get("results")
+        meta.update({k: value[k] for k in (
+            "preview", "confirmed", "applied", "rolled_back", "undo_token", "reason",
+            "timed_out", "partial", "ok", "error", "status"
+        ) if k in value})
+    if (name == "set_type" or inferred) and isinstance(rows, list):
+        counts = {}
+        for row in rows:
+            if isinstance(row, dict):
+                for key in _CALLSITE_DIAGNOSTICS:
+                    if row.get(key):
+                        counts[key] = counts.get(key, 0) + 1
+        if counts:
+            meta["callsite_diagnostics"] = counts
     for row in [value] + (rows if isinstance(rows, list) else []):
         if not isinstance(row, dict) or not isinstance(row.get("data_integrity"), dict):
             continue
@@ -303,7 +325,7 @@ def _write_summary(name, value, limit, cache_id):
             brief["guard_errors"] = [report["guard_errors"][0][:100]]
         if report.get("propagation_error"):
             brief["propagation_error"] = report["propagation_error"][:100]
-        if not failure and name in {"set_type", "apply_annotations", "rename"}:
+        if not failure and name in {"set_type", "apply_annotations", "rename", "apply_call_types"}:
             meta["data_integrity"] = brief
             break
         item = {k: row[k] for k in ("ok", "status", "partial", "timed_out", "timeout_at", "rolled_back",
@@ -319,11 +341,17 @@ def _write_summary(name, value, limit, cache_id):
                     item["verification"]["decompilation"] = {"ok": decomp["ok"]}
             if row.get("error"):
                 item["error"] = str(row["error"])[:100]
-        item.update(truncated=True, cache_id=cache_id, data_integrity=brief)
-        if row is value:
+        item.update(meta, data_integrity=brief)
+        if row is value or inferred:
             return item
         item["total"] = len(rows)
         return {"result": [item]} if isinstance(value, dict) else [item]
+    if inferred and isinstance(rows, list) and all(isinstance(r, dict) and "ok" in r for r in rows):
+        summary = dict(meta, evidence_total=len(value.get("evidence") or []), results_total=len(rows),
+                       failed=sum(not r["ok"] for r in rows))
+        if summary["failed"]:
+            summary["first_failed_index"] = next(i for i, r in enumerate(rows) if not r["ok"])
+        return summary
     if name not in {"set_type", "review_batch", "apply_annotations", "rename"}:
         return None
     if name == "set_type":

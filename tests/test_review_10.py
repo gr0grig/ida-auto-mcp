@@ -1639,3 +1639,27 @@ def test_local_name_issue_is_shared_by_scan_and_evidence(name, argument, width, 
     issue = _worker_function("api_decomp_scan.py", "_local_name_issue", env)
     var = Obj(name=name, is_arg_var=argument, width=width, is_reg_var=lambda: True, get_reg1=lambda: 1)
     assert issue(var) == expected
+
+
+def test_truncated_callsite_diagnostics_preserve_counts_and_undo():
+    rows = [dict(ok=True, applied=True, expression="x"*800) for _ in range(50)]
+    rows[3]["pointer_argument_mismatches"] = [{"index": 1}, {"index": 2}]
+    rows[4]["pointer_return_mismatch"] = {"prototype_type": "A *", "expression_type": "char *"}
+    rows[5]["enum_argument_mismatches"] = [{"index": 3}]
+    rows[6]["discarded_return_type"] = "int"
+    rows[-1].update(ok=False, applied=False, error="rollback")
+    expected = {key: 1 for key in ("pointer_return_mismatch", "pointer_argument_mismatches",
+                                   "enum_argument_mismatches", "discarded_return_type")}
+    for limit in (1, 256, 2000, 10000):
+        short = server._write_summary("set_type", {"result": rows}, limit, "cache")["result"][0]
+        assert short["callsite_diagnostics"] == expected and short["cache_id"] == "cache"
+        result = dict(preview=False, confirmed=False, applied=False, rolled_back=True, results=rows,
+                      evidence=[{}]*52, undo_token="token", reason="rejected")
+        limited = server._write_summary("apply_call_types", result, limit, "cache")
+        assert limited["callsite_diagnostics"] == expected and limited["results_total"] == 50
+        assert limited["failed"] == 1 and limited["first_failed_index"] == 49
+        assert limited["evidence_total"] == 52 and not limited["confirmed"] and not limited["applied"]
+        assert limited["rolled_back"] and limited["reason"] == "rejected" and limited["undo_token"] == "token"
+    rows[-1]["data_integrity"] = dict(complete=False, mismatches=1)
+    limited = server._write_summary("apply_call_types", result, 256, "cache")
+    assert limited["data_integrity"]["mismatches"] == 1 and limited["callsite_diagnostics"] == expected
