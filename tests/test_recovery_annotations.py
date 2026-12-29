@@ -138,7 +138,8 @@ def test_pseudocode_address_survives_colon_in_string_literal(build):
         assert c.call("decompile", addr=addr, at_ea=ea, context_lines=0)["matching_lines"] >= 1
 
 
-def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
+@pytest.mark.parametrize("compact", [False, True])
+def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path, compact):
     saved = tmp_path / "intrinsic.i64"
     with live_session(build("decomp_evidence")) as c:
         addr = c.exports["cpu_features"]
@@ -153,8 +154,16 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu" in preview["diff"] and preview["call_after"].startswith("readCpu(")
         assert "call_before" not in preview
         assert edit("inspect")["current"] is None
-        assert edit("apply", decl)["changed"]
-        assert not edit("apply", decl)["changed"]
+        def apply():
+            outcome = c.call("set_instruction_intrinsic", addr=site, action="apply",
+                             declaration=decl, compact=compact)
+            assert ("diff" in outcome) == ("diff_truncated" in outcome) == (not compact)
+            return outcome
+        short = c.call("set_instruction_intrinsic", addr=site, action="preview", declaration=decl, compact=True)
+        assert short == {k: v for k, v in preview.items() if k not in ("diff", "diff_truncated")}
+        assert edit("inspect")["current"] is None
+        assert apply()["changed"]
+        assert not apply()["changed"]
         assert "readCpu(" in c.code("cpu_features")
         assert c.call("set_instruction_intrinsic", addr=site, function_addr=addr)["current"]["name"] == "readCpu"
         with pytest.raises(AssertionError, match="outside this function"):
@@ -162,7 +171,8 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert c.call("idb_save", path=str(saved))["ok"]
     with live_session(saved) as c:
         assert c.call("set_instruction_intrinsic", addr=site)["current"]["name"] == "readCpu"
-        cleared = c.call("set_instruction_intrinsic", addr=site, action="clear")
+        cleared = c.call("set_instruction_intrinsic", addr=site, action="clear", compact=compact)
+        assert ("diff" in cleared) == ("diff_truncated" in cleared) == (not compact)
         assert cleared["current"] is None and cleared["call_before"] == preview["call_after"]
         assert "call_after" not in cleared
         assert "readCpu(" not in c.code("cpu_features")
@@ -604,9 +614,9 @@ def test_intrinsic_preview_tracks_undefined_reads(build):
         site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
                         "if idc.print_insn_mnem(e)=='frndint')))")
 
-        def edit(reg, action):
+        def edit(reg, action, compact=False):
             decl = f"long double __usercall __spoils<> rounded@<{reg}>(long double x@<{reg}>);"
-            return c.call("set_instruction_intrinsic", addr=site, action=action, declaration=decl)
+            return c.call("set_instruction_intrinsic", addr=site, action=action, declaration=decl, compact=compact)
 
         original = c.code("round_remainder")
         preview = edit("st1", "preview")
@@ -617,7 +627,9 @@ def test_intrinsic_preview_tracks_undefined_reads(build):
         assert c.code("round_remainder") == original
         edit("st1", "apply")
         before = c.code("round_remainder")
-        assert edit("st0", "preview")["introduced_reads"][0]["ea"]
+        full = edit("st0", "preview")
+        assert full["introduced_reads"][0]["ea"]
+        assert edit("st0", "preview", True) == {k: v for k, v in full.items() if k not in ("diff", "diff_truncated")}
         assert c.code("round_remainder") == before
 
 

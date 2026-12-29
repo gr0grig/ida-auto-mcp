@@ -154,6 +154,7 @@ def set_instruction_intrinsic(
     declaration: Annotated[str, "Hex-Rays call declaration with a name, input and result register locations"] = "",
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
+    compact: Annotated[bool, "Skip the pseudocode diff only. Keep call expressions, mapping verification and all preview diagnostics."] = False,
 ) -> dict:
     """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Edits return call_before and call_after for the helper expressions present at the selected site, including when the diff is truncated. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. For a unique helper folded into a mapped statement, pseudocode_ea gives its rendered address. Editing the existing helper can reuse its verified rendered address. For a shared tail, shared_owners lists the function entries and default_owner identifies IDA's default. Use function_addr to inspect or edit one owner's mapping. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, default_entry, mnemonic = _instruction(addr)
@@ -185,9 +186,10 @@ def set_instruction_intrinsic(
                 raise IDAError("Invalid Hex-Rays intrinsic declaration")
             expected = {"name": replacement.name, "type": str(replacement.tif)}
         if previous == expected:
-            return dict(result, current=previous, changed=False, diff="", diff_truncated=False)
+            return dict(result, current=previous, changed=False,
+                        **({} if compact else dict(diff="", diff_truncated=False)))
         prior = _fresh(entry)
-        before = str(prior)
+        before = None if compact else str(prior)
         previously_visible = bool(expected and _helper_calls(prior, expected["name"]))
         prior_call = _rendered_intrinsic(prior, ea, previous["name"]) if previous else None
         prior_site = None
@@ -219,7 +221,8 @@ def set_instruction_intrinsic(
                     if rendered_ea != ea:
                         result["pseudocode_ea"] = hex(rendered_ea)
                     result["call_after"] = compat.pseudocode_text(rendered_call.cexpr.print1(after))
-                result.update(_changes(before, str(after)))
+                if not compact:
+                    result.update(_changes(before, str(after)))
                 if action == "preview":
                     reads = _undefined_reads(after)
                     overlaps = _ymm_overlaps(after)

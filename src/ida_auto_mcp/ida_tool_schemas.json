@@ -7228,6 +7228,10 @@
         "function_addr": {
           "type": "string",
           "description": "Optional function entry whose pseudocode contains the instruction"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Skip the pseudocode diff only. Keep call expressions, mapping verification and all preview diagnostics."
         }
       },
       "required": [

@@ -511,6 +511,8 @@ For x86 `XGETBV`, the selector is in ECX and the result is in EDX:EAX. This decl
 unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned int index@<ecx>);
 ```
 
+For repeated `set_instruction_intrinsic` edits, `compact=true` omits `diff` and `diff_truncated`. Preview diagnostics and rendered calls remain available. Request the default diff to inspect surrounding changes.
+
 For `CPUID`, declare a result structure with four 32-bit fields in EAX, EBX, ECX, EDX order. Use the existing structure name in a declaration such as `CrtCpuidResult __usercall __spoils<> ReadCpuidRegisters@<0:eax,4:ebx,8:ecx,12:edx>(unsigned leaf@<eax>, unsigned subleaf@<ecx>);`. The structure offsets in the return location are bytes. These annotations affect pseudocode; the machine instructions in the input stay intact.
 
 A declaration edit on an existing folded helper verifies its mapped pseudocode address again.
