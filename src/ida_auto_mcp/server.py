@@ -258,6 +258,17 @@ def _scan_summary(value, limit, cache_id, offset):
     return result
 
 
+def _index_ranges(indices):
+    """Coalesce adjacent batch positions into inclusive pairs."""
+    ranges = []
+    for index in indices:
+        if ranges and index == ranges[-1][1] + 1:
+            ranges[-1][1] = index
+        else:
+            ranges.append([index, index])
+    return ranges
+
+
 def _write_summary(name, value, limit, cache_id):
     """Keep write outcomes parseable even when a single detail exceeds the budget."""
     rows = value.get("result") if isinstance(value, dict) else value
@@ -385,15 +396,24 @@ def _write_summary(name, value, limit, cache_id):
                         skipped.setdefault(row["status"], []).append(row["index"])
                 if skipped:
                     summary["skipped_indices"] = skipped
+                    if len(_json_text(summary)) > limit:
+                        del summary["skipped_indices"]
+                        summary["skipped_ranges"] = {s: _index_ranges(ii) for s, ii in skipped.items()}
+                        if len(_json_text(summary)) > limit:
+                            del summary["skipped_ranges"]
+                            summary["skipped_counts"] = {s: len(ii) for s, ii in skipped.items()}
+                            if len(_json_text(summary)) > limit:
+                                del summary["skipped_counts"]
             if k == "local":
                 summary["unsynced"] = sum(isinstance(r, dict) and r.get("prototype_synced") is False for r in rows)
             budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
+            if budget <= 2:
+                continue
             reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error", "prototype_synced", "ea", "rule", "current_total")
                         if key in r} for r in rows if isinstance(r, dict)]
-            if budget > 2:
-                page = _schema_preserving_preview(reduced, budget)
-                if page:
-                    summary[k] = page
+            page = _schema_preserving_preview(reduced, budget)
+            if page:
+                summary[k] = page
     return summary
 
 

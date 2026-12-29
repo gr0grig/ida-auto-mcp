@@ -1860,6 +1860,10 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
                 assert decision["current"][0]["evidence"] == rows[i]["evidence"]
         assert not any(r.get("review_state") for r in c.scan(
             addrs=addr, kinds="argument_name", include_reviewed=True)["findings"])
+        dense = c.call("review_batch", function_items=stale * 50, partial=True,
+                       failures_only=True, max_output_chars=256)
+        assert dense["saved"] == 0 and dense["skipped"] == 500 and dense["cache_id"]
+        assert dense["skipped_ranges"] == {"stale": [[0, 499]]}
         valid = [dict(r, note="Checked argument") for r in rows[:8]]
         short = c.call("review_batch", items=[*valid, valid[0], stale[9]], partial=True,
                        verbose=True, max_output_chars=512)

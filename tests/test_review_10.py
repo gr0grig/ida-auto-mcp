@@ -1544,3 +1544,29 @@ def test_compact_review_retains_all_skipped_indices():
         assert out["saved"] == 497 and out["cache_id"] == "cached"
         assert out["reviews_total"] == len(page)
         assert len(server._json_text(out)) <= 256
+
+
+def test_review_summary_dense_and_fragmented_skips_fit_budget():
+    for reasons in [("stale",), ("stale", "duplicate", "ambiguous")]:
+        rows = [dict(index=i, status=reasons[i % len(reasons)], current_total=9,
+                     current=["a" * 1000]) for i in range(500)]
+        value = dict(saved=0, skipped=500, total=500, reviews=rows)
+        short = server._write_summary("review_batch", value, 256, "x" * 32)
+        assert len(server._json_text(short)) <= 256
+        assert short["cache_id"] == "x" * 32 and short["skipped"] == 500
+        assert "skipped_indices" not in short
+        if len(reasons) == 1:
+            assert short["skipped_ranges"] == {"stale": [[0, 499]]}
+        else:
+            assert short["skipped_counts"] == {"stale": 167, "duplicate": 167, "ambiguous": 166}
+            assert "skipped_ranges" not in short
+        full = server._write_summary("review_batch", value, 4096, "x" * 32)
+        assert sorted(i for group in full["skipped_indices"].values() for i in group) == list(range(500))
+
+
+def test_review_summary_ranges_preserve_original_positions_and_gaps():
+    rows = [dict(index=i, status="stale") for i in [3, *range(12, 88), 99, 100]]
+    value = dict(saved=101-len(rows), skipped=len(rows), total=101, reviews=rows)
+    out = server._write_summary("review_batch", value, 256, "cache")
+    assert out["skipped_ranges"] == {"stale": [[3, 3], [12, 87], [99, 100]]}
+    assert out["reviews_total"] == len(rows) and len(server._json_text(out)) <= 256
