@@ -1570,3 +1570,20 @@ def test_review_summary_ranges_preserve_original_positions_and_gaps():
     out = server._write_summary("review_batch", value, 256, "cache")
     assert out["skipped_ranges"] == {"stale": [[3, 3], [12, 87], [99, 100]]}
     assert out["reviews_total"] == len(rows) and len(server._json_text(out)) <= 256
+
+
+def test_saved_name_audit_distinguishes_register_source_and_stack_destination():
+    from types import SimpleNamespace as Obj
+    from collections import defaultdict
+
+    src = Obj(key="entry:def:r8", name="v10", is_stk_var=lambda: False, is_reg1=lambda: True)
+    dest = Obj(key="entry:use:s58", name="after")
+    settings = Obj(lvvec=[Obj(name="after", ll=src), Obj(name="", ll=dest)])
+    hx = Obj(lvar_uservec_t=lambda: settings, restore_user_lvar_settings=lambda *_: True)
+    audit = _worker_function("api_bulk.py", "_saved_name_audit", dict(
+        hx=hx, local_id=lambda ea, v: v.key, defaultdict=defaultdict))
+    cf = Obj(entry_ea=1, get_lvars=lambda: [src, dest])
+    assert audit(lambda: None, cf) == dict(checked=1, mismatches=1, conflicts=[
+        dict(local_id=src.key, saved_name="after", current_names=["v10"], visible_ids=[dest.key])])
+    src.name = settings.lvvec[0].name = "requestedAfter"
+    assert audit(lambda: None, cf) == dict(checked=1, mismatches=0, conflicts=[])

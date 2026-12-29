@@ -562,3 +562,44 @@ from ida_auto_mcp.ida_mcp import api_bulk as m
 m._local_rows = m._original_rows
 del m._original_rows, m._reads
 """)
+
+
+def test_local_evidence_saved_name_audit(build, tmp_path):
+    saved = tmp_path / "saved-names.i64"
+    with live_session(build("decomp_record64", "x64", "/O1")) as c:
+        ea = c.exports["transform"]
+        options = dict(addrs=ea, detail="bindings", names=["missing"], context_lines=0)
+        def audit(client):
+            page = client.call("local_evidence", audit_saved_names=True, **options)
+            assert not page["partial"], page
+            fields = page["functions"][ea]
+            assert not fields["rows"] and fields["missing_names"] == ["missing"]
+            return fields["saved_names"]
+        # Prime the compiler-inferred prototype on 9.2 before both strict passes.
+        c.code("transform")
+        baseline = c.call("local_evidence", max_output_chars=0, **options)
+        assert not baseline["partial"], str(baseline)[:800]
+        assert "saved_names" not in baseline["functions"][ea]
+        assert audit(c) == dict(checked=0, mismatches=0, conflicts=[])
+        c.python(f"""
+import ida_hexrays as h
+cf=h.decompile({ea},flags=h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+v=next(x for x in cf.get_lvars() if not x.is_arg_var and x.is_reg1())
+u=h.lvar_uservec_t()
+for delta,name in ((0,"measuredValue"),(0x10000,"movedValue")):
+ entry=h.lvar_saved_info_t()
+ entry.ll=h.lvar_locator_t(v.location,v.defea+delta)
+ entry.name=name
+ u.lvvec.push_back(entry)
+h.save_user_lvar_settings({ea},u)
+h.mark_cfunc_dirty({ea})
+""")
+        result = audit(c)
+        assert result["checked"] == 2 and result["mismatches"] == 1, result
+        conflict, = result["conflicts"]
+        assert conflict["saved_name"] == "movedValue" and not conflict["current_names"]
+        assert c.call("idb_save", path=str(saved), verify_decompilation="sample", timeout_sec=120)["ok"]
+    with live_session(saved, load_exports=False) as copy:
+        copy.call("decompile", addr=ea)
+        assert audit(copy) == result

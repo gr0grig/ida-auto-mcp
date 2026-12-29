@@ -263,3 +263,13 @@ A raw `py_eval` modification may persist even on `integrity_failed`. Inspect
 `data_integrity.examples` for changes to the declaration, physical layout,
 name or outgoing references before saving. See
 `src/ida_auto_mcp/ida_mcp/api_types.py` and `data_guard.py`.
+
+### Saved local names (2026-12-29)
+
+Use `local_evidence(addrs=[...], detail="bindings", audit_saved_names=true)`
+after a prototype change or when a saved name appears on another variable.
+Compare `saved_names.conflicts` with the assignments before renaming.
+An incoming register and its stack copy may have separate lifetimes.
+The audit covers all saved names even with a `names` filter. Check
+`unstable_functions` and `errors` before using the results.
+See [local evidence](../src/ida_auto_mcp/ida_mcp/api_bulk.py).

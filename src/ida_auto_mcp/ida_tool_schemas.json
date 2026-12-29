@@ -4753,6 +4753,10 @@
             }
           ],
           "description": "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."
+        },
+        "audit_saved_names": {
+          "type": "boolean",
+          "description": "Compare all saved Hex-Rays local names with visible local IDs on both passes. saved_names reports conflicts regardless of row filters. A moved or missing binding needs manual review."
         }
       },
       "required": [

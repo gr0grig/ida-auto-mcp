@@ -160,6 +160,38 @@ def _local_rows(check, cf, plain, all_locals, context_lines, include_placeholder
     return dict(rows=list(variables.values()), lines=lines, **({"protected_ids": protected} if include_placeholders else {}))
 
 
+def _saved_name_audit(check, cf):
+    """Compare saved locators and visible names without assuming drift is an error."""
+    ea = cf.entry_ea
+    settings = hx.lvar_uservec_t()
+    hx.restore_user_lvar_settings(settings, ea)
+    by_id, by_name = defaultdict(list), defaultdict(list)
+    for var in cf.get_lvars():
+        check()
+        key = local_id(ea, var)
+        by_id[key].append(var.name)
+        if var.name:
+            by_name[var.name].append(key)
+    checked, conflicts = 0, []
+    for item in settings.lvvec:
+        check()
+        name = item.name
+        if not name:
+            continue
+        checked += 1
+        loc = item.ll
+        if loc.is_stk_var() or loc.is_reg1() or loc.is_reg2():
+            key = local_id(ea, loc)
+        else:
+            key = f"{ea:x}:{loc.defea:x}:{hx.print_vdloc(loc.location, max(1, item.size))}"
+        current = by_id.get(key, [])
+        owners = by_name.get(name, [])
+        if current == [name] and owners == [key]:
+            continue
+        conflicts.append(dict(local_id=key, saved_name=name, current_names=current, visible_ids=owners))
+    return dict(checked=checked, mismatches=len(conflicts), conflicts=conflicts)
+
+
 @tool
 @idasync
 def local_evidence(
@@ -171,6 +203,7 @@ def local_evidence(
     detail: Annotated[str, {"enum": ["full", "assignments", "bindings"]}, "For stable functions, full returns all columns, assignments returns the first four and bindings returns local_id, name and type. Short forms omit context lines."] = "full",
     include_code: Annotated[bool, "Return stable untagged pseudocode (LF), text_sha256 and tree_digest in each successful function."] = False,
     names: Annotated[list[str] | None, "1..128 distinct exact local names across selected functions. Includes named locals and arguments. Returns all matches and missing_names per stable function after both full passes."] = None,
+    audit_saved_names: Annotated[bool, "Compare all saved Hex-Rays local names with visible local IDs on both passes. saved_names reports conflicts regardless of row filters. A moved or missing binding needs manual review."] = False,
 ) -> dict:
     """Collect assignment RHS, compound writes, calls [target,zero-based argument], fields [byte offset,expression]
     and one-based line references for local naming. Function warnings and colored spans are unfiltered.
@@ -189,6 +222,8 @@ def local_evidence(
 
     def project(check, cf, plain):
         fields = _local_rows(check, cf, plain, all_locals or selected is not None, context_lines, include_placeholders)
+        if audit_saved_names:
+            fields["saved_names"] = _saved_name_audit(check, cf)
         if include_code:
             fields["code"] = "\n".join(plain)
         return fields
