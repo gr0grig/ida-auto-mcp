@@ -626,6 +626,7 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     grouped, prepared, cache = {}, [], {"batch_owners": {}, "batch_ranges": {}}
     missing = set()
     functions, mapped = {}, set()
+    scanned, global_targets = {}, {}
     required_entry = None
     resolved = {}
 
@@ -651,11 +652,13 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         ea = address(item.get("ea", item.get("addr")), i, "evidence")
         if "ea" in item and "addr" in item and address(item["addr"], i, "addr") != ea:
             raise IDAError(f"Item {i} has conflicting ea and addr")
+        if item.get("global_ea") is not None:
+            global_targets[i] = hex(address(item["global_ea"], i, "global_ea"))
         function = item.get("function")
         explicit = function is not None and function != ""
         if single_function and not explicit:
             raise IDAError("Each function_items row requires a function entry")
-        entry = None
+        entry = bucket = None
         if rule in RULES and (explicit or rule != "global_name"):
             target = address(function, i, "function") if explicit else ea
             if target not in functions:
@@ -673,7 +676,11 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                     raise IDAError(f"No containing function for item {i} at {ea:#x}. Nothing saved.")
                 missing.add(i)
             else:
-                grouped.setdefault(entry, set()).add(rule)
+                if entry not in grouped:
+                    grouped[entry] = set()
+                    scanned[entry] = {}
+                grouped[entry].add(rule)
+                bucket = scanned[entry].setdefault((hex(ea), rule), [])
         elif explicit or rule not in DATA_AUDIT | {"global_name", "hidden_function", "unowned_code", "raw_code_pointer"}:
             raise IDAError(f"Unknown or incompatible rule for item {i}")
         links = item.get("related_addrs")
@@ -685,20 +692,22 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
                 if not ida_bytes.is_mapped(a):
                     raise IDAError(f"A related address in item {i} is outside the database")
                 mapped.add(a)
-        prepared.append((entry, ea, rule, item, note.strip(), related))
+        prepared.append((entry, ea, rule, item, note.strip(), related, bucket))
 
     # Compute this across the entire batch before processing related functions.
     # Only name signatures consume the second pass over ctree object bindings.
     cache["name_entries"] = {entry for entry, rules in grouped.items()
                              if rules & {"local_name", "argument_name"}}
-    scanned = {}
     for entry, rules in grouped.items():
         scan = Inspection(ida_funcs.get_func(entry), rules, rules)
         scan.inspect(use_cache=use_cache)
-        index = {}
+        # Keep every candidate at requested sites, including ambiguous matches.
+        # Other findings can be released with this inspection.
+        index = scanned[entry]
         for finding in scan.rows.values():
-            index.setdefault((finding["ea"], finding["rule"]), []).append(finding)
-        scanned[entry] = index
+            bucket = index.get((finding["ea"], finding["rule"]))
+            if bucket is not None:
+                bucket.append(finding)
         if getattr(scan, "cf", None):
             _bind_ctree(cache, entry, scan.cf)
         elif use_cache:
@@ -720,12 +729,12 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     replaced = set()
     indexes = {}
     standalone = {}
-    for i, (entry, ea, rule, item, note, related) in enumerate(prepared):
+    for i, (entry, ea, rule, item, note, related, bucket) in enumerate(prepared):
         site = None if i in missing else (entry, ea, rule)
         if i in missing:
             rows = []
         elif entry is not None:
-            rows = scanned[entry].get((hex(ea), rule), ())
+            rows = bucket
         elif site in standalone:
             rows = standalone[site]
         elif rule == "unowned_code":
@@ -752,6 +761,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             matches = _review_matches(candidates, item, site, indexes, exact_subject=exact_entries)
             if expected_ids and i in expected_ids:
                 matches = [r for r in matches if _key(r) == expected_ids[i]]
+        if global_targets and i in global_targets:
+            matches = [r for r in matches if r.get("global_ea") == global_targets[i]]
         if len(matches) != 1:
             if not partial:
                 raise IDAError(f"Matched {len(matches)} current findings for item {i} ({rule} at {ea:#x}, "
@@ -772,7 +783,8 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
         if key in seen:
             if not partial:
                 raise IDAError(f"Duplicate review in item {i} at {ea:#x}")
-            result.append(dict(index=i, status="duplicate", ea=hex(ea), rule=rule))
+            result.append(dict(index=i, status="duplicate") if summary_only else
+                          dict(index=i, status="duplicate", ea=hex(ea), rule=rule))
             continue
         seen.add(key)
         if persist:
@@ -795,7 +807,10 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
             if previous != candidate:
                 records[key] = candidate
                 replaced.add(key)
-        result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
+        if summary_only:
+            result.append({"review_id": key})
+        else:
+            result.append(dict(review_id=key, finding=row, note=note, related_addrs=[hex(a) for a in related]))
     if persist and seen and (replaced or not ida_netnode.netnode(_NODE).altval(0)):
         _save_batch(records, replaced=replaced)
     return result

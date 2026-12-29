@@ -1985,3 +1985,28 @@ assert na.set_tinfo(ea,t)
             return
     with live_session(snapshot, load_exports=False) as copy:
         copy.python(check)
+
+
+def test_review_batch_rechecks_supplied_global_address(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_segment, ida_bytes
+assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "review_data", "DATA")
+assert ida_bytes.create_dword(0x30000000, 4)
+assert ida_bytes.create_dword(0x30000004, 4)
+""")
+        item = dict(rule="global_name", ea="0x30000000", note="fixture word")
+        wrong = dict(item, global_ea="0x30000004")
+        result = c.call("review_batch", items=[wrong], partial=True, summary_only=True)
+        assert result == dict(saved=0, skipped=1, total=1, skipped_indices={"stale": [0]})
+        assert c.call("review_finding", action="list")["total"] == 0
+        correct = dict(item, global_ea=0x30000000)
+        rejected = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+            "instance_id": c.instance, "items": [correct, wrong]}})
+        assert rejected.get("isError"), rejected
+        assert c.call("review_finding", action="list")["total"] == 0
+        result = c.call("review_batch", items=[wrong, correct, correct], partial=True, summary_only=True)
+        assert result == dict(saved=1, skipped=2, total=3, skipped_indices={"stale": [0], "duplicate": [2]})
+        saved, = c.call("review_finding", action="list")["reviews"]
+        assert saved["finding"]["global_ea"] == item["ea"]
+        assert c.call("review_batch", reconfirm=[saved["review_id"]])["saved"] == 1
