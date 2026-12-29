@@ -140,6 +140,14 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _calling_convention(details):
+    """Read the convention without leaking legacy memory-model bits."""
+    if not isinstance(details, ida_typeinf.func_type_data_t):
+        raise TypeError("mcp_cc expects ida_typeinf.func_type_data_t populated by tif.get_func_details(details)")
+    from .compat import SDK
+    return SDK.calling_convention(details)
+
+
 def _sha256_bytes(value):
     """Fingerprint an explicit byte buffer. Never interpret integers as lengths or addresses."""
     import hashlib
@@ -180,7 +188,7 @@ def _script_hint(exc, code):
             for name in ("get_explicit_cc", "get_cc", "cc"):
                 if name != exc.name and name in dir(type(owner)):
                     accessor = name if name == "cc" else name + "()"
-                    return f"Use details.{accessor} to read the calling convention on this IDA version."
+                    return f"Use mcp_cc(details) across versions or details.{accessor} on this IDA version."
         return {
             ("argloc_t", "get_scattered"): "Check loc.is_scattered() before iterating loc.scattered().",
             ("tinfo_t", "get_type_alignment"): "Use tif.get_alignment() for effective alignment.",
@@ -651,7 +659,7 @@ def py_eval(
     Imports: ida_*, idaapi, idautils, idc, re, json.loads/dumps, time.time/monotonic/perf_counter.
     Pass JSON via data (mcp_data). File access with open or json.load/dump is unavailable.
     Legacy get_ordinal_qty and tinfo_t.get_type_alignment calls fall back to get_ordinal_limit and get_alignment when absent.
-    Use mcp_type_name(value), mcp_counts(iterable) and mcp_sha256(bytes) for class names, counts and hex digests.
+    Use mcp_cc(details) for the calling convention of a populated func_type_data_t across IDA versions. Use mcp_type_name(value), mcp_counts(iterable) and mcp_sha256(bytes) for class names, counts and hex digests.
     Read lvar.is_overlapped_var, has_user_type and has_user_name without parentheses.
     Use sorted(__builtins__) for available builtins. After edits use
     ida_hexrays.decompile(ea, None, ida_hexrays.DECOMP_NO_CACHE) to refresh local names.
@@ -748,6 +756,7 @@ def py_eval(
             "mcp_type_name": _type_name,
             "_mcp_sdk_method": _sdk_method,
             "mcp_counts": _counts,
+            "mcp_cc": _calling_convention,
             "mcp_sha256": _sha256_bytes,
             "re": _lazy_ida_import("re"),
             "json": _lazy_ida_import("json"),

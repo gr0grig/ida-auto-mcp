@@ -206,7 +206,7 @@ def test_calling_convention_hint_uses_available_sdk_member(api, accessor, missin
         getattr(owner, missing)
     hint = api._script_hint(error.value, "")
     spelling = "details.cc" if accessor == "cc" else f"details.{accessor}()"
-    assert spelling in hint
+    assert spelling in hint and "mcp_cc(details)" in hint
     assert (owner.cc if accessor == "cc" else getattr(owner, accessor)()) == 48
 
 

@@ -141,6 +141,19 @@ seen=0
         assert "tif.is_udt()" not in run("assert tif.get_udt_details(d) or False")["stderr"]
         legacy = str(c.call("server_health")["ida_version"]).startswith(("9.0", "9.1"))
         cc, alternative = ("details.cc", "details.get_explicit_cc()") if legacy else ("details.get_explicit_cc()", "details.cc")
+        assert "mcp_cc(details)" in run(alternative)["stderr"]
+        expected = "details.cc & ida_typeinf.CM_CC_MASK" if legacy else cc
+        assert not run(f"assert mcp_cc(details) == ({expected})")["stderr"]
+        assert "mcp_cc expects" in run("mcp_cc(tif)")["stderr"]
+        standalone = c.call("py_eval", code=f"""
+t=ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(t, {addr})
+details=ida_typeinf.func_type_data_t()
+assert t.get_func_details(details)
+assert mcp_cc(details) == ({expected})
+print(mcp_cc(details))
+""")
+        assert not standalone["stderr"] and standalone["stdout"].strip().isdigit(), standalone
         for line, hint in [
             (alternative, cc),
             ("ida_typeinf.reg_info_t()", "ida_idp.reg_info_t()"),

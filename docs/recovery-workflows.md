@@ -55,6 +55,15 @@ For a sequential transfer, export pages with `name_library(action="export", libr
 
 ## Types, calls and local storage
 
+In `py_eval`, use `mcp_cc(details)` to read a function's calling convention on IDA 9.0–9.5. The helper uses the selected SDK adapter and removes memory model bits on older versions. It works in isolated calls and persistent Python contexts.
+
+```python
+tif = ida_typeinf.tinfo_t()
+details = ida_typeinf.func_type_data_t()
+if ida_nalt.get_tinfo(tif, ea) and tif.is_func() and tif.get_func_details(details):
+    print(mcp_cc(details))
+```
+
 1. Use `declare_type(expected_layouts=...)` for known declarations. On parser failure, inspect `suspect_declarations` and any `typedef_hints`. Check the suggested explicit tag against the IDB before retrying. A temporary parser can lack IDB dependencies. Earlier declarations may already have been installed. For a targeted change, prefer `rename_field` or a member type edit. On a recognized `__cppobj` redeclaration choose `preserve_vtables=true` to protect the existing companions. `replace_cppobj=true` explicitly permits replacement. These options are mutually exclusive.
 2. Use `build_struct` for sparse fixed records. Supply byte offsets, names, types and optional total size. It verifies a packed layout with explicit gaps. `define_records` checks boundaries, overlapping functions and protected references. It requires the exact reviewed list of false functions to remove. A stored annotation with the wrong item size fails verification. This includes external segments.
 3. Use `apply_header` for standalone prototypes or preprocessed C function definitions by exact symbol or explicit bindings. Review line-level failures. `apply_import_prototypes` handles pointer slots and chained thunks. Check every status. Use `set_type` with `preserve_locals=true` and a bounded `caller_limit` on function edits to preserve unambiguous saved local names. Review new and missing bindings.
