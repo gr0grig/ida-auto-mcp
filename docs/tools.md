@@ -405,6 +405,8 @@ To repeat the comparison, run `python bench/similarity/harness/run_transfer.py S
 
 ## Call analysis
 
+For `set_type(kind="callsite")`, pass a pointer declaration in `ty`. Explicit register arguments in `__usercall` and `__userpurge` work with both `int (__usercall *@<eax>)(int value@<ecx>)` and IDA's printed `int (__usercall *)@<eax>(int value@<ecx>)`. Supply the return location only once. Use `preview=true` to verify the operand and fresh pseudocode before saving.
+
 For a read-only function signature preflight, call `set_type` with `preview=true` on every function edit. Inspect `current_signature`, `proposed_signature` and `lost_names`. Use `preserve_locals=true` to check saved argument conflicts and `verify_locals=true` for current local baselines. Each row sees the original database. This preflight does not simulate post-edit decompilation or type propagation. Submit writes separately.
 
 `callgraph` traverses resolved calls breadth first, starting at the canonical entry of the supplied function. A depth of zero returns only that root. Recursive function calls produce self-edges. Internal jumps and calls to local labels do not imply recursion. Node and edge limits keep both endpoints in the returned graph. `per_func_capped` records whether a function had additional distinct targets beyond its per-function limit. Function summaries include each parent of a call instruction in a shared tail.

@@ -938,6 +938,20 @@ def get_type_by_name(type_name: str) -> ida_typeinf.tinfo_t:
     # IDA prints function pointers with __spoils inside the parentheses,
     # but its declarator parser can reject that exact spelling. Parse the
     # equivalent named function, then construct the pointer in the SDK.
+    # Parse explicit register locations as a named function first. The SDK
+    # rejects pointer declarators with @<...> on the inner star in some builds.
+    if "__usercall" in type_name or "__userpurge" in type_name:
+        match = re.fullmatch(
+            r"([^();]+?)\s*\(\s*(__usercall|__userpurge)\s*\*\s*"
+            r"(?:[A-Za-z_]\w*)?\s*(@<[^();<>]+>)?\s*\)\s*(@<[^();<>]+>)?\s*(\([^;]*\))\s*;?\s*", type_name)
+        if match:
+            ret, cc, inner, outer, args = match.groups()
+            if inner and outer:
+                raise IDAError("Specify only one callback return location")
+            location = inner or outer
+            fn = compat.SDK.parse_type(f"{ret} {cc} mcp_callback{location or ''}{args};")
+            if fn and fn.is_func() and fn.is_user_cc() and tif.create_ptr(fn):
+                return tif
     if "__spoils" in type_name:
         match = re.fullmatch(
             r"([^();]+?)\s*\(\s*(__\w+)\s+(__spoils\s*<[\w, \t]*>)"
