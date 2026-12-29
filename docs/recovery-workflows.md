@@ -219,3 +219,13 @@ Each review operation reads the database again. A worker can reuse one decoded r
 For a stack slot reused by a constructor-like call such as `build(&slot.selected)`, preview `split_stack_local` with `boundary="constructor"` and the exact aggregate `new_type`. The selected member must start at byte zero and span the entire slot. A smaller member or a different type cannot establish a full-slot lifetime. Verify both local IDs after applying and use the new ID for renaming. Refresh union expression IDs after a selection changes the pseudocode.
 
 For `review_batch`, name signatures are prepared for every entry with a local or argument name review, including entries referenced earlier in the batch. Other rules still check the same fingerprints. The current review format excludes rendered pseudocode, so only legacy checks and `analysis_snapshot` pack the text for comparison.
+
+When a single function has 101–500 findings, submit them together with `function_items` or `groups`. Each new request revalidates the function. For sites with exactly the same rule, subject and evidence, send the shared values once.
+
+```python
+group = dict(function=entry, rule=rule, match=[subject, evidence],
+             rows=[[ea, note] for ea, note in checked_sites])
+result = review_batch(groups=[group], failures_only=True, timeout_sec=600)
+```
+
+Use an empty string for an absent subject. Each row needs its own nonempty note and may append a list of related addresses. A group can supply a literal `note_prefix`. The match is exact, including an empty subject. Use `partial=True` only when saving the matching subset is intended. Review skipped indexes against fresh findings.

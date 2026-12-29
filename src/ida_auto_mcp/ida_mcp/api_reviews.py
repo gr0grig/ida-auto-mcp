@@ -728,7 +728,8 @@ def _expand_groups(groups, records, expected_ids):
                                   related_addrs=[hex(a) for a in saved["related"]]))
             continue
         keys = set(group) - {"note_prefix"} if isinstance(group, dict) else set()
-        if keys not in ({"function", "rule", "rows"}, {"site", "rule", "rows"}):
+        if keys not in ({"function", "rule", "rows"}, {"site", "rule", "rows"},
+                        {"function", "rule", "match", "rows"}):
             raise IDAError(f"Group {index} requires rule, rows, either function or site, and optionally note_prefix")
         prefix = group.get("note_prefix", "")
         if not isinstance(prefix, str) or len(prefix) > 1024 or (prefix and not prefix.strip()):
@@ -736,6 +737,10 @@ def _expand_groups(groups, records, expected_ids):
         rows = group["rows"]
         if not isinstance(rows, list) or not rows or len(items) + len(rows) > 500:
             raise IDAError("Expected nonempty groups with at most 500 total rows")
+        if "match" in keys:
+            match = group["match"]
+            if not isinstance(match, list) or len(match) != 2:
+                raise IDAError(f"Group {index} match requires [subject, evidence]")
         shared = "site" in keys
         if shared:
             site = group["site"]
@@ -749,6 +754,10 @@ def _expand_groups(groups, records, expected_ids):
                 row = [*site, *row[1:]]
             else:
                 function = group["function"]
+                if "match" in keys:
+                    if not isinstance(row, list) or len(row) not in (2, 3):
+                        raise IDAError(f"Item {len(items)} requires [ea, note, optional related_addrs]")
+                    row = [row[0], *match, *row[1:]]
             if function in (None, ""):
                 raise IDAError(f"Item {len(items)} requires an explicit function entry")
             if (not isinstance(row, list) or len(row) not in (4, 5)
@@ -774,7 +783,7 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
                  function_items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 500}, "1..500 findings for one explicit function entry. Same fields as items. Mutually exclusive with items and reconfirm."] = None,
                  failures_only: Annotated[bool, "Return totals and only skipped rows with original indexes. Omits successful review IDs. Incompatible with verbose."] = False,
                  forget: Annotated[list[str] | None, {"minItems": 1, "maxItems": 500}, "Remove 1..500 distinct saved review IDs in a single write. Use alone. An unknown ID aborts the request."] = None,
-                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Either row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."] = None) -> dict:
+                 groups: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For repeated evidence use {function,rule,match:[subject,evidence],rows} with [ea,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Each row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."] = None) -> dict:
     """Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries. Invalid requests abort before writing."""
     if groups is not None and any(x is not None for x in (items, function_items, reconfirm, forget)):
         raise IDAError("Provide groups alone")

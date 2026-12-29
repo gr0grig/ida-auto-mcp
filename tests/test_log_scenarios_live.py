@@ -221,6 +221,14 @@ for i in range(170):
                 for x in part]) for part in (source[:100], source[100:])]
 
         packed = groups(items)
+        shared = dict(function=addr, rule="ida_problem", match=packed[0]["rows"][0][1:3],
+                      rows=[[x["ea"], x["note"], x.get("related_addrs", [])] for x in items])
+        for bad in (dict(match=[]), dict(match=[None, "x"]), dict(match=["", " "]),
+                    dict(match=["", "x", "y"]), dict(site=["x", "", "y"]),
+                    dict(rows=[[addr]]), dict(rows=[[addr, " "]]),
+                    dict(rows=[[addr, "x", False]]), dict(rows=[[addr, "x", [True]]])):
+            reject(groups=[packed[0], dict(shared, **bad)], partial=True)
+        reject(groups=[dict(shared, match=["", "stale"])])
         for prefix in (None, False, [], "  ", "x" * 1025):
             reject(groups=[packed[0], dict(packed[1], note_prefix=prefix)], partial=True)
         for suffix in (None, False, "", "  "):
@@ -256,6 +264,13 @@ for i in range(170):
         cached = c.call("review_batch", function_items=items, use_cache=True, max_output_chars=0)
         assert cached == result
         assert c.call("review_batch", groups=packed, max_output_chars=0) == result
+        assert c.call("review_batch", groups=[shared], max_output_chars=0) == result
+        short = dict(shared, rows=[[x["ea"], x["note"]] for x in items[1:]])
+        assert c.call("review_batch", groups=[dict(shared, rows=shared["rows"][:1]), short],
+                      max_output_chars=0) == result
+        stale_match = dict(shared, match=["wrong subject", shared["match"][1]], rows=shared["rows"][:1])
+        mismatch = c.call("review_batch", groups=[stale_match, short], partial=True, failures_only=True)
+        assert mismatch["saved"] == 169 and mismatch["reviews"][0]["status"] == "stale"
         compressed = groups(items)
         for i, group in enumerate(compressed):
             group["note_prefix"] = f"Проверка {i} — "
