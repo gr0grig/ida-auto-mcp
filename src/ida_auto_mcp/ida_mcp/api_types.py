@@ -893,6 +893,16 @@ def _register_batch_slots(ea, cf, keys):
     return slots, bindings
 
 
+def _overlap_ids(ea, cf):
+    return {local_id(ea, v) for v in cf.get_lvars() if v.is_overlapped_var}
+
+
+def _verify_overlaps(ea, cf, previous):
+    added = _overlap_ids(ea, cf) - previous
+    if added:
+        raise ValueError(f"Local type edit introduced overlapping locals at {min(added)}")
+
+
 def _local_plan(edits):
     """Bind all eligible edits against a single fresh cfunc. No IDB writes here."""
     if len(edits) < 2 or not all(map(_is_local_edit, edits)) or any("stack_tail_gap" in e for e in edits):
@@ -931,7 +941,7 @@ def _local_plan(edits):
             if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
                 return None
             plan[key] = (var.name, saved)
-        return ea, plan, bindings
+        return ea, plan, bindings, _overlap_ids(ea, cf)
     except (CancelledError, IDASyncError):
         raise
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, IDAError):
@@ -959,7 +969,7 @@ def _binding_change_reason(before, after):
 
 
 def _apply_local_plan(edits, batch, rows):
-    ea, plan, bindings = batch
+    ea, plan, bindings, overlaps = batch
     for i, (_, saved) in enumerate(plan.values()):
         operation_progress(ea, phase="edit", edit_index=i, edits_total=len(edits))
         check_type_budget()
@@ -971,6 +981,7 @@ def _apply_local_plan(edits, batch, rows):
     check_type_budget(ea)
     fresh = decompile_checked(ea, fresh=True)
     fresh.get_pseudocode()
+    _verify_overlaps(ea, fresh, overlaps)
     if bindings is None:
         slots = _independent_locals(ea, fresh)
     else:
@@ -1069,6 +1080,7 @@ def _set_local_type(ea, edit, *, guard_frame=False, protected=False, baseline=No
 
 
 def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
+    overlaps = _overlap_ids(ea, cf)
     name_before = var.name
     register_width = var.width if var.is_reg1() or var.is_reg2() else None
     saved = ida_hexrays.lvar_saved_info_t()
@@ -1189,6 +1201,7 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
             fresh.get_pseudocode()
             candidates = [v for v in fresh.get_lvars() if v.location.compare(saved.ll.location) == 0]
             current = candidates if len(candidates) == 1 and not candidates[0].is_arg_var else []
+        _verify_overlaps(ea, fresh, overlaps)
         if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
             observed = ", ".join(
                 f"{v.name}: {v.type()} ({v.type().get_size()} bytes, user type={bool(v.has_user_type)})"

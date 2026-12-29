@@ -3407,3 +3407,24 @@ print(hex(next(i.ea for i in cf.treeitems if i.op==h.cot_asg and i.cexpr.x.op==h
         code = c.call("decompile", addr=ea)["code"]
         assert "OVERLAPPED" not in code and "SPLIT" in code
         assert "read_pair(&" + result["new"]["name"] + ")" in code
+
+def test_retype_split_iterator_preserves_allocation(build):
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        ea = c.exports["reused_iterator"]
+        c.declare("struct NodeRef { int *node; }; struct Limits16 { int code, tag; __int64 size; };")
+        c.types(fill_pair="int __cdecl f(Limits16 *slot)", read_pair="int __cdecl f(Limits16 *slot)")
+        c.call("analysis_wait", timeout_sec=60)
+        slot, = [v for v in c.call("list_locals", addr=ea)["locals"] if v["type"] == "Limits16"]
+        site = c.python(f"""
+import idautils,idc
+print(hex(next(a for a in idautils.FuncItems({ea}) if idc.print_insn_mnem(a)=='mov'
+               and idc.print_operand(a,1)=='edx' and '[' in idc.print_operand(a,0))))
+""")
+        result = c.call("split_stack_local", addr=ea, local=slot["local_id"], at=site,
+                        boundary="first_store", new_type="Limits16")
+        assert result["ok"], result
+        before = c.code("reused_iterator")
+        assert "OVERLAPPED" not in before
+        row, = c.call("set_type", edits=dict(addr=ea, kind="local", local_id=result["original"], ty="NodeRef"))
+        assert not row["ok"] and "overlapping locals" in row["error"] and row["rolled_back"], row
+        assert c.code("reused_iterator") == before

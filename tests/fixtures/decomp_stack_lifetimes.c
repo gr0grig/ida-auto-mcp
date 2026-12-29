@@ -111,3 +111,29 @@ API __declspec(naked) int mixed_range(void *source) {
         ret
     }
 }
+
+API __declspec(naked) int reused_iterator(void) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 16
+        lea eax, [ebp-16]
+        push eax
+        call fill_pair
+        add esp, 4
+        mov eax, [ebp-16]
+        mov edx, [eax+4]
+        mov ecx, [eax+8]
+        mov dword ptr [ebp-16], edx
+        mov dword ptr [ebp-12], ecx
+        mov dword ptr [ebp-8], 7
+        mov dword ptr [ebp-4], 0
+        lea eax, [ebp-16]
+        push eax
+        call read_pair
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
