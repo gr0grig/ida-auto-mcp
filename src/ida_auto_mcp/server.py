@@ -375,10 +375,20 @@ def _write_summary(name, value, limit, cache_id):
     for k, rows in value.items():
         if isinstance(rows, list):
             summary[k + "_total"] = len(rows)
+            if name == "review_batch" and k == "reviews" and value.get("skipped"):
+                # A prefix can contain only successes. Preserve original input
+                # positions even when failures_only has already filtered rows.
+                skipped = {}
+                for row in rows:
+                    if (isinstance(row, dict) and isinstance(row.get("index"), int)
+                            and row.get("status") in ("stale", "ambiguous", "duplicate")):
+                        skipped.setdefault(row["status"], []).append(row["index"])
+                if skipped:
+                    summary["skipped_indices"] = skipped
             if k == "local":
                 summary["unsynced"] = sum(isinstance(r, dict) and r.get("prototype_synced") is False for r in rows)
             budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
-            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error", "prototype_synced")
+            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error", "prototype_synced", "ea", "rule", "current_total")
                         if key in r} for r in rows if isinstance(r, dict)]
             if budget > 2:
                 page = _schema_preserving_preview(reduced, budget)

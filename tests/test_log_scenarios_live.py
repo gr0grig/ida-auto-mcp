@@ -1860,6 +1860,12 @@ def test_review_stale_preview_prioritizes_requested_argument(build):
                 assert decision["current"][0]["evidence"] == rows[i]["evidence"]
         assert not any(r.get("review_state") for r in c.scan(
             addrs=addr, kinds="argument_name", include_reviewed=True)["findings"])
+        valid = [dict(r, note="Checked argument") for r in rows[:8]]
+        short = c.call("review_batch", items=[*valid, valid[0], stale[9]], partial=True,
+                       verbose=True, max_output_chars=512)
+        assert short["truncated"] and short["cache_id"] and short["saved"] == 8
+        assert short["skipped_indices"] == {"duplicate": [8], "stale": [9]}
+        assert len(c.scan(addrs=addr, kinds="argument_name")["findings"]) == 2
 
 
 def test_global_expected_type_same_size_change(build):

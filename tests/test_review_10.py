@@ -1531,3 +1531,16 @@ def test_alternating_prime_scopes_never_union_or_cross_revisions(monkeypatch, ev
     final = [1, 2] if event == "joint" else [1]
     assert prime(final, 10, {9: "excluded"} if event == "excluded" else {}) == (len(final), True)
     assert visits == ([] if event == "alternate" else final)
+
+
+def test_compact_review_retains_all_skipped_indices():
+    rows = [dict(index=i, status="recorded", review_id="x"*32) for i in range(500)]
+    for i, status in [(23, "ambiguous"), (498, "duplicate"), (499, "stale")]:
+        rows[i] = dict(index=i, status=status, ea="0x1", current=["x"*500])
+    for page in (rows, [rows[23], *rows[498:]]):
+        out = server._write_summary("review_batch", dict(saved=497, skipped=3, total=500,
+                                    reviews=page), 256, "cached")
+        assert out["skipped_indices"] == {"ambiguous": [23], "duplicate": [498], "stale": [499]}
+        assert out["saved"] == 497 and out["cache_id"] == "cached"
+        assert out["reviews_total"] == len(page)
+        assert len(server._json_text(out)) <= 256

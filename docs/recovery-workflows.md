@@ -244,3 +244,5 @@ Use an empty string for an absent subject. Each row needs its own nonempty note 
 ### Local types across functions
 
 For a single `set_type` call spanning several functions, supply each current `local_id` and preferably `expected_type` from `list_locals`. The fast path requires at least two edits in one function and eligible same-width slots throughout. It binds once per function, writes in input order and verifies each function from fresh pseudocode. Successful `local_batch` rows share one undo token. Failure rolls back the group. Check `rolled_back` before retrying. Other selections use ordinary per-edit diagnostics. Use `preview=true` on all local edits to request rollback after verification.
+
+When a `review_batch` reply is truncated, `skipped_indices` groups skipped rows by reason (`stale`, `ambiguous`, `duplicate`). These zero-based positions refer to the original expanded batch even with `failures_only`. Read `cache_id` for full evidence before retrying.
