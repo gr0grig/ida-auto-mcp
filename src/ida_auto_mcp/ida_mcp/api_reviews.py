@@ -689,13 +689,20 @@ def _record_many(items, records, *, persist=True, use_cache=False, partial=False
     return result
 
 
-def _reconfirm(ids, records, **options):
-    items = []
+def _reconfirm(ids, records, *, fresh=None, **options):
+    items = list(fresh or ())
+    expected = {}
     for key in ids:
         if not isinstance(key, str) or key not in records:
             raise IDAError("Unknown review ID")
         old = records[key]
+        if fresh is not None:
+            if _key(old["finding"]) != key:
+                raise IDAError("Saved review ID no longer matches its finding")
+            expected[len(items)] = key
         items.append(dict(old["finding"], note=old["note"], related_addrs=[hex(a) for a in old["related"]]))
+    if fresh is not None:
+        return _record_many(items, records, expected_ids=expected, **options)
     return _record_many(items, records, reconfirm_ids=ids, **options)
 
 
@@ -775,7 +782,7 @@ def _expand_groups(groups, records, expected_ids):
 @tool
 @idasync
 def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems": 100}, "1..100 current decomp_scan findings, each with a nonempty note. Accepts ea or addr, rule, function, subject, evidence and related_addrs."] = None,
-                 reconfirm: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Revalidate 1..100 explicit IDs with saved notes instead of items"] = None,
+                 reconfirm: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Revalidate IDs with saved notes. May follow items in one call (100 rows total, exact ID matches in mixed mode)."] = None,
                  partial: Annotated[bool, "Skip stale, ambiguous or duplicate findings and save valid rows. Default is atomic."] = False,
                  verbose: Annotated[bool, "Include full findings and notes instead of compact per-item outcomes"] = False,
                  timeout_sec: Annotated[int, "Execution budget in seconds (1..900). Increase for large functions."] = 120,
@@ -816,9 +823,10 @@ def review_batch(items: Annotated[list[dict] | None, {"minItems": 1, "maxItems":
             raise IDAError("Provide 1..500 function_items alone")
         rows = _record_many(function_items, _records(), single_function=True, **options)
     elif reconfirm is not None:
-        if items is not None or not 1 <= len(reconfirm) <= 100:
-            raise IDAError(f"Provide 1..100 explicit IDs instead of items (got {len(reconfirm)}). Split larger lists into separate requests.")
-        rows = _reconfirm(reconfirm, _records(), **options)
+        count = len(reconfirm) + len(items or ())
+        if not reconfirm or (items is not None and not items) or count > 100:
+            raise IDAError(f"Provide nonempty lists of up to 100 total items and reconfirm IDs (got {count}).")
+        rows = _reconfirm(reconfirm, _records(), fresh=items, **options)
     else:
         if not items or not 1 <= len(items) <= 100:
             raise IDAError("Expected 1..100 reviews")

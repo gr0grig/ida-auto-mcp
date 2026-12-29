@@ -1452,3 +1452,56 @@ for ea in records:
         assert c.call("idb_save", path=str(snapshot), verify_decompilation="sample", timeout_sec=120)["ok"]
     with live_session(snapshot, load_exports=False) as copy:
         copy.python(check)
+
+
+def test_review_batch_mixed_items_and_ids(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes, ida_funcs, ida_problems, ida_segment, ida_ua
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_code", "CODE")
+ida_bytes.put_bytes(start, b'\\x90' * 170 + b'\\xc3')
+for i in range(171):
+    assert ida_ua.create_insn(start + i) == 1
+assert ida_funcs.add_func(start, start + 171)
+for i in range(170):
+    ida_problems.remember_problem(ida_problems.PR_ILLADDR, start + i, "fixture")
+""")
+        addr = "0x30000000"
+        def scan():
+            return c.call("decomp_scan", addrs=[addr], kinds=["ida_problem"],
+                          limit=500, include_reviewed=True, max_output_chars=0)["findings"]
+
+        items = [dict(row, note="Checked fixture boundary") for row in scan() if "fixture" in row["evidence"]]
+        assert len(items) == 170
+        def reject(**args):
+            result = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
+                "instance_id": c.instance, **args}})
+            assert result["isError"], result
+
+        # Five new findings and one exact saved ID in a single request.
+        previous = dict(items[5], note="Retain this note", related_addrs=[addr])
+        key = c.call("review_batch", items=[previous])["reviews"][0]["review_id"]
+        reject(items=items[:5], reconfirm=["missing"], partial=True)
+        reject(items=items[:5], reconfirm=[key, key])
+        reject(items=items[:6], reconfirm=[key])
+        reject(items=items[:100], reconfirm=[key])
+        reject(items=[], reconfirm=[key])
+        assert [x["review_note"] for x in scan() if x.get("review_state") == "reviewed"] == [previous["note"]]
+        mixed = c.call("review_batch", items=items[:5], reconfirm=[key], verbose=True, max_output_chars=0)
+        assert mixed["saved"] == 6 and not mixed["skipped"]
+        assert [x["index"] for x in mixed["reviews"]] == list(range(6))
+        last = mixed["reviews"][-1]
+        assert last["review_id"] == key and last["note"] == previous["note"]
+        assert last["related_addrs"] == [addr]
+        keys = [x["review_id"] for x in mixed["reviews"]]
+        assert c.call("review_batch", items=items[:5], reconfirm=[key], failures_only=True) == dict(
+            saved=6, skipped=0, total=6, reviews=[])
+        assert c.call("review_batch", forget=keys)["remaining"] == 0
+        key = c.call("review_batch", items=[previous])["reviews"][0]["review_id"]
+        c.python("import ida_problems as p; p.forget_problem(p.PR_ILLADDR, 0x30000005)")
+        reject(items=items[:5], reconfirm=[key])
+        assert not any(x.get("review_state") == "reviewed" for x in scan())
+        result = c.call("review_batch", items=items[:5], reconfirm=[key], partial=True, failures_only=True)
+        assert result["saved"] == 5 and result["skipped"] == 1
+        assert result["reviews"][0]["index"] == 5 and result["reviews"][0]["status"] == "stale"
