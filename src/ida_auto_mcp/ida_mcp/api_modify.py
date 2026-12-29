@@ -43,6 +43,7 @@ class SetCommentResult(TypedDict, total=False):
     disassembly: bool
     decompiler: bool
     decompiler_addr: str
+    skipped_anchor: str
     placement: dict
     error: str
 
@@ -169,7 +170,7 @@ def _set_tree_comment(cfunc, ea, source, old_disasm, comment):
 @tool
 @idasync
 def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
-    """Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. Set show_placement on an item to count rendered comment lines matching its first nonempty line and return up to three examples after the batch. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
+    """Set an instruction comment. mirror=auto follows Hex-Rays. With exact, a differing anchor is reported as skipped_anchor and left untouched. With off, skip decompilation. Neither mode removes an earlier redirected mirror. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. Set show_placement on an item to count rendered comment lines matching its first nonempty line and return up to three examples after the batch. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
     if isinstance(items, dict):
         items = [items]
 
@@ -183,6 +184,11 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
         addr_str = item.get("addr", "")
         comment = item.get("comment", "")
         disassembly_written = False
+        mirror = item.get("mirror", "auto")
+        if mirror not in ("auto", "exact", "off"):
+            results.append({"addr": addr_str, "ok": False, "disassembly": False, "decompiler": False,
+                            "error": "Expected mirror=auto, exact or off"})
+            continue
 
         try:
             ea = parse_address(addr_str)
@@ -199,7 +205,7 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
                 continue
             disassembly_written = True
 
-            if not ida_hexrays.init_hexrays_plugin():
+            if mirror == "off" or not ida_hexrays.init_hexrays_plugin():
                 results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False})
                 continue
 
@@ -232,6 +238,10 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
                         "error": f"Failed to set decompiler comment at {hex(ea)}",
                     }
                 )
+                continue
+            if mirror == "exact" and nearest_ea != ea:
+                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False,
+                                "skipped_anchor": hex(nearest_ea)})
                 continue
             if _set_tree_comment(cfunc, nearest_ea, ea, old_disasm, comment):
                 results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": True,

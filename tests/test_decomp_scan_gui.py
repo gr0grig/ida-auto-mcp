@@ -1359,6 +1359,21 @@ aliases = [e for e in idautils.FuncItems({entry}) if {entry} < e < call
 print([hex(e) for e in aliases[:2] + [anchor]])
 """))
         assert len(addresses) == 3
+        exact, off = c.call("set_comments", items=[
+            dict(addr=addresses[0], comment="Только инструкция", mirror="exact", show_placement=True),
+            dict(addr=addresses[-1], comment="No pseudocode", mirror="off")])
+        assert all(r["ok"] and r["disassembly"] and not r["decompiler"] for r in (exact, off))
+        assert exact["skipped_anchor"] == addresses[-1] and "placement" not in exact
+        assert "skipped_anchor" not in off
+        c.python(f"""import idc
+assert idc.get_cmt({addresses[0]}, 0) == "Только инструкция"
+assert idc.get_cmt({addresses[-1]}, 0) == "No pseudocode"
+""")
+        body = c.code("shared_line")
+        assert "Только инструкция" not in body and "No pseudocode" not in body
+        at_anchor, = c.call("set_comments", items=dict(addr=addresses[-1], comment="Exact target", mirror="exact"))
+        assert at_anchor["decompiler"] and at_anchor["decompiler_addr"] == addresses[-1]
+        assert "Exact target" in c.code("shared_line")
         texts = ["first snapshot", "вторая запись\n測試", "call-site note"]
         result = c.call("set_comments", items=[
             {"addr": address, "comment": text, "show_placement": i < 2}

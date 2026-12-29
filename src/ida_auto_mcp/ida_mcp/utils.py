@@ -88,6 +88,7 @@ class IntWrite(TypedDict):
 class CommentOp(TypedDict):
     """Comment operation"""
 
+    mirror: NotRequired[Annotated[Literal["auto", "exact", "off"], "auto follows the mapped statement, exact requires the same address, off changes disassembly only"]]
     show_placement: NotRequired[Annotated[bool, "Return pseudocode lines displaying the note (default false)"]]
     addr: Annotated[str, "Address (hex or decimal)"]
     comment: Annotated[str, "Comment text"]
