@@ -763,6 +763,20 @@ types._calls.clear()
             # One binding, first read and three fresh post-write checks per function.
             assert len(calls) == 10 and all(fresh for _, fresh in calls), calls
             assert sorted(sum(a == ea for a, _ in calls) for ea in {a for a, _ in calls}) == [5, 5]
+            # Removing the optional type guard must not cause another read
+            # between the fresh verification and the next edit of this function.
+            plain = [{k: v for k, v in e.items() if k != "expected_type"} for e in named]
+            for order, expected in ((plain, 10), ([plain[j] for j in (0, 3, 1, 4, 2, 5)], 14)):
+                result = c.call("set_type", edits=order, max_output_chars=0)
+                rows = result["result"] if isinstance(result, dict) else result
+                assert len(rows) == 6 and all(x["ok"] and x["rolled_back"] for x in rows), rows
+                assert [x["local_id"] for x in rows] == [
+                    edits[plain.index(edit)]["local_id"] for edit in order
+                ]
+                calls = json.loads(c.python(read_calls))
+                assert len(calls) == expected and all(fresh for _, fresh in calls), calls
+                assert state() == before
+                c.python(read_calls)
             failed = c.call("set_type", edits=[edits[0], dict(edits[1], expected_type="wrong"),
                                                edits[2]], max_output_chars=0)
             rows = failed["result"] if isinstance(failed, dict) else failed

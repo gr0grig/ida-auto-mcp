@@ -2657,7 +2657,9 @@ def _edit_types(edits, *, in_transaction=False, results=None):
         results = []
     baselines = {}
     bound = _bind_local_edits(edits, baselines)
-    local_only = bool(baselines) and all(map(_is_local_edit, edits))
+    # The fresh post-write tree is valid for the immediate next local edit
+    # even when the caller omitted expected_type. Baseline guards stay per edit.
+    local_only = len(edits) > 1 and all(map(_is_local_edit, edits))
     updated_functions = set()
     local_cache = {} if local_only else None
     for i, edit in enumerate(edits):
