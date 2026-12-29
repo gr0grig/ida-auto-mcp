@@ -1299,3 +1299,34 @@ def test_digest_of_ida_bytes(build):
         assert not result["stderr"] and result["result"] == hashlib.sha256(raw).hexdigest()
         assert "expects bytes" in c.call("py_eval", code="mcp_sha256(None)")["stderr"]
         assert "not allowed" in c.call("py_eval", code="import hashlib")["stderr"]
+
+
+def test_worker_close_after_local_inspection(build, tmp_path):
+    import os
+    import pytest
+    if os.getenv("IDA_HEADLESS") != "1":
+        pytest.skip("requires idalib")
+    snap=tmp_path/'saved.i64'
+    with live_session(build('decomp_callsite')) as c:
+        addresses=[c.exports[n] for n in ('one_value','three_values')]
+        saved=c.call('idb_save',path=str(snap),verify_decompilation='metadata')
+        assert saved['ok'] and saved['verification']['ok']
+    for i in range(3):
+        with live_session(snap,load_exports=False) as c:
+            assert c.call('server_health')['status']=='ok'
+            ctx = c.call("py_context", action="create")["context_id"] if i == 2 else ""
+            result = c.call("py_eval", context_id=ctx, code=f"""
+import ida_hexrays as h
+def inspect(ea):
+    cf=h.decompile(ea,None,h.DECOMP_NO_CACHE)
+    pc=cf.get_pseudocode()
+    loc=cf.get_lvars()
+    settings=h.lvar_uservec_t()
+    h.restore_user_lvar_settings(settings,ea)
+    return cf,pc,loc,settings
+h.clear_cached_cfuncs()
+for address in {addresses!r}:
+    cf,pc,loc,settings=inspect(int(address,16))
+    print(len(pc),len(loc))
+""")
+            assert not result["stderr"] and len(result["stdout"].splitlines()) == 2, result

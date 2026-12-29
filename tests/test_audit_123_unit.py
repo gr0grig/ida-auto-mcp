@@ -284,3 +284,42 @@ def test_shutdown_never_repacks_a_missing_root(monkeypatch, module, identity, sa
         worker.close_database.assert_called_once_with()
     else:
         worker.close_database.assert_called_once_with(save=False)
+
+
+def test_close_stage_reports_last_complete_marker_only():
+    from ida_auto_mcp.idalib_manager import _close_failure
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    reader = Mock()
+    reader.is_alive.return_value = False
+    chunks = [b"private path\nshutdown-stage=identity\nshutdown-st", b"age=native-close\r\nprivate address\n"]
+    proc = SimpleNamespace(returncode=3221225477, _ida_shutdown_capture=(reader, chunks))
+    failure = _close_failure(proc)
+    assert failure["shutdown_stage"] == "native-close"
+    assert "private" not in str(failure) and "Save not confirmed" in failure["error"]
+    chunks.append(b"shutdown-stage=native-returned\n")
+    assert _close_failure(proc)["shutdown_stage"] == "native-returned"
+    assert "Save not confirmed" in _close_failure(proc)["error"]
+    reader.is_alive.return_value = True
+    assert "shutdown_stage" not in _close_failure(proc)
+    assert "shutdown_stage" not in _close_failure(SimpleNamespace(returncode=77))
+
+
+def test_worker_releases_native_objects_even_on_cleanup_error(monkeypatch):
+    from ida_auto_mcp import idalib_worker
+    import sys
+    import gc
+    from types import SimpleNamespace
+    order = []
+
+    def clear():
+        order.append("clear")
+        raise RuntimeError("controlled failure")
+
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.ida_mcp.api_python",
+                        SimpleNamespace(clear_python_contexts=clear))
+    monkeypatch.setitem(sys.modules, "ida_auto_mcp.masked_xor",
+                        SimpleNamespace(uninstall=lambda: order.append("unhook")))
+    monkeypatch.setattr(gc, "collect", lambda: order.append("collect"))
+    idalib_worker._release_analysis_objects()
+    assert order == ["clear", "unhook", "collect"]

@@ -86,6 +86,21 @@ def _open_verified(idapro, path: Path) -> tuple[str, dict]:
     raise RuntimeError(f"No valid module name and stored input fingerprint or no segments for {path}")
 
 
+def _release_analysis_objects():
+    """Drop Python-owned SDK wrappers while their database is still open."""
+    import gc
+    # Do not import plugins during interpreter shutdown. Failure to release
+    # one optional resource must not skip the verified database close.
+    for module, name in ((sys.modules.get(__package__ + ".ida_mcp.api_python"), "clear_python_contexts"),
+                         (sys.modules.get(__package__ + ".masked_xor"), "uninstall"),
+                         (gc, "collect")):
+        try:
+            if module is not None:
+                getattr(module, name)()
+        except Exception:
+            logger.exception("Worker cleanup failed: %s", name)
+
+
 def _close_verified(idapro, expected=None):
     """Do not repack a view that lost the identity validated on open."""
     save = False
@@ -100,9 +115,12 @@ def _close_verified(idapro, expected=None):
         logger.exception("Could not verify the root at shutdown")
     if not save:
         logger.error("Missing or changed database identity at shutdown. Leaving the packed database untouched.")
+        logger.info("shutdown-stage=discard")
         idapro.close_database(save=False)
         return False
+    logger.info("shutdown-stage=native-close")
     idapro.close_database()
+    logger.info("shutdown-stage=native-returned")
     return True
 
 
@@ -215,10 +233,14 @@ def main() -> None:
         if _closed:
             return
         _closed = True
+        logger.info("shutdown-stage=publisher")
         publisher = getattr(MCP_SERVER,"_read_generation",None)
         if publisher:
             publisher.close()
         try:
+            logger.info("shutdown-stage=python-cleanup")
+            _release_analysis_objects()
+            logger.info("shutdown-stage=identity")
             if _close_verified(idapro, opened_identity):
                 return
         except Exception:

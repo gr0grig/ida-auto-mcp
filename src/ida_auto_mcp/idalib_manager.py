@@ -25,6 +25,27 @@ from .identity import (EMPTY_SNAPSHOT_BACKOFF, EMPTY_SNAPSHOT_EXIT, PACKED_OPEN_
 if TYPE_CHECKING:
     from .registry import InstanceRegistry
 
+def _close_failure(proc):
+    """Report only fixed lifecycle markers. Never echo arbitrary worker stderr."""
+    import re
+    error = f"Worker exited with status {proc.returncode}. Save not confirmed."
+    capture = getattr(proc, "_ida_shutdown_capture", None)
+    if not isinstance(capture, tuple):
+        return {"error": error}
+    thread, chunks = capture
+    thread.join(timeout=1)
+    if thread.is_alive():
+        return {"error": error}
+    stages = re.findall(
+        rb"shutdown-stage=(publisher|python-cleanup|identity|discard|native-close|native-returned)\r?$",
+        b"".join(chunks), re.MULTILINE,
+    )
+    if not stages:
+        return {"error": error}
+    stage = stages[-1].decode("ascii")
+    return {"error": f"{error} Last shutdown stage: {stage}.", "shutdown_stage": stage}
+
+
 # Default timeout (seconds) waiting for worker to become ready.
 _READY_TIMEOUT = 120
 # Poll interval while waiting for worker readiness.
@@ -369,6 +390,7 @@ class IdalibManager:
                     "_packed_open": proc.poll() == PACKED_OPEN_EXIT}
 
         if not persistent:
+            proc._ida_shutdown_capture = (stderr_thread, stderr_chunks)
             self._processes[instance_id] = proc
         else:
             # Reap a worker closed by another client while this manager lives.
@@ -429,7 +451,7 @@ class IdalibManager:
         self._processes.pop(instance_id, None)
         self.registry.unregister(instance_id)
         if isinstance(proc.returncode, int) and proc.returncode:
-            return {"error": f"Worker exited with status {proc.returncode}. Save not confirmed."}
+            return _close_failure(proc)
         return {"ok": True}
 
     @staticmethod

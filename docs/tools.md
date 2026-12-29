@@ -306,7 +306,7 @@ The [HTTP handler](../src/ida_auto_mcp/ida_mcp/http.py) releases the queued exit
 The [interactive regression](../tests/test_gui_exit.py) requires a GUI. The [headless cases](../tests/test_original_cases.py) exercise save and discard, reply ordering, process exit, packed bytes and reopen with a simulated UI queue.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
-Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager may only close an explicitly persistent worker after verifying its identity. This path waits for graceful exit and leaves a pending close registered on timeout.
+Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager may only close an explicitly persistent worker after verifying its identity. This path waits for graceful exit and leaves a pending close registered on timeout. Before closing the database the worker releases Python contexts and collects cyclic references to IDA objects. On abnormal exit of an owned nonpersistent worker, `shutdown_stage` reports the last available lifecycle marker. Even `native-returned` does not confirm a save after a nonzero exit. Verify an independent snapshot before continuing.
 
 ### idalib_list() *(IDA Pro only)*
 List all managed headless idalib sessions.
