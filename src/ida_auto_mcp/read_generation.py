@@ -98,29 +98,57 @@ def start(server, port, fingerprint):
             server._read_generation = None
 
 
-def current(info, name):
-    """No registration authorization here. Called only after normal router checks."""
-    if (
-        os.name != "nt"
-        or name not in READS
-        or info.get("type") != "idalib"
-        or info.get("host") not in ("127.0.0.1", "localhost", "::1")
-    ):
-        return None
+def _snapshot(info):
+    """Read one stable publication for both routing and diagnostics."""
+    if info.get("type") != "idalib":
+        return None, (), "not_idalib"
+    if os.name != "nt":
+        return None, (), "unsupported_platform"
+    if info.get("host") not in ("127.0.0.1", "localhost", "::1"):
+        return None, (), "remote_worker"
     try:
         tag = _tag(info["pid"], info["port"], info["input_fingerprint"])
         if not tag:
-            return None
+            return None, (), "missing_identity"
         with mmap.mmap(-1, SIZE, tagname=tag, access=mmap.ACCESS_READ) as memory:
             raw = memory[:]
             if raw[0] != 1 or raw != memory[:]:
-                return None
+                return None, (), "marker_unavailable"
         data = raw[33:].rstrip(b"\0")
         if raw[1:33] != hashlib.sha256(data).digest():
-            return None
+            return None, (), "invalid_marker"
         nonce, sequence, version, allowed, stamp = json.loads(data)
-        if version == __version__ and name in allowed and 0 <= time.monotonic() - stamp < MAX_AGE:
-            return nonce, sequence, version
-    except (OSError, TypeError, KeyError, ValueError, OverflowError):
-        pass
-    return None
+        if (not isinstance(nonce, str) or not nonce or type(sequence) is not int
+                or not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed)
+                or type(stamp) not in (int, float)):
+            return None, (), "invalid_marker"
+        if version != __version__:
+            return None, (), "version_mismatch"
+        if not 0 <= time.monotonic() - stamp < MAX_AGE:
+            return None, (), "marker_expired"
+        return (nonce, sequence, version), allowed, "ready"
+    except (OSError, TypeError, KeyError, ValueError, OverflowError, IndexError):
+        return None, (), "marker_unavailable"
+
+
+def current(info, name):
+    """No registration authorization here. Called only after normal router checks."""
+    if name not in READS:
+        return None
+    generation, allowed, _ = _snapshot(info)
+    return generation if name in allowed else None
+
+
+def availability(info, settings):
+    """A point-in-time capability, never permission to bypass router checks."""
+    if not settings["enabled"]:
+        reason, allowed = "disabled", ()
+    elif not settings["memory_mb"] and not settings["disk_mb"]:
+        reason, allowed = "no_storage", ()
+    else:
+        _, allowed, reason = _snapshot(info)
+    tools = sorted(READS.intersection(allowed))
+    if reason == "ready" and not tools:
+        reason = "no_supported_tools"
+    return dict(eligible_now=bool(tools), reason=reason, eligible_tools=tools,
+                central_version=__version__, registered_version=info.get("plugin_version"))

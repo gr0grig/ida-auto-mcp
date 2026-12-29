@@ -61,6 +61,8 @@ def test_cache_routing(build, monkeypatch):
         first = read()
         assert first == read()
         stats = c.call("cache_control", action="stats")
+        assert stats["availability"]["eligible_now"] and stats["availability"]["reason"] == "ready"
+        assert "list_funcs" in stats["availability"]["eligible_tools"]
         assert sent.count("list_funcs") == 1, (sent, stats)
         assert stats["process_counts"]["ram_hits"] == 1
         other = IdaAutoMcpServer()

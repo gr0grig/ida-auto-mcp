@@ -33,7 +33,7 @@ GLOBAL = "*"
 CONTROL = dict(
     name="cache_control",
     description="Local result cache. Enabled by default for eligible IDALib reads. Per-IDB settings inherit global defaults. "
-    "TTL defaults to 24 hours. Identical disk payloads are shared across independently verified instances. Set disk_mb=0 for memory only. verify compares hits with live reads. Emergency stop clears all scopes.",
+    "Use status with instance_id for current eligibility and bypass reason. TTL defaults to 24 hours. Identical disk payloads are shared across independently verified instances. Set disk_mb=0 for memory only. verify compares hits with live reads. Emergency stop clears all scopes.",
     inputSchema=dict(
         type="object",
         required=["action"],
@@ -250,8 +250,10 @@ class ReadCache:
                 "SELECT COUNT(*),coalesce(sum(length(payload)),0) FROM entries WHERE scope=? OR ?='*'",
                 (scope, scope),
             ).fetchone()
+        availability = read_generation.availability(info, settings) if kind == "database" else None
         with self.lock:
             return dict(
+                **({"availability": availability} if availability else {}),
                 scope=kind,
                 settings=dict(settings),
                 tools=sorted(read_generation.READS),

@@ -293,3 +293,51 @@ def test_slow_writer_keeps_newer_worker_entry(case, monkeypatch):
     assert len(calls) == 2
     assert fresh.metrics["disk_hits"] == 2
     assert fresh.metrics["shared_payload_reads"] == 1
+
+
+def test_cache_status_distinguishes_policy_from_eligibility(case):
+    from types import SimpleNamespace
+    cache, _, _, _, info = case
+    registry = SimpleNamespace(get_instance=lambda key: info)
+    args = dict(action="status", instance_id="test")
+    status = cache.control(registry, args)
+    assert status["settings"]["enabled"] and status["availability"]["reason"] == "not_idalib"
+    assert not status["availability"]["eligible_now"]
+    assert "availability" not in cache.control(None, dict(action="status"))
+    cache.control(registry, dict(args, action="configure", enabled=False))
+    assert cache.control(registry, args)["availability"]["reason"] == "disabled"
+    cache.control(registry, dict(args, action="configure", enabled=True, memory_mb=0, disk_mb=0))
+    assert cache.control(registry, args)["availability"]["reason"] == "no_storage"
+
+
+def test_read_marker_diagnostics(monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    import hashlib
+    import json
+    g = rc.read_generation
+    info = dict(type="idalib", host="localhost", pid=42, port=55, input_fingerprint={})
+    monkeypatch.setattr(g, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(g, "_tag", lambda *_: "test")
+    monkeypatch.setattr(g, "time", SimpleNamespace(monotonic=lambda: 100))
+    raw = bytearray(g.SIZE)
+    monkeypatch.setattr(g, "mmap", SimpleNamespace(ACCESS_READ=1, mmap=lambda *a, **k: nullcontext(raw)))
+
+    def publish(reason, tools=None, version=g.__version__, stamp=99):
+        data = json.dumps(["worker", 4, version, tools, stamp]).encode()
+        raw[:] = (b"\x01" + hashlib.sha256(data).digest() + data).ljust(g.SIZE, b"\0")
+        status = g.availability(info, rc.DEFAULT)
+        assert status["reason"] == reason
+        assert status["eligible_now"] == bool(g.current(info, "list_funcs")) == (reason == "ready")
+        return status
+
+    assert publish("ready", ["list_funcs", "py_eval"])["eligible_tools"] == ["list_funcs"]
+    assert not g.current(info, "py_eval") and not g.current(info, "get_bytes")
+    publish("marker_expired", ["list_funcs"], stamp=95)
+    publish("version_mismatch", ["list_funcs"], version="old")
+    publish("no_supported_tools", [])
+    publish("invalid_marker", "list_funcs")
+    raw[1] ^= 1
+    assert g.availability(info, rc.DEFAULT)["reason"] == "invalid_marker"
+    raw[0] = 0
+    assert g.availability(info, rc.DEFAULT)["reason"] == "marker_unavailable"
