@@ -246,6 +246,9 @@ def disasm(
     include_total: Annotated[
         bool, "Compute total instruction count (default: false)"
     ] = False,
+    include_comments: Annotated[
+        bool, "Add comments keyed by hex address for this page only. Preserve complete stored line and repeatable comments, including newlines."
+    ] = False,
 ) -> dict:
     """Disassemble a function. Include its declared argument and return types when available, even if IDA cannot calculate argument locations."""
 
@@ -286,6 +289,8 @@ def disasm(
         total_count = 0
         more = False
 
+        comments = {}
+
         def _maybe_add(ea: int) -> bool:
             nonlocal seen, total_count, more
             if include_total:
@@ -297,6 +302,11 @@ def disasm(
                 line = ida_lines.generate_disasm_line(ea, 0)
                 instruction = ida_lines.tag_remove(line) if line else ""
                 lines.append(f"{ea:x}  {compact_whitespace(instruction)}")
+                if include_comments:
+                    for repeat, field in ((False, "line"), (True, "repeatable")):
+                        note = ida_bytes.get_cmt(ea, repeat)
+                        if note:
+                            comments.setdefault(hex(ea), {})[field] = note
                 seen += 1
                 return True
             more = True
@@ -362,6 +372,7 @@ def disasm(
         return {
             "addr": addr,
             "asm": out,
+            **({"comments": comments} if include_comments else {}),
             "instruction_count": len(lines),
             "total_instructions": total_count if include_total else None,
             "cursor": (
@@ -1679,11 +1690,24 @@ def _referenced_layout(tif, cache):
         return None
     name = str(tif)
     if name not in cache:
+        # Keep the existing per-function name lookup. Only numbered type
+        # references with a real IDB id can cross function boundaries.
+        shared = cache.get(None)
+        key = None
+        if shared is not None and tif.is_typeref() and tif.get_ordinal():
+            tid = tif.get_tid()
+            if tid != ida_idaapi.BADADDR:
+                key = (tid, name, tif.is_udt(), tif.get_size())
+                if key in shared:
+                    cache[name] = shared[key]
+                    return name, cache[name]
         if tif.is_udt():
             members = [(m.name, m.offset, m.size, str(m.type)) for m in tif.iter_udt()]
         else:
             members = [(m.name, m.value) for m in tif.iter_enum()]
         cache[name] = [tif.get_size(), members]
+        if key is not None:
+            shared[key] = cache[name]
     return name, cache[name]
 
 
@@ -1693,6 +1717,7 @@ def _snapshot_function(cf, layout_cache, *, explicit_callees=False, review_local
     layouts = {}
     locals_ = {}
     calls = {}
+    declarations = {}
     for var in cf.get_lvars():
         key = local_id(cf.entry_ea, var)
         tif = var.type()
@@ -1711,15 +1736,16 @@ def _snapshot_function(cf, layout_cache, *, explicit_callees=False, review_local
         if not item.is_expr():
             continue
         expr = item.cexpr
-        if review_objects is not None and expr.op == ida_hexrays.cot_obj:
+        op = expr.op
+        if review_objects is not None and op == ida_hexrays.cot_obj:
             review_objects.setdefault(expr.obj_ea, None)
         # The GUI gives a literal zero the contextual pointer type. IDA
         # Library can leave it as int. A null literal alone does not use a
         # pointee layout. Keep real casts, variables and all other accesses.
         if explicit_callees:
-            if expr.op == ida_hexrays.cot_num and expr.type.is_ptr() and expr.numval() == 0:
+            if op == ida_hexrays.cot_num and expr.type.is_ptr() and expr.numval() == 0:
                 continue
-            if expr.op in (ida_hexrays.cot_memptr, ida_hexrays.cot_ptr, ida_hexrays.cot_idx):
+            if op in (ida_hexrays.cot_memptr, ida_hexrays.cot_ptr, ida_hexrays.cot_idx):
                 # Even a direct zero base can be used to address a field.
                 base = expr.x
                 if base.op == ida_hexrays.cot_num and base.type.is_ptr() and base.numval() == 0:
@@ -1729,11 +1755,19 @@ def _snapshot_function(cf, layout_cache, *, explicit_callees=False, review_local
         layout = _referenced_layout(expr.type, layout_cache)
         if layout:
             layouts[layout[0]] = layout[1]
-        if expr.op == ida_hexrays.cot_call:
+        if op == ida_hexrays.cot_call:
             target = expr.x
-            declared = idc.get_type(target.obj_ea) if target.op == ida_hexrays.cot_obj else None
-            if declared and explicit_callees and ida_nalt.is_type_guessed_by_hexrays(target.obj_ea):
-                declared = None
+            declared = None
+            if target.op == ida_hexrays.cot_obj:
+                # The IDB declaration belongs to the callee. The effective
+                # expression type below still belongs to each call site.
+                ea = target.obj_ea
+                if ea not in declarations:
+                    prototype = idc.get_type(ea)
+                    if prototype and explicit_callees and ida_nalt.is_type_guessed_by_hexrays(ea):
+                        prototype = None
+                    declarations[ea] = prototype
+                declared = declarations[ea]
             calls.setdefault(hex(expr.ea), []).append([str(target.type), declared])
     sections = {"prototype": str(cf.type), "locals": locals_, "layouts": layouts,
                 "calls": calls, "warnings": _function_warnings(cf)}

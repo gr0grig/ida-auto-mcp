@@ -147,11 +147,22 @@ def test_older_peer_does_not_replace_current_bundled_documentation(monkeypatch,t
 def test_recovery_tools_are_available_offline():
     tools = {t["name"]: t["inputSchema"] for t in server_mod._load_static_ida_tools()}
     assert tools["analyze_batch"]["properties"]["warnings_only"]["type"] == "boolean"
+    assert tools["apply_call_types"]["properties"]["compact"]["type"] == "boolean"
+    for option in ("index_only", "allow_missing"):
+        assert tools["type_catalog"]["properties"][option]["type"] == "boolean"
     assert tools["list_locals"]["required"] == ["addr"]
+    assert tools["list_locals"]["properties"]["names_only"]["type"] == "boolean"
     for name in ("set_instruction_intrinsic", "set_pseudocode_constant"):
         assert tools[name]["required"] == ["addr"]
         assert "preview" in tools[name]["properties"]["action"]["description"]
     assert tools["review_finding"]["required"] == ["action"]
+    assert "review_columns" in tools["review_finding"]["properties"]["compact"]["description"]
+    stack = tools["rename"]["properties"]["batch"]["properties"]["stack"]["anyOf"]
+    for entry in stack:
+        obj = entry.get("items", entry)
+        if "properties" in obj:
+            assert {"expected_offset", "expected_size"} <= obj["properties"].keys()
+            assert set(obj["required"]) == {"func_addr", "old", "new"}
     offsets = tools["operand_offset"]
     assert offsets["required"] == []  # single operand or enum batch, validated by the worker
     props = offsets["properties"]
@@ -171,7 +182,17 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
             "include_reviewed", "global_start", "code_start", "timeout_sec", "use_cache", "skip_failed",
-            "deduplicate_globals", "verify_stability", "stabilize", "expected_page_digest", "strict_legacy", "compact"} == set(inputs)
+            "deduplicate_globals", "verify_stability", "stabilize", "expected_page_digest", "strict_legacy",
+            "compact", "include_local_ids", "include_batch_groups", "trace_warnings"} == set(inputs)
+    assert inputs["trace_warnings"]["type"] == "boolean"
+    assert "trace_warnings" not in schema["inputSchema"]["required"]
+    assert schema["outputSchema"]["properties"]["warning_trace"]["type"] == "array"
+    assert inputs["include_batch_groups"]["type"] == "boolean"
+    assert "include_batch_groups" not in schema["inputSchema"]["required"]
+    assert "include_reviewed" in inputs["include_batch_groups"]["description"]
+    assert schema["outputSchema"]["properties"]["batch_groups"]["type"] == "array"
+    assert inputs["include_local_ids"]["type"] == "boolean"
+    assert "include_local_ids" not in schema["inputSchema"]["required"]
     assert inputs["strict_legacy"]["type"]=="boolean"
     assert {"legacy_unverified","history_compared","history_warning","counts_omitted","cache_id"} <= schema["outputSchema"]["properties"].keys()
     assert inputs["expected_page_digest"]["type"]=="string"
@@ -188,7 +209,7 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     assert {"finding_columns", "finding_values"} <= result.keys()
     ordinary, compact = result["findings"]["anyOf"]
     assert compact == {"type": "array", "items": {"type": "array"}}
-    assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea"} <= set(ordinary["items"]["properties"])
+    assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea", "selector_counts"} <= set(ordinary["items"]["properties"])
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
     assert {"rule", "status", "function", "ea", "evidence"} == set(ordinary["items"]["required"])
 
@@ -218,6 +239,29 @@ def test_python_files_are_scoped_and_opt_in(tmp_path, monkeypatch):
         server_mod._script_arguments(args)
 
 
+def test_schema_dump_preserves_disabled_tools(tmp_path, monkeypatch, capsys):
+    import sys
+    from scripts import dump_tool_schemas as dump
+
+    path = tmp_path / "tools.json"
+    full = [dict(name="active"), dict(name="hidden")]
+    original = json.dumps(full, indent=2) + "\n"
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(dump, "OUT_PATH", path)
+    monkeypatch.setattr(dump, "fetch_schemas", lambda instance: full[:1])
+    for args in ([], ["--check"]):
+        monkeypatch.setattr(sys, "argv", ["dump_tool_schemas.py", *args])
+        assert dump.main() == 1
+        assert "hidden" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == original
+    monkeypatch.setattr(dump, "local_schemas", lambda: full)
+    monkeypatch.setattr(dump, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["dump_tool_schemas.py", "--local", "--check"])
+    assert dump.main() == 0
+    with pytest.raises(ValueError):
+        dump.clean_schemas([full[0], full[0]])
+
+
 def test_compact_mixed_types_protect_source():
     import runpy
     from pathlib import Path
@@ -236,3 +280,31 @@ def test_compact_mixed_types_protect_source():
     assert "int keep = source();" in out and 'f("(int)x", buffer, number);' in out
     assert "// (Obj *)variable" in out and "/* (int)comment */" in out
     assert "(value) + keep" in out
+
+
+def test_compact_omits_only_bare_local_storage():
+    import runpy
+    from pathlib import Path
+    compact = runpy.run_path(str(Path(__file__).parents[1] / "src/ida_auto_mcp/ida_mcp/compact_view.py"))["compact_pseudocode"]
+    original = """void read()
+{
+  unsigned __int64 v3; // r15
+  unsigned int v4; // r9d
+  char v5; // [rsp+F8h] [rbp-70h]
+  char v6; // [esp+4] [ebp-8]
+  // rax
+  int v7; // rax input position
+  int v8; // [rsp+20h] BYREF
+  int v9; // r16
+  int keep = source(); // eax
+  use("// rdi"); // r12
+}"""
+    assert compact(original) == """void read()
+{
+  // rax
+  // rax input position
+  // [rsp+20h] BYREF
+  // r16
+  int keep = source(); // eax
+  use("// rdi"); // r12
+}"""

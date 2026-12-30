@@ -489,21 +489,27 @@ def global_audit(
     return result
 
 
-def _numbered(check, names):
+def _numbered(check, names, *, name_filter="", missing=None):
     pending = set(names)
     for ordinal in range(1, compat.get_ordinal_limit()):
         check()
         name = ti.get_numbered_type_name(None, ordinal) or ""
         if names and name not in pending:
             continue
+        if not names and name_filter and name_filter not in name.casefold():
+            continue
         t = ti.tinfo_t()
         if t.get_numbered_type(None, ordinal):
             pending.discard(name)
             yield ordinal, name, t
+            if names and not pending:
+                return
         elif name:
             raise IDAError(f"Cannot load type {ordinal} ({name})")
     if pending:
-        raise IDAError(f"Missing numbered types: {sorted(pending)}")
+        if missing is None:
+            raise IDAError(f"Missing numbered types: {sorted(pending)}")
+        missing.extend(sorted(pending))
 
 
 def _members(t):
@@ -625,10 +631,14 @@ def _refs(check, tid):
     return sorted(set(refs))
 
 
-def _catalog(check, names, contains, kinds, xrefs, declarations):
+def _catalog(check, names, contains, kinds, xrefs, declarations, index_only=False, missing=None):
     rows = {}
-    for ordinal, name, t in _numbered(check, names):
-        if contains.casefold() not in name.casefold():
+    needle = contains.casefold()
+    # Full scans still diagnose unreadable ordinals. Exact names must
+    # resolve before applying the substring filter, even in the index.
+    prefilter = needle if index_only and not names else ""
+    for ordinal, name, t in _numbered(check, names, name_filter=prefilter, missing=missing):
+        if not prefilter and needle and needle not in name.casefold():
             continue
         kind = ("union" if t.is_union() else "struct" if t.is_udt() else
                 "enum" if t.is_enum() else "other")
@@ -637,6 +647,10 @@ def _catalog(check, names, contains, kinds, xrefs, declarations):
         fields = []
         size = t.get_size()
         forward = t.is_forward_decl()
+        if index_only:
+            rows[str(ordinal)] = [ordinal, name, kind, size if 0 <= size < ti.BADSIZE else None,
+                                  t.get_alignment(), forward]
+            continue
         if t.is_udt() and not forward:
             for i, member in enumerate(_members(t)):
                 check()
@@ -678,6 +692,8 @@ def type_catalog(
     if_digest: Annotated[str, "Suppress all rows on an exact match of the entire selection"] = "",
     known: Annotated[dict[str, str] | None, "Pass {} to collect per-ordinal digests or a complete previous map to list changes"] = None,
     offset: int = 0, count: int = 50, timeout_sec: int = 120,
+    index_only: Annotated[bool, "List type headers without members or digests. Omit xrefs, declarations, if_digest and known."] = False,
+    allow_missing: Annotated[bool, "With exact names, return sorted missing_names before kind and substring filters. Unreadable types still fail."] = False,
 ) -> dict:
     """Read numbered IDB types without addresses. Sizes and alignment in bytes, field positions and widths in bits.
     Members are [name,bit,width,type,comment] or [name,raw enum value,comment], optionally followed by xrefs.
@@ -690,20 +706,34 @@ def type_catalog(
                                  for k, v in known.items()):
         raise IDAError("Expected ordinal to SHA-256 mapping")
     selected = ([names] if names else []) if isinstance(names, str) else names
-    rows = _stable_walk(_catalog, selected, contains, kinds, xrefs, declarations)
+    if allow_missing and not selected:
+        raise IDAError("allow_missing requires exact names")
+    missing = [] if allow_missing else None
+    extra = {"missing_names": missing} if allow_missing else {}
+    columns = ["ordinal", "name", "kind", "size", "alignment", "forward"]
+    if index_only:
+        if xrefs or declarations or if_digest or known is not None:
+            raise IDAError("Use index_only without xrefs, declarations, if_digest or known")
+        headers = _stable_walk(_catalog, selected, contains, kinds, False, False, True, missing)
+        indices, following = _page(len(headers), offset, count, 500)
+        rows = list(headers.values())
+        return dict(checked=len(rows), total=len(rows), next_offset=following,
+                    columns=columns, rows=[rows[i] for i in indices], **extra)
+    rows = _stable_walk(_catalog, selected, contains, kinds, xrefs, declarations, False, missing)
     hashes = {k: v[1] for k, v in rows.items()}
-    digest = _digest([hashes, xrefs, declarations])
+    # A formerly absent type can resolve but be filtered out. Report that change too.
+    digest = _digest([hashes, xrefs, declarations, missing] if allow_missing else [hashes, xrefs, declarations])
     changed = [key for key, value in hashes.items() if (known or {}).get(key) != value]
     indices, following = _page(len(changed), offset, count, 500)
     if if_digest == digest:
-        return dict(checked=len(rows), unchanged=True, digest=digest, next_offset=None)
-    columns = ["ordinal", "name", "kind", "size", "alignment", "forward", "members"]
+        return dict(checked=len(rows), unchanged=True, digest=digest, next_offset=None, **extra)
+    columns.append("members")
     if xrefs:
         columns.append("xrefs")
     if declarations:
         columns.append("declaration")
     result = dict(checked=len(rows), total=len(changed), digest=digest, next_offset=following,
-                  columns=columns, rows=[rows[changed[i]][0] for i in indices])
+                  columns=columns, rows=[rows[changed[i]][0] for i in indices], **extra)
     if known is not None:
         result.update(digests={changed[i]: hashes[changed[i]] for i in indices},
                       removed=sorted(known.keys() - hashes.keys(), key=int))

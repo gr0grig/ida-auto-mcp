@@ -211,27 +211,62 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _review_summary(value, limit, cache_id, offset):
+    """Keep complete review rows and resume after the last visible one."""
+    field = next(k for k in ("reviews", "pairs", "conflicts", "groups", "changes") if k in value)
+    rows = value[field]
+    result = dict(value, truncated=True, partial=True, cache_id=cache_id)
+    # A digest covers the complete original page, never the displayed prefix.
+    result.pop("batch_group", None)
+    result[field] = []
+    # A final null cursor may be wider than a one-digit resume position.
+    result["next_offset"] = max((value["next_offset"], offset + len(rows)),
+                                key=lambda v: len(_json_text(v)))
+    remaining = limit - len(_json_text(result))
+    for row in rows:
+        cost = len(_json_text(row)) + bool(result[field])
+        if cost > remaining:
+            break
+        result[field].append(row)
+        remaining -= cost
+    n = len(result[field])
+    if not n:
+        result.update(next_offset=None, coverage_warning="Read cache_id from offset 0 or use max_output_chars=0.")
+    elif n < len(rows):
+        result["next_offset"] = offset + n
+    else:
+        result["next_offset"] = value["next_offset"]
+    return result
+
+
 def _scan_summary(value, limit, cache_id, offset):
     """Truncate only between complete rows. Keep original totals and cursors."""
     rows = value["findings"]
     result = dict(value, partial=True, truncated=True, cache_id=cache_id, findings=[])
-    if len(_json_text(result)) + 160 > limit:
+    # A group can include findings beyond the truncated prefix.
+    result.pop("batch_groups", None)
+    size = len(_json_text(result))
+    if size + 160 > limit and "ctree_digests" in result:
         # Keep the digest of the *whole* page, never a prefix of a hash.
         result.pop("ctree_digests", None)
-    if len(_json_text(result)) + 160 > limit:
+        size = len(_json_text(result))
+    if size + 160 > limit:
         for key in ("errors", "unstable_functions", "changed_ctrees", "changed_findings"):
             if result.get(key):
                 result[key + "_total"] = len(result[key])
                 result[key] = []
-    if len(_json_text(result)) + 160 > limit:
+        size = len(_json_text(result))
+    if size + 160 > limit:
         result.pop("unreviewed_by_rule", None)
         if result.get("counts"):
             result.update(counts={}, counts_omitted=True)
-    if len(_json_text(result)) + 125 > limit:
+        size = len(_json_text(result))
+    if size + 125 > limit:
         for key in ("cache_mode", "primed_functions", "reviewed_omitted", "legacy_reopened",
                     "unstable_functions", "changed_ctrees", "changed_findings", "rules_version"):
             result.pop(key, None)
-    remaining = limit - len(_json_text(result)) - 125
+        size = len(_json_text(result))
+    remaining = limit - size - 125
     for row in rows:
         cost = len(_json_text(row)) + 1
         if remaining < cost:
@@ -258,28 +293,45 @@ def _scan_summary(value, limit, cache_id, offset):
     return result
 
 
-def _index_ranges(indices):
-    """Coalesce adjacent batch positions into inclusive pairs."""
+def _index_ranges(indices, max_pairs=None):
+    """Coalesce adjacent positions. Return None if the full set cannot fit."""
     ranges = []
     for index in indices:
         if ranges and index == ranges[-1][1] + 1:
             ranges[-1][1] = index
         else:
+            if max_pairs is not None and len(ranges) >= max_pairs:
+                return None
             ranges.append([index, index])
     return ranges
 
 
 def _add_skipped_summary(summary, skipped, limit):
-    if skipped:
+    if not skipped:
+        return
+    # Lower bounds for compact JSON: at least two characters per
+    # position or six per inclusive pair, including separators.
+    if 2 * sum(map(len, skipped.values())) <= limit:
         summary["skipped_indices"] = skipped
-        if len(_json_text(summary)) > limit:
-            del summary["skipped_indices"]
-            summary["skipped_ranges"] = {s: _index_ranges(ii) for s, ii in skipped.items()}
-            if len(_json_text(summary)) > limit:
-                del summary["skipped_ranges"]
-                summary["skipped_counts"] = {s: len(ii) for s, ii in skipped.items()}
-                if len(_json_text(summary)) > limit:
-                    del summary["skipped_counts"]
+        if len(_json_text(summary)) <= limit:
+            return
+        del summary["skipped_indices"]
+    remaining = limit // 6
+    ranges = {}
+    for status, indices in skipped.items():
+        pairs = _index_ranges(indices, remaining)
+        if pairs is None:
+            break
+        ranges[status] = pairs
+        remaining -= len(pairs)
+    else:
+        summary["skipped_ranges"] = ranges
+        if len(_json_text(summary)) <= limit:
+            return
+        del summary["skipped_ranges"]
+    summary["skipped_counts"] = {s: len(ii) for s, ii in skipped.items()}
+    if len(_json_text(summary)) > limit:
+        del summary["skipped_counts"]
 
 
 _CALLSITE_DIAGNOSTICS = (
@@ -452,12 +504,36 @@ def _write_summary(name, value, limit, cache_id):
             budget = max(0, limit - len(_json_text(summary)) - len(k) - 6)
             if budget <= 2:
                 continue
-            reduced = [{key: r[key] for key in ("index", "status", "review_id", "ok", "addr", "error", "prototype_synced", "ea", "rule", "current_total")
-                        if key in r} for r in rows if isinstance(r, dict)]
-            page = _schema_preserving_preview(reduced, budget)
+            # Inspect all outcomes above, but only project details that can fit.
+            fields = ("index", "status", "review_id", "ok", "addr", "error",
+                      "prototype_synced", "ea", "rule", "current_total")
+            # With room for most rows a single JSON encoding is faster.
+            if budget >= 48 * len(rows):
+                reduced = [{key: r[key] for key in fields if key in r}
+                           for r in rows if isinstance(r, dict)]
+                page = _schema_preserving_preview(reduced, budget)
+            else:
+                reduced = ({key: r[key] for key in fields if key in r}
+                           for r in rows if isinstance(r, dict))
+                page = _list_prefix(reduced, budget)
             if page:
                 summary[k] = page
     return summary
+
+
+def _list_prefix(items, max_chars):
+    """Consume only complete JSON rows and at most one row beyond the budget."""
+    out = []
+    remaining = max_chars - 2
+    for item in items:
+        try:
+            remaining -= len(_json_text(item)) + bool(out)
+        except Exception:
+            break
+        if remaining < 0:
+            break
+        out.append(item)
+    return out
 
 
 def _schema_preserving_preview(value: Any, max_chars: int) -> Any:
@@ -474,20 +550,7 @@ def _schema_preserving_preview(value: Any, max_chars: int) -> Any:
         return value[:max_chars]
 
     if isinstance(value, list):
-        # Accumulate serialized length per item instead of re-serializing
-        # the whole prefix each iteration (which is quadratic).
-        out: list[Any] = []
-        used = 2  # "[" and "]"
-        for item in value:
-            try:
-                item_len = len(_json_text(item))
-            except Exception:
-                break
-            used += item_len + (1 if out else 0)  # +1 for comma separator
-            if used > max_chars:
-                break
-            out.append(item)
-        return out
+        return _list_prefix(value, max_chars)
 
     if isinstance(value, dict):
         # Keep object keys and scalar types even when the schema itself
@@ -944,6 +1007,10 @@ class IdaAutoMcpServer:
 
                     if name == "decomp_scan" and isinstance(structured, dict) and "findings" in structured:
                         summary = _scan_summary(structured, max_output, cache_id, arguments.get("finding_offset", 0))
+                    elif (name == "review_finding" and isinstance(structured, dict)
+                          and "next_offset" in structured and arguments.get("action") in {
+                              "list", "audit_ids", "audit_repeats", "audit_refs", "audit_related", "audit_literals"}):
+                        summary = _review_summary(structured, max_output, cache_id, arguments.get("offset", 0))
                     elif (name == "py_eval" and isinstance(structured, dict)
                           and (arguments.get("json_result") or arguments.get("if_digest") or arguments.get("compact"))
                           and "data_integrity" not in structured):

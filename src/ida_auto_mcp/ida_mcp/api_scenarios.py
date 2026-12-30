@@ -196,16 +196,18 @@ def resolve_virtual_call(site: str, table: str, preview: bool = True) -> dict:
 
 @tool
 @idasync
-def repair_status(addrs: str | list[str]) -> dict:
-    """Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Optional site_warnings lists Hex-Rays warnings at saved addresses even when the repair is active. Requires the plugin after reopening. Does not rewrite the saved records."""
+def repair_status(addrs: str | list[str], timeout_sec: int = 120) -> dict:
+    """Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. site_warnings preserves native warnings at repair sites. unverified_switch_context lists legacy nested loops without saved selector metadata. unused_stack_inputs identifies ESP locals without remaining tree uses after verified stack address repairs. Requires the plugin after reopening. Does not rewrite the saved records."""
     from . import api_workflow, ctree_repairs
 
     items = [addrs] if isinstance(addrs, str) else addrs
     if not 1 <= len(items) <= 100 or any(not item.strip() for item in items):
         raise IDAError("Select 1..100 functions")
     entries, _ = api_workflow._entries(items, 0, 100)
-    rows = []
+    rows, checked = [], {}
     for ea in entries:
-        operation_progress(ea)
-        rows.append(ctree_repairs.status(ea))
+        if ea not in checked:
+            operation_progress(ea)
+            checked[ea] = ctree_repairs.status(ea)
+        rows.append(checked[ea])
     return dict(rows=rows, inactive=sum(len(r["inactive"]) for r in rows))

@@ -81,6 +81,7 @@ _native_inflight = threading.Event()
 _active_operation = None
 _last_integrity_failure = None
 _recent_types = {}
+_last_save = {}
 _execution = threading.local()
 
 if __name__.startswith("_ida_mcp_runtime_"):
@@ -94,6 +95,7 @@ if __name__.startswith("_ida_mcp_runtime_"):
     _operations, _operations_lock = _host._operations, _host._operations_lock
     _native_inflight = _host._native_inflight
     _recent_types = getattr(_host, "_recent_types", {})
+    _last_save = getattr(_host, "_last_save", {})
 
 
 def clear_integrity_history():
@@ -101,6 +103,7 @@ def clear_integrity_history():
     with _operations_lock:
         _last_integrity_failure = None
         _recent_types.clear()
+        _last_save.clear()
 
 
 def scan_loop(walk, *args):
@@ -160,6 +163,9 @@ def operation_progress(address=None, **fields):
             row.update(fields, updated=time.monotonic())
             if address is not None:
                 row["address"] = hex(address) if isinstance(address, int) else str(address)
+            checkpoint = getattr(_execution, "checkpoint", None)
+            if checkpoint is not None:
+                checkpoint.update(row)
 
 
 def operations_snapshot():
@@ -172,6 +178,8 @@ def operations_snapshot():
                                since_progress_sec=round(now-row["updated"], 3),
                                cancel_requested=row["event"].is_set()))
         status = {"operations": result, "native_cancel_pending": _native_inflight.is_set()}
+        if _last_save:
+            status["last_save"] = _last_save.copy()
         if _recent_types:
             status["recent_type_operations"] = list(reversed(_recent_types.values()))
         if _last_integrity_failure is not None:
@@ -413,8 +421,10 @@ def sync_wrapper(ff, timeout_override: float | None = None):
             publisher.begin(ff.__name__)
         try:
             if os.name == "nt" and ff.__name__ not in {"idb_identity_resource", "analysis_status", "server_health"}:
-                from ..identity import publish_operation
+                from ..identity import OperationCheckpoint, publish_operation
                 marker = publish_operation(getattr(MCP_SERVER, "_http_server", None), operation_id, ff.__name__)
+                if marker is not None and ff.__name__ in {"review_batch", "decomp_scan"}:
+                    _execution.checkpoint = OperationCheckpoint(operation_id)
             if ff.__name__ == "set_type":
                 _execution.check_type_budget = check_type_deadline
             if ff.__name__ in {"decomp_scan", "name_audit", "local_evidence", "metadata_snapshot", "function_scope", "global_audit", "stack_field_audit", "type_catalog", "knowledge_index", "knowledge_restore", "knowledge_lookup", "knowledge_apply", "function_observation", "knowledge_store", "analyze_batch", "pseudocode_check"}:
@@ -503,6 +513,14 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                     raise exc
             else:
                 result = ff()
+                if ff.__name__ == "idb_save" and isinstance(result, dict):
+                    # The client may have disconnected during verification.
+                    # Retain only scalar facts, never paths or database contents.
+                    check = result.get("verification") or {}
+                    outcome.update(status="completed", ok=result.get("ok"),
+                                   verified=check.get("ok"), reason=check.get("reason"),
+                                   sha256=result.get("sha256"),
+                                   integrity_warning=bool(result.get("integrity_warning")))
             # Tool code can catch an exception raised by the profile hook
             # (py_eval does); cancellation must still win over that result.
             if cancel_event.is_set():
@@ -524,6 +542,10 @@ def sync_wrapper(ff, timeout_override: float | None = None):
                     publisher.finish(MCP_SERVER)
                 if marker is not None:
                     marker.close()
+                checkpoint = getattr(_execution, "checkpoint", None)
+                if checkpoint is not None:
+                    _execution.checkpoint = None
+                    checkpoint.close()
                 ida_kernwin.clr_cancelled()
 
     timed_ff.__name__ = ff.__name__
@@ -538,6 +560,9 @@ def sync_wrapper(ff, timeout_override: float | None = None):
     finally:
         with _operations_lock:
             _operations.pop(operation_id, None)
+            if ff.__name__ == "idb_save":
+                _last_save.clear()
+                _last_save.update({k: v for k, v in outcome.items() if type(v) in (str, bool)})
             if absolute is not None:
                 _recent_types[operation_id] = outcome
                 while len(_recent_types) > 8:

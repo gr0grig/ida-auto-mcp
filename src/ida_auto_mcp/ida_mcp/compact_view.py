@@ -6,6 +6,13 @@ from functools import lru_cache
 _TYPE = r"(?:(?:const|volatile|signed|unsigned)\s+)*(?:int|short|char|long(?: long)?|float|double|void|bool|__int(?:8|16|32|64)|_(?:BYTE|WORD|DWORD|QWORD|OWORD))\b(?:\s*\*)*"
 _OTHER = r"(?:(?:const|volatile|struct|union|enum)\s+)*(?P<udt>[\w$]+(?:::[\w$]+)*)(?:\s*\*)*"
 _ANY = "(?:" + _TYPE + "|" + _OTHER + ")"
+# Only discard a bare Hex-Rays storage annotation on an omitted declaration.
+# Keep qualifiers, user notes and comments on statements or standalone lines.
+_STORAGE = re.compile(
+    r"//\s*(?:(?:[re]?(?:[abcd]x|[sd]i|[bs]p)|[abcd][hl]|[sd]il|[bs]pl|"
+    r"r(?:[89]|1[0-5])[bdw]?|[xyz]mm\d{1,2})|"
+    r"(?:\[[re](?:sp|bp)[+-][0-9A-F]+h?\]\s*){1,2})\s*"
+)
 _LOCAL = re.compile(r"^(?P<indent>\s*)" + _ANY + r"\s*\b[A-Za-z_]\w*(?:\[\d+\])*\s*;\s*(?P<comment>//.*)?$")
 _TOKEN = re.compile(
     r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*.*?\*/)|(?P<cast>(?<![\w)])\("""
@@ -38,7 +45,7 @@ def compact_pseudocode(code, is_type=None):
         elif declarations and line.strip():
             match = _LOCAL.fullmatch(line)
             if match and known(match["udt"]):
-                if match["comment"]:
+                if match["comment"] and not _STORAGE.fullmatch(match["comment"]):
                     lines.append(match["indent"] + match["comment"])
                 continue
             if not line.lstrip().startswith("//"):

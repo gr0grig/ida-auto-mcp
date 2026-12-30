@@ -2,6 +2,21 @@ import pytest
 from ida_auto_mcp.server import _scan_summary, _json_text
 
 
+@pytest.mark.parametrize("field", ["reviews", "pairs", "conflicts", "groups", "changes"])
+def test_review_preview_cursor_covers_only_visible_rows(field):
+    from ida_auto_mcp.server import _review_summary
+    rows = [[str(i), "данные" * 10] for i in range(12)]
+    original = {field: rows, "total": 42, "next_offset": None, "batch_group": {"rule": "r"}}
+    page = _review_summary(original, 391, "cache", 30)
+    assert len(_json_text(page)) <= 391
+    count = len(page[field])
+    assert 0 < count < 12 and page[field] == rows[:count]
+    assert page["next_offset"] == 30 + count and page["partial"]
+    assert "batch_group" not in page and "batch_group" in original
+    tiny = _review_summary(original, 20, "cache", 30)
+    assert tiny[field] == [] and tiny["cache_id"] == "cache" and tiny["coverage_warning"]
+
+
 def test_scan_preview_keeps_whole_rows_and_page_identity():
     rows = [{"value": str(i) * 125} for i in range(10)]
     original = dict(

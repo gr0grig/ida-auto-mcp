@@ -5,6 +5,26 @@ import pytest
 from test_decomp_scan_gui import build as build, live_session, pytestmark as pytestmark
 
 
+def test_disasm_full_comments_are_page_local(build):
+    with live_session(build("decomp_callsite", optimization="/Od")) as c:
+        addr = c.exports["raw_value"]
+        second = c.python(f"""
+import idautils, ida_bytes
+a, b = list(idautils.FuncItems({addr}))[:2]
+assert ida_bytes.set_cmt(a, 'first\\nsecond  line', False)
+assert ida_bytes.set_cmt(a, 'shared', True)
+assert ida_bytes.set_cmt(b, 'next', False)
+print(hex(b))
+""").strip()
+        opts = dict(addr=addr, max_instructions=1, include_total=True)
+        plain = c.call("disasm", **opts)
+        page = c.call("disasm", **opts, include_comments=True)
+        assert page.pop("comments") == {addr: dict(line="first\nsecond  line", repeatable="shared")}
+        assert plain == page
+        more = c.call("disasm", **opts, offset=1, include_comments=True)
+        assert more["comments"] == {second: dict(line="next")}
+
+
 def test_exception_names_and_review_limit(build):
     with live_session(build("decomp_callsite")) as c:
         context = c.call("py_context", action="create")["context_id"]
@@ -135,6 +155,15 @@ def test_review_batch_retries_validate_without_rewriting(build):
         row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
         item = dict(row, note="Verified fixture name")
         key = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        def saved(**filters):
+            return c.call("review_finding", action="list", **filters)
+        assert saved(review_id=key)["reviews"][0]["note"] == item["note"]
+        assert saved(review_id="absent")["total"] == 0
+        assert saved(review_id=key, rule="return_cast")["total"] == 0
+        assert saved(function=row["function"], addr=row["ea"], rule=row["rule"])["total"] == 1
+        assert saved(addr=hex(int(row["ea"], 16) + 1))["total"] == 0
+        assert saved(review_id=key, offset=1) == dict(reviews=[], total=1, next_offset=None)
+        assert key in {r["review_id"] for r in saved()["reviews"]}
         c.python("""
 import ida_netnode as nn
 nn._original_write = nn.netnode.setblob
@@ -488,6 +517,15 @@ def test_many_call_previews_leave_operands_unchanged(build, tmp_path):
         a = c.exports["many"]
         x = c.call("apply_call_types", addrs=[a], preview=True, max_output_chars=0, timeout_sec=600)
         assert len(x["results"]) == 90 and all(v["ok"] for v in x["results"])
+        packed = c.call("apply_call_types", addrs=[a], preview=True, compact=True, max_output_chars=0)
+        assert len(packed["rows"]) == 90 and len(packed["prototypes"]) < 90
+        for row, evidence, result in zip(packed["rows"], x["evidence"], x["results"]):
+            site, index, expression, applied, count, *rendered = row
+            assert dict(packed["prototypes"][index], site=site, expression=expression) == evidence
+            assert site == result["addr"] and applied is False and count == result["argument_count"]
+            assert (rendered[0] if rendered and rendered[0] is not None else expression) == result["expression"]
+            extra = rendered[1] if len(rendered) > 1 else {}
+            assert extra.get("type", evidence["type"]) == result["type"]
         edits = [e["edit"] for e in x["results"]]
         results = c.call("set_type", edits=edits, atomic_calls=True, max_output_chars=0, timeout_sec=600)
         assert results == x["results"]
@@ -500,6 +538,11 @@ def test_many_call_previews_leave_operands_unchanged(build, tmp_path):
         assert len(applied["results"]) == 90
         assert all(r["ok"] and r["applied"] and r["argument_count"] == 1 for r in applied["results"])
         assert c.python(check).strip() == "90"
+        stored = c.call("apply_call_types", addrs=[a], compact=True, max_output_chars=0)
+        assert len(stored["rows"]) == 90 and all(r[3:5] == [None, None] for r in stored["rows"])
+        again = c.call("apply_call_types", addrs=[a], preview=True, replace_override=True,
+                       sites=[hex(site) for site in sites], max_output_chars=0)
+        assert not again["results"] and len(again["evidence"]) == 90
 
 
 def test_cpuid_x64_full_register_outputs(build):
@@ -852,6 +895,64 @@ __declspec(dllexport) unsigned named(unsigned *p) {
         assert not c.scan(addrs=addr, kinds="field_type")["findings"]
 
 
+def test_setcc_result_width(build, tmp_path):
+    source = tmp_path / "compare.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture="x64", optimization="/O2")) as c:
+        c.python("""
+import idc,ida_bytes,ida_funcs,ida_segment,ida_ua,ida_auto
+assert ida_segment.add_segm(0,0x30000000,0x30001000,"setcc","CODE")
+seg=ida_segment.getseg(0x30000000)
+seg.bitness=2
+seg.update()
+start=0x30000000
+code=bytes.fromhex("0f b6 01 0f b6 12 2b c2 8b c8 79 06 b8 ff ff ff ff c3 33 c0 85 c9 0f 9f c0 c3")
+ida_bytes.put_bytes(start,code)
+pos=start
+while pos<start+len(code):
+ size=ida_ua.create_insn(pos)
+ assert size>0
+ pos+=size
+assert ida_funcs.add_func(start,pos) and idc.SetType(start,"int cmp(const unsigned char *left, const unsigned char *right);")
+ida_auto.auto_wait()
+""")
+        addr = "0x30000000"
+        opts = dict(addr=addr, sites=["0x30000016"], mode="setcc_result")
+
+        def reject(**kwargs):
+            result = c.server.router.route_request("tools/call", {"name": "separate_stores",
+                "arguments": dict(opts, instance_id=c.instance, preview=False, **kwargs)})
+            assert result["isError"] and "Internal Error" not in str(result)
+
+        reject()  # Inferred 64-bit local, no address cast.
+        c.call("set_type", edits=[dict(addr=addr, kind="local", local_id="30000000:3000000d:r8", ty="int")])
+        original = c.call("decompile", addr=addr)["code"]
+        assert "*(_QWORD *)&" in original
+        # A second incoming edge at SETcc bypasses the zeroing instruction.
+        c.python("""
+import ida_xref
+assert ida_xref.add_cref(0x3000000C, 0x30000016, ida_xref.fl_JN | ida_xref.XREF_USER)
+""")
+        reject()
+        c.python("""
+import ida_xref
+ida_xref.del_cref(0x3000000C, 0x30000016, False)
+""")
+        reject(sites=["0x30000014"])
+        reject(sites=opts["sites"] * 2)
+        reject(sites=opts["sites"] + ["0x30000014"])
+        preview = c.call("separate_stores", **opts)
+        assert not preview["applied"] and len(preview["rows"]) == 1
+        assert c.call("decompile", addr=addr)["code"] == original
+        saved = c.call("separate_stores", **opts, preview=False)
+        assert saved["applied"] and saved["rows"] == preview["rows"]
+        assert c.call("separate_stores", **opts)["unchanged"]
+        after = c.call("decompile", addr=addr)["code"]
+        assert "*(_QWORD *)&" not in after and "return -1;" in after and "> 0;" in after
+        assert c.call("repair_status", addrs=addr)["rows"][0]["active"] == 1
+        assert not c.scan(addrs=addr, kinds="type_conflict")["findings"]
+
+
 def test_movnti_width(build, tmp_path):
     source = tmp_path / "stream_words.c"
     source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
@@ -903,6 +1004,52 @@ ida_auto.auto_wait()
         assert c.call("decompile", addr=wide)["code"] == original
 
 
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_condition_counter_branch_and_partial_registers(build, tmp_path, arch):
+    source = tmp_path / "condition_flags.c"
+    source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
+    with live_session(build(str(source), architecture=arch, optimization="/O2")) as c:
+        # Comparison codes use EAX, AL and AH. JRCXZ/JECXZ/JCXZ read the count
+        # register directly, unlike a flag-based JZ after the same tests.
+        cases = [
+            ("83 f8 07 83 f8 07 e3 01 90 c3", 6, "unknown"),
+            ("83 f8 07 83 f8 07 67 e3 01 90 c3", 6, "unknown"),
+            ("83 f8 07 83 f8 07 74 01 90 c3", 6, "all_paths_unchanged"),
+            ("83 f8 07 b4 01 83 f8 07 74 01 90 c3", 8, "input_written"),
+            ("3c 07 b8 01 00 00 00 3c 07 74 01 90 c3", 9, "input_written"),
+            ("80 fc 07 b8 01 00 00 00 80 fc 07 74 01 90 c3", 11, "input_written"),
+            ("3c 07 b4 01 3c 07 74 01 90 c3", 6, "all_paths_unchanged"),
+            ("80 fc 07 b0 01 80 fc 07 74 01 90 c3", 8, "all_paths_unchanged"),
+            ("38 c8 b5 01 38 c8 74 01 90 c3", 6, "all_paths_unchanged"),
+            ("38 c8 b1 01 38 c8 74 01 90 c3", 6, "input_written"),
+            ("80 fc 07 b4 01 80 fc 07 74 01 90 c3", 8, "input_written"),
+        ]
+        c.python(f"""
+import idc, ida_bytes, ida_funcs, ida_segment, ida_ua, ida_auto
+start = 0x30000000
+assert ida_segment.add_segm(0, start, start + 0x1000, "flags", "CODE")
+seg = ida_segment.getseg(start)
+seg.bitness = {2 if arch == "x64" else 1}
+seg.update()
+for i, (raw, _, _) in enumerate({cases!r}):
+    pos = base = start + i * 0x20
+    code = bytes.fromhex(raw)
+    ida_bytes.put_bytes(base, code)
+    while pos < base + len(code):
+        size = ida_ua.create_insn(pos)
+        assert size > 0
+        pos += size
+    assert ida_funcs.add_func(base, pos)
+ida_auto.auto_wait()
+""")
+        addresses = [0x30000000 + i * 0x20 for i in range(len(cases))]
+        sites = [hex(base + case[1]) for base, case in zip(addresses, cases)]
+        rows = c.call("register_evidence", addrs=list(map(hex, addresses)), conditions=sites,
+                      conditions_only=True)["rows"]
+        actual = [row["conditions"][0]["status"] for row in rows]
+        assert actual == [case[2] for case in cases], ",".join(actual)
+
+
 def test_store_byte_lifetime(build, tmp_path):
     source = tmp_path / "tail.c"
     source.write_text("__declspec(dllexport) int fixture(void) { return 1; }", encoding="ascii")
@@ -931,6 +1078,15 @@ ida_auto.auto_wait()
         def warnings():
             return [x for x in c.scan(addrs=addr, kinds="warning")["findings"] if "would overlap" in x["evidence"]]
         assert warnings(), before
+        ordinary = c.call("decomp_scan", addrs=addr, kinds="warning", verify_stability=True)
+        assert "warning_trace" not in ordinary
+        traced = c.call("decomp_scan", addrs=addr, kinds="warning", verify_stability=True,
+                        trace_warnings=True)
+        assert traced["page_digest"] != ordinary["page_digest"]
+        assert traced["findings"] == ordinary["findings"]
+        first, second = traced["warning_trace"][0]["passes"]
+        assert traced["warning_trace"][0]["addr"] == addr
+        assert first and first == second and all(isinstance(i, int) and ea.startswith("0x") for ea, i in first)
         preview = c.call("separate_stores", **opts)
         assert not preview["applied"] and c.call("decompile", addr=addr)["code"] == before
         result = c.call("separate_stores", **opts, preview=False)
@@ -1253,12 +1409,16 @@ def test_review_groups_require_exact_subject_and_keep_first_note(build, tmp_path
         shared = dict(rule=row["rule"], site=site, rows=[[addr, "shared missing"]])
         exact = dict(rule=row["rule"], function=addr,
                      rows=[[row["ea"], row["subject"], row["evidence"], "Проверено"]])
-        for invalid in [missing, shared]:
+        evidence = row["evidence"]
+        wrapped = dict(exact, evidence_wrap=[evidence[:1], evidence[2:]],
+                       rows=[[row["ea"], row["subject"], evidence[1], "Проверено"]])
+        stale = dict(wrapped, evidence_wrap=["wrong", evidence[2:]])
+        for invalid in [missing, shared, stale]:
             rejected = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
                 "instance_id": c.instance, "groups": [invalid]}})
             assert rejected.get("isError"), rejected
             assert c.call("review_finding", action="list")["total"] == 0
-        result = c.call("review_batch", groups=[missing, exact, shared, exact],
+        result = c.call("review_batch", groups=[missing, wrapped, shared, exact],
                         failures_only=True, partial=True)
         assert (result["saved"], result["skipped"], result["total"]) == (1, 3, 4)
         assert [(r["index"], r["status"]) for r in result["reviews"]] == [
@@ -1283,6 +1443,9 @@ __declspec(dllexport) void *caller(unsigned long long count) { return allocate(1
         c.types(allocate="void *f(unsigned __int64 bytes);", caller="Entry *f(unsigned __int64 count);")
         row, = c.scan(addrs=addr, kinds="return_cast")["findings"]
         assert "count" in row["evidence"]
+        for kinds in (["return_cast", "warning"], ["return_cast", "type_conflict"]):
+            rows = c.scan(addrs=addr, kinds=kinds)["findings"]
+            assert [r for r in rows if r["rule"] == "return_cast"] == [row]
         saved = c.call("review_batch", items=[dict(row, note="Reviewed previous expression")])
         key = saved["reviews"][0]["review_id"]
         c.types(caller="Entry *f(unsigned __int64 newCapacity);")
@@ -1525,6 +1688,51 @@ del nn._invalid_test_blob""")
         assert c.call("review_batch", items=[item])["saved"] == 1
 
 
+def test_review_batch_incoming_item_edges(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_bytes, ida_funcs, ida_problems, ida_segment, ida_ua, ida_xref
+start = 0x30000000
+obj = start + 0x100
+assert ida_segment.add_segm(0, start, start + 0x1000, "test_code", "CODE")
+ida_bytes.put_bytes(start, bytes.fromhex("90 90 90 c3"))
+for i in range(4):
+    assert ida_ua.create_insn(start + i) == 1
+assert ida_funcs.add_func(start, start + 4)
+assert ida_bytes.create_dword(obj, 4)
+assert ida_xref.add_dref(start+2, obj+1, ida_xref.dr_O | ida_xref.XREF_USER)
+for i in range(2):
+    ida_problems.remember_problem(ida_problems.PR_ILLADDR, start + i, "fixture")
+""")
+        findings = c.call("decomp_scan", addrs=["0x30000000"], kinds=["ida_problem"])["findings"]
+        items = [dict(row, note="Checked fixture") for row in findings if "fixture" in row["evidence"]]
+        assert len(items) == 2
+        assert len(c.call("review_batch", function_items=items)["reviews"]) == 2
+        opts = dict(touching="0x30000103", include_items=True, count=1, brief=True)
+        def run(**extra):
+            return c.call("review_batch", verify_only=True, verify_page=dict(opts, **extra))
+        assert run()["records_total"] == 0
+        empty = run(plan_only=True)
+        assert empty["selected"] == 0 and not empty["by_rule"] and "verified" not in empty
+        plan = run(include_referrers=True, plan_only=True, timing=True, brief=False)
+        assert plan["plan_only"] and plan["selected"] == 1 and plan["records_total"] == 2
+        assert plan["by_function"] == {"0x30000000": 1} and plan["by_rule"] == {"ida_problem": 1}
+        assert plan["timing"]["calls"] == 0 and "verified" not in plan
+        first = run(include_referrers=True, digest=plan["digest"])
+        assert first["verified"] == 1 and first["records_total"] == 2
+        cursor = dict(include_referrers=True, offset=first["next_offset"], digest=first["digest"])
+        next_plan = run(**cursor, plan_only=True)
+        assert "by_function" not in next_plan and next_plan["selected"] == 1
+        assert next_plan["next_offset"] is None and next_plan["digest"] == plan["digest"]
+        assert run(**cursor) == dict(verified=1, next_offset=None)
+        c.python("import ida_xref; ida_xref.del_dref(0x30000002, 0x30000101)")
+        with pytest.raises(AssertionError, match="changed"):
+            run(**cursor, plan_only=True)
+        with pytest.raises(AssertionError, match="changed"):
+            run(**cursor)
+        assert run(include_referrers=True)["records_total"] == 0
+
+
 def test_review_batch_mixed_items_and_ids(build):
     with live_session(build("decomp_callsite")) as c:
         c.python("""
@@ -1549,6 +1757,155 @@ for i in range(170):
             result = c.server.router.route_request("tools/call", {"name": "review_batch", "arguments": {
                 "instance_id": c.instance, **args}})
             assert result["isError"], result
+
+        initial = c.call("review_batch", function_items=items, max_output_chars=0)
+        ids = [row["review_id"] for row in initial["reviews"]]
+        assert len(ids) == 170
+        reject(reconfirm=ids * 3)
+        assert c.call("review_batch", reconfirm=ids, summary_only=True) == dict(
+            saved=170, skipped=0, total=170, skipped_indices={})
+        assert c.call("review_finding", action="audit_refs") == dict(
+            checked=170, skipped=0, changed=0, total=0, groups=[], next_offset=None)
+        # Change only a reference, leaving the saved review blob untouched.
+        source = c.exports["one_value"]
+        c.python(f"import ida_xref as xr; assert xr.add_dref({source}, {addr}, xr.dr_O | xr.XREF_USER)")
+        assert c.call("review_finding", action="audit_refs") == dict(
+            checked=170, skipped=0, changed=170, total=1,
+            groups=[dict(function=addr, changed=170)], next_offset=None)
+        assert c.call("review_finding", action="audit_refs", compact=True, count=500)["groups"] == [[addr, 170]]
+        batch_scan = dict(addrs=[addr], kinds=["ida_problem"], include_reviewed=True,
+                          include_batch_groups=True, limit=500)
+        batch = c.call("decomp_scan", **batch_scan, compact=True, max_output_chars=0)
+        assert [g["review_page"][:2] for g in batch["batch_groups"]] == [[0, 100], [100, 70]]
+        clipped_scan = c.call("decomp_scan", **batch_scan, max_output_chars=1600)
+        assert clipped_scan["partial"] and "batch_groups" not in clipped_scan
+        head = c.call("review_batch", verify_only=True, verify_page={"count": 5})
+        assert head["skipped_ids"] == {"changed_components": sorted(ids)[:5]}
+        assert head["records_total"] == 170 and head["next_offset"] == 5
+        raw_head = c.call("review_batch", verify_only=True, verify_page={"count": 5, "blob_digest": True})
+        assert raw_head["digest"] != head["digest"]
+        assert dict(raw_head, digest=head["digest"]) == head
+        raw_cursor = dict(offset=5, digest=raw_head["digest"], blob_digest=True)
+        reject(verify_only=True, verify_page=dict(raw_cursor, blob_digest=False))
+        assert c.call("review_batch", verify_only=True, verify_page={"count": 5, "isolate_bytes": 1}) == head
+        reject(verify_only=True, verify_page={"isolate_bytes": True})
+        reject(verify_only=True, verify_page={"timing": 1})
+        timed = c.call("review_batch", verify_only=True, verify_page={"count": 5, "timing": True})
+        stats = timed.pop("timing")
+        assert timed == head and stats["calls"] > 0 and stats["slowest_ea"]
+        assert stats["elapsed_ms"] >= stats["decompile_ms"] >= stats["slowest_ms"] >= 0
+        scoped = c.call("review_batch", verify_only=True, verify_page={"touching": addr, "count": 5})
+        assert scoped["skipped_ids"] == head["skipped_ids"] and scoped["digest"] != head["digest"]
+        site = c.call("review_batch", verify_only=True, verify_page={"touching": "0x30000001"})
+        assert site["records_total"] == 1 and site["next_offset"] is None
+        expanded = c.call("review_batch", verify_only=True, verify_page={
+            "touching": addr, "count": 5, "include_chunks": True})
+        assert expanded["skipped_ids"] == head["skipped_ids"] and expanded["digest"] != scoped["digest"]
+        reject(verify_only=True, verify_page={"touching": "0x30000001", "include_chunks": True})
+        union = c.call("review_batch", verify_only=True, verify_page={
+            "touching": [addr, "0x30000001", addr], "count": 5})
+        assert union["records_total"] == 170 and union["skipped_ids"] == head["skipped_ids"]
+        assert union["digest"] != scoped["digest"]
+        reject(verify_only=True, verify_page={"touching": []})
+        empty = c.call("review_batch", verify_only=True, verify_page={"touching": "0x300000AA"})
+        assert empty["records_total"] == empty["total"] == 0
+        measured = c.call("review_batch", verify_only=True, verify_page={
+            "touching": "0x300000AA", "brief": True, "timing": True})
+        zero = measured["timing"]
+        assert zero["calls"] == zero["decompile_ms"] == zero["slowest_ms"] == 0
+        assert zero["slowest_ea"] is None and measured["digest"] == empty["digest"]
+        assert c.call("review_batch", verify_only=True, verify_page={
+            "touching": "0x300000AA", "brief": True}) == dict(
+                verified=0, next_offset=None, digest=empty["digest"], records_total=0)
+        reject(verify_only=True, verify_page={"offset": 5, "digest": scoped["digest"]})
+        cursor = dict(offset=5, count=500, digest=head["digest"])
+        tail = c.call("review_batch", verify_only=True, verify_page=cursor, max_output_chars=0)
+        assert tail["skipped_ids"] == {"changed_components": sorted(ids)[5:]}
+        measured = c.call("review_batch", verify_only=True, verify_page=dict(cursor, timing=True),
+                          max_output_chars=0)
+        assert measured.pop("timing")["calls"] > 0 and measured == tail
+        assert c.call("review_batch", verify_only=True, verify_page=dict(cursor, brief=True),
+                      max_output_chars=0) == tail
+        assert tail["next_offset"] is None
+        raw_tail = c.call("review_batch", verify_only=True, verify_page=raw_cursor, max_output_chars=0)
+        assert dict(raw_tail, digest=tail["digest"]) == tail
+        reject(verify_page={})
+        reject(verify_only=True, verify_page={}, forget=ids)
+        reject(verify_only=True, verify_page={"offset": 1})
+        # A failed check must never repair fingerprints or migrate a decision.
+        verify = dict(verify_only=True, groups=batch["batch_groups"])
+        report = c.call("review_batch", **verify, max_output_chars=0)
+        assert report == dict(verified=0, total=170, skipped=170,
+                              skipped_indices={"changed_components": list(range(170))})
+        reject(verify_only=True, items=items[:1])
+        reject(verify_only=True, reconfirm=ids, use_cache=True)
+        reject(verify_only=True, forget=ids)
+        reject(verify_only=True, groups=[{"function": addr, "rule": "ida_problem", "items": items[:1]}])
+        assert c.call("review_finding", action="audit_refs")["changed"] == 170
+        all_details = dict(action="audit_refs", audit_details=True)
+        page = c.call("review_finding", **all_details, compact=True, count=2)
+        assert page["changes"] == [[addr, key, "ida_problem", [addr]] for key in sorted(ids)[:2]]
+        assert page["next_offset"] == 2 and page["total"] == 170
+        tail = c.call("review_finding", **all_details, offset=169)
+        assert tail["changes"] == [dict(function=addr, review_id=max(ids), rule="ida_problem", references=[addr])]
+        assert tail["next_offset"] is None
+        detail = dict(action="audit_refs", function=addr)
+        first = c.call("review_finding", **detail, count=1)
+        assert first["checked"] == first["changed"] == first["total"] == 170
+        assert first["next_offset"] == 1
+        assert first["changes"] == [dict(review_id=min(ids), rule="ida_problem", references=[addr])]
+        limited = c.call("review_finding", **detail, offset=1, count=500, compact=True, max_output_chars=600)
+        assert limited["partial"] and limited["truncated"] and limited["cache_id"]
+        assert limited["next_offset"] == 1 + len(limited["changes"]) < 170
+        next_page = c.call("review_finding", **detail, offset=limited["next_offset"], count=500,
+                           compact=True, max_output_chars=0)
+        tail = c.call("review_finding", **detail, rule="ida_problem", offset=1, count=500,
+                      compact=True, max_output_chars=0)
+        assert limited["changes"] + next_page["changes"] == tail["changes"]
+        clipped = c.call("review_finding", action="list", function=addr, rule="ida_problem",
+                         include_batch_group=True, count=100, max_output_chars=1200)
+        assert clipped["partial"] and "batch_group" not in clipped
+        assert clipped["next_offset"] == len(clipped["reviews"]) > 0
+        listing = dict(action="list", function=addr, rule="ida_problem", count=100)
+        plain = c.call("review_finding", **listing, max_output_chars=0)
+        short = c.call("review_finding", **listing, compact=True, max_output_chars=0)
+        assert [dict(zip(short["review_columns"], r)) for r in short["reviews"]] == plain["reviews"]
+        assert short["next_offset"] == plain["next_offset"] == 100
+        assert short["total"] == plain["total"] == 170
+        limited_list = c.call("review_finding", **listing, compact=True, include_batch_group=True,
+                              offset=2, max_output_chars=1200)
+        assert limited_list["partial"] and "batch_group" not in limited_list
+        assert limited_list["review_columns"] == short["review_columns"]
+        assert 2 < limited_list["next_offset"] < 100
+        assert limited_list["reviews"] == short["reviews"][2:limited_list["next_offset"]]
+        assert tail["changes"] == [[key, "ida_problem", [addr]] for key in sorted(ids)[1:]]
+        assert tail["next_offset"] is None
+        assert c.call("review_finding", **detail, rule="warning")["checked"] == 0
+        with pytest.raises(AssertionError, match="1..500"):
+            c.call("review_finding", action="audit_refs", count=501)
+        with pytest.raises(AssertionError, match="1..100"):
+            c.call("review_finding", action="list", count=101)
+        c.python(f"import ida_xref as xr; xr.del_dref({source}, {addr})")
+        assert c.call("review_finding", action="audit_refs")["changed"] == 0
+        assert c.call("review_finding", **detail)["changes"] == []
+        ok = dict(verified=170, total=170, skipped=0, skipped_indices={})
+        assert c.call("review_batch", **verify) == ok
+        assert c.call("review_batch", verify_only=True, reconfirm=ids) == ok
+        reject(verify_only=True, reconfirm=["missing"])
+        c.call("review_batch", items=[dict(items[0], note="Updated note")])
+        reject(**verify)
+        reject(verify_only=True, verify_page=cursor)
+        reject(verify_only=True, verify_page=raw_cursor)
+        page_check = c.call("review_batch", verify_only=True, verify_page={"count": 500})
+        assert page_check["verified"] == 170 and not page_check["skipped_ids"]
+        first = c.call("review_batch", verify_only=True, verify_page={"count": 5, "brief": True})
+        assert first == dict(verified=5, records_total=170, digest=page_check["digest"], next_offset=5)
+        reject(verify_only=True, verify_page=dict(cursor, brief=True))
+        assert c.call("review_batch", verify_only=True, verify_page=dict(
+            cursor, digest=first["digest"], brief=True, compact_failures=True)) == dict(
+                verified=165, next_offset=None)
+        assert c.call("review_batch", verify_only=True, reconfirm=ids) == ok
+        assert c.call("review_batch", forget=ids)["remaining"] == 0
 
         # Five new findings and one exact saved ID in a single request.
         previous = dict(items[5], note="Retain this note", related_addrs=[addr])
@@ -1736,6 +2093,11 @@ print(json.dumps([dict(site=hex(x.ea), id=x.id, text=x.text or "") for x in cf.g
 """))
         assert any(w["id"] == 42 for w in warnings)
         assert status["site_warnings"] == warnings
+        evidence, = c.call("repair_status", addrs=addr, timeout_sec=60)["rows"][0]["unused_stack_inputs"]
+        assert evidence["site"] == opts["sites"][0] and evidence["uses"] == 0
+        assert evidence["anchor"] == saved["indexes"][0]["anchor"]
+        assert evidence["array_id"] == saved["indexes"][0]["local"]
+        assert evidence["offset"] == (0 if base else 23)
         assert c.call("undo_annotations", undo_token=saved["undo_token"])["rolled_back"]
         assert "site_warnings" not in c.call("repair_status", addrs=addr)["rows"][0]
         assert c.call("decompile", addr=addr)["code"] == original
@@ -1903,6 +2265,16 @@ ida_auto.auto_wait()
         assert exact["locals"] == after[::-1] and exact["next_offset"] is None
         assert exact["missing"] == ["stale"] and not exact["ambiguous"]
         assert exact["total"] == c.call("list_locals", addr=addr)["total"]
+        for opts in ({}, dict(count=1), dict(offset=9999), dict(names_only=True),
+                     dict(local_ids=[ids[1], "stale", ids[0]]), dict(local_ids=["stale"])):
+            full = c.call("list_locals", addr=addr, **opts)
+            short = c.call("list_locals", addr=addr, compact=True, **opts)
+            columns = short.pop("columns")
+            short["locals"] = [{k: v for k, v in zip(columns, row, strict=True) if v is not None}
+                               for row in short.pop("rows")]
+            assert short == full
+        with pytest.raises(AssertionError, match="compact"):
+            c.call("list_locals", addr=addr, compact=True, verify_names={ids[0]: "test"})
         for invalid in [dict(local_ids=ids*2), dict(local_ids=[" "]), dict(local_ids=ids, count=1)]:
             with pytest.raises(AssertionError):
                 c.call("list_locals", addr=addr, **invalid)
@@ -2173,6 +2545,107 @@ assert node.setblob(json.dumps(disk).encode(), 0, "R")
                 "instance_id": c.instance, **args}})
             assert reply.get("isError") and "no longer matches" in str(reply), reply
         assert c.call("review_finding", action="list") == before
+
+
+def test_shared_review_links_preserve_saved_rows(build):
+    with live_session(build("decomp_callsite")) as c:
+        rows = []
+        for i, name in enumerate(("one_value", "three_values")):
+            addr = c.exports[name]
+            c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_{i+7}')")
+            row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+            rows.append(dict(row, note="Reviewed fixture"))
+        a, b = rows
+        links = [a["ea"], b["ea"]]
+        both = c.call("review_batch", items=rows, shared_related_addrs=links*2, verbose=True)
+        assert all(set(r["related_addrs"]) == set(links) for r in both["reviews"])
+        first = both["reviews"][0]["review_id"]
+        mixed = c.call("review_batch", items=[b], reconfirm=[first], verbose=True,
+                       shared_related_addrs=links[:1])
+        assert mixed["reviews"][0]["related_addrs"] == links[:1]
+        assert set(mixed["reviews"][1]["related_addrs"]) == set(links)
+        groups = [dict(function=a["function"], rule=a["rule"], review_ids=[first]),
+                  dict(function=b["function"], rule=b["rule"],
+                       rows=[[b["ea"], "", b["evidence"], b["note"]]])]
+        grouped = c.call("review_batch", groups=groups, shared_related_addrs=links[1:], verbose=True)
+        assert set(grouped["reviews"][0]["related_addrs"]) == set(links)
+        assert grouped["reviews"][1]["related_addrs"] == links[1:]
+        before = c.call("review_finding", action="list")
+        for extra in (dict(items=[a, dict(b, related_addrs=[])]), dict(forget=[first]),
+                      dict(reconfirm=[first]), dict(groups=groups[:1])):
+            with pytest.raises(AssertionError):
+                c.call("review_batch", shared_related_addrs=links, **extra)
+        with pytest.raises(AssertionError):
+            c.call("review_batch", function_items=[a], shared_related_addrs=["0x1"])
+        assert c.call("review_finding", action="list") == before
+
+
+def test_review_repeat_pages_are_read_only(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_netnode as nn, json
+from ida_auto_mcp.ida_mcp import api_reviews as ar
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1", 0, True)
+records = {}
+for value in ("one", "two", "three"):
+    f = dict(function="0x1", ea="0x2", rule="warning", evidence=value, status="review")
+    records[ar._key(f)] = dict(finding=f,note="test",related=[])
+assert node.setblob(json.dumps(records).encode(), 0, "R")
+""")
+        before = c.call("review_finding", action="list")
+        pages = [c.call("review_finding", action="audit_repeats", offset=i, count=1) for i in range(2)]
+        assert [p["next_offset"] for p in pages] == [1, None]
+        assert all(p["candidates"] == 2 and len(p["pairs"]) == 1 for p in pages)
+        assert len({k for p in pages for k in p["pairs"][0].values()}) == 3
+        assert before == c.call("review_finding", action="list")
+
+
+def test_review_literal_pairs_preserve_separate_notes_and_links(build):
+    with live_session(build("decomp_callsite")) as c:
+        c.python("""
+import ida_netnode as nn, json
+from ida_auto_mcp.ida_mcp import api_reviews as ar
+node = nn.netnode("$ ida_auto_mcp.finding_reviews.v1", 0, True)
+records = {}
+for i, number in enumerate(("320", "0x140u", "321", "320LL")):
+    row = dict(function="0x1", ea="0x3" if i==3 else "0x2", rule="return_cast",
+               evidence=f"allocate({number})", status="review")
+    records[ar._key(row)] = dict(finding=row, note=number, related=[i+1])
+assert node.setblob(json.dumps(records).encode(), 0, "R")
+""")
+        before = c.call("review_finding", action="list")
+        assert c.call("review_finding", action="audit_repeats")["candidates"] == 0
+        result = c.call("review_finding", action="audit_literals")
+        assert result["candidates"] == 1
+        assert set(result["pairs"][0].values()) == {
+            r["review_id"] for r in before["reviews"] if r["note"] in {"320", "0x140u"}}
+        assert c.call("review_finding", action="audit_repeats")["candidates"] == 0
+        assert c.call("review_finding", action="list") == before
+
+
+def test_review_page_digest_guard(build):
+    with live_session(build("decomp_callsite")) as c:
+        addr = c.exports["one_value"]
+        c.python(f"assert ida_name.set_name({addr}, 'unknown_libname_7')")
+        row, = c.scan(addrs=addr, kinds="placeholder_name")["findings"]
+        item = dict(row, note="original")
+        rid = c.call("review_batch", items=[item])["reviews"][0]["review_id"]
+        opts = dict(action="list", function=addr, rule="placeholder_name", include_batch_group=True)
+        page = c.call("review_finding", **opts)
+        assert page["reviews"][0]["review_id"] == rid
+        assert "batch_group" not in c.call("review_finding", offset=1, **opts)
+        group = page["batch_group"]
+        short = c.call("review_finding", compact=True, **opts)
+        assert short["batch_group"] == group
+        assert dict(zip(short["review_columns"], short["reviews"][0])) == page["reviews"][0]
+        assert c.call("review_finding", compact=True, offset=1, **opts)["reviews"] == []
+        assert c.call("review_batch", groups=[group])["reviews"][0]["review_id"] == rid
+        c.call("review_batch", items=[dict(item, note="edited")])
+        with pytest.raises(AssertionError, match="saved review page changed"):
+            c.call("review_batch", groups=[group], partial=True)
+        fresh = c.call("review_finding", **opts)
+        assert fresh["reviews"][0]["note"] == "edited"
+        c.call("review_batch", groups=[fresh["batch_group"]], summary_only=True)
 
 
 def test_review_id_audit_pages_only_conflicts(build):
@@ -2475,6 +2948,35 @@ for i, (codec, kind) in enumerate([("ascii", na.STRTYPE_C), ("utf-16le", na.STRT
                 assert preview["items"][0]["string_layout"] == dict(unit_bytes=width, units=10+j, ends_in_nul=bool(j))
 
 
+def test_mixed_metadata_scan_skips_decompiler(build):
+    with live_session(build("decomp_extended", optimization="/Od")) as c:
+        addr = c.exports["repeat"]
+        opts = dict(addrs=addr, verify_stability=True, max_output_chars=0)
+        left = "function_boundary,function_inside_data,placeholder_name"
+        right = "function_prototype,ida_problem,seh_target_data"
+        kinds = left + "," + right
+        reference = [row for group in (left, right)
+                     for row in c.call("decomp_scan", kinds=group, **opts)["findings"]]
+        result = c.call("decomp_scan", kinds=kinds, **opts)
+        assert result["functions_scanned"] == 1 and not result["partial"]
+        assert not result["errors"] and not result["unstable_functions"]
+        assert result["findings"] == reference
+        assert c.python(f"""
+import ida_funcs
+from ida_auto_mcp.ida_mcp import api_decomp_scan as scan
+meta = set("{kinds}".split(","))
+checks = []
+for rules in (meta, meta | {{"decompile_failed"}}):
+    inspection = scan.Inspection(ida_funcs.get_func({addr}), rules, rules)
+    assert inspection.inspect() is None
+    checks.append(bool(getattr(inspection, "cf", None)))
+print(checks)
+""") == "[False, True]"
+        full = c.call("decomp_scan", kinds=kinds + ",local_name", **opts)
+        assert any(row["rule"] == "local_name" for row in full["findings"])
+        assert [row for row in full["findings"] if row["rule"] != "local_name"] == reference
+
+
 def test_scan_local_ids_and_review_guard(build):
     with live_session(build("decomp_extended", optimization="/Od")) as c:
         addr = c.exports["repeat"]
@@ -2483,7 +2985,49 @@ def test_scan_local_ids_and_review_guard(build):
         tagged = c.call("decomp_scan", **opts, include_local_ids=True)
         assert plain["page_digest"] != tagged["page_digest"]
         assert not tagged["unstable_functions"] and tagged["findings"]
-        ids = {x["local_id"] for x in c.call("list_locals", addr=addr, max_output_chars=0)["locals"]}
+        # The full expression walk is the reference for the name-only path.
+        def scan_names(kinds):
+            result = c.call("decomp_scan", **dict(opts, kinds=kinds), include_local_ids=True)
+            assert not result["partial"] and not result["errors"] and not result["unstable_functions"]
+            return [r for r in result["findings"] if r["rule"] in ("argument_name", "local_name")]
+
+        reference = scan_names("argument_name,local_name,raw_fields")
+        assert scan_names("argument_name,local_name") == reference
+        mixed = "argument_name,local_name,function_prototype,placeholder_name,ida_problem,decompile_failed"
+        assert scan_names(mixed) == reference
+        for kinds in (mixed, mixed + ",raw_fields"):
+            scan = c.call("decomp_scan", **dict(opts, kinds=kinds), include_local_ids=True)
+            rows = [r for r in scan["findings"] if r["rule"] != "raw_fields"]
+            if kinds == mixed:
+                fast = rows
+            else:
+                assert rows == fast
+        assert scan_names("argument_name") == [r for r in reference if r["rule"] == "argument_name"]
+        assert tagged["findings"] == [r for r in reference if r["rule"] == "local_name"]
+        all_vars = c.call("list_locals", addr=addr, max_output_chars=0)["locals"]
+        ids = {x["local_id"] for x in all_vars}
+        expected = [{k: row[k] for k in ("local_id", "name", "visible")} for row in all_vars]
+        page = c.call("list_locals", addr=addr, names_only=True, offset=1, count=2)
+        assert page["locals"] == expected[1:3]
+        selected = expected[:3][::-1]
+        exact = c.call("list_locals", addr=addr, names_only=True,
+                       local_ids=["stale"] + [row["local_id"] for row in selected])
+        assert exact["locals"] == selected and exact["missing"] == ["stale"]
+        assert exact["next_offset"] is None and not exact["ambiguous"]
+        assert c.call("list_locals", addr=addr, offset=1, count=2)["locals"] == all_vars[1:3]
+        assert not c.call("list_locals", addr=addr, offset=len(all_vars))["locals"]
+        missing = c.call("list_locals", addr=addr, local_ids=["stale"])
+        assert not missing["locals"] and missing["missing"] == ["stale"]
+        key = tagged["findings"][0]["local_id"]
+        current = next(v for v in all_vars if v["local_id"] == key)
+        # A matching generated placeholder must not count as a saved name.
+        check = c.call("list_locals", addr=addr, verify_names={key: current["name"], "stale": "absent"})
+        assert check["total"] == 2 and check["verified"] == 0 and not check["storage"]
+        assert check["missing"] == ["stale"] and not check["ambiguous"]
+        assert [v["local_id"] for v in check["mismatches"]] == [key]
+        args = [v for v in all_vars if v["argument"]]
+        assert args and all(v["visible"] for v in args)
+        assert c.call("list_locals", addr=addr, local_ids=[v["local_id"] for v in args])["locals"] == args
         rows = tagged["findings"]
         assert all(r["local_id"] in ids for r in rows)
         assert [{k: v for k, v in r.items() if k != "local_id"} for r in rows] == plain["findings"]
@@ -2741,6 +3285,18 @@ assert _switch_values([0xeb, 0x1eb], 2) == ([0xeb, 0x1eb], None)
 assert _switch_values([-1, 0xffff], 2)[0] == [-1]
 assert _switch_values([0, 0x100000000], 4)[0] == [0]
 assert _switch_values(labels, 0) == (labels, None)
+from ida_auto_mcp.ida_mcp.api_annotations import _switch_result
+rows = [dict(value=hex(value), label="Example", target=None if value == 235 else "0x20")
+        for value in reversed(labels)]
+rows.append(dict(label="default", target=None))
+for compact in (True, False):
+    full = _switch_result(16, "Demo", rows, rows, compact, width=1)
+    assert full["case_aliases"] == warning
+    assert len(full["rows" if compact else "cases"]) == len(rows)
+    summary = _switch_result(16, "Demo", rows, rows, compact, width=1, summary_only=True)
+    assert summary == dict(addr="0x10", enum_name="Demo", case_aliases=warning)
+    assert "case_aliases" not in _switch_result(16, "Demo", rows, rows, compact, width=8)
+    assert "case_aliases" not in _switch_result(16, "Demo", rows[1:], rows[1:], compact, width=1)
 print("verified")
 """)
         assert result == "verified"
@@ -2900,3 +3456,28 @@ __declspec(dllexport) int fixture(unsigned __int64 value) {
             else:
                 assert "WideFirst" in code and "WideLast" in code
                 assert not result["findings"]
+
+
+def test_compact_data_verifies_final_names(build):
+    with live_session(build("decomp_callsite", optimization="/Od")) as c:
+        addr = c.python("""
+import ida_bytes, ida_segment
+base = 0x50000000
+assert ida_segment.add_segm(0, base, base+0x1000, "testdata", "DATA")
+for p in (base, base+4, base+8):
+    assert ida_bytes.create_dword(p, 4)
+print(hex(base))
+""").strip()
+        rows = [dict(old=addr, new="FirstName"), dict(old="FirstName", new="FinalName"),
+                dict(old="0x50000004", new="FinalName"), dict(old="NotThere", new="Absent"),
+                dict(old="0x50000008", new="FinalName")]
+        reply = c.call("rename", batch=dict(data=rows), compact_data=True, suffix_conflicts=True)
+        assert reply["data_omitted"] == 1, reply
+        assert [r["index"] for r in reply["data"]] == [0, 2, 3, 4]
+        first, adjusted, failed, last = reply["data"]
+        assert first["name_after"] == "FinalName"
+        assert adjusted["name_after"] == adjusted["new"] != "FinalName"
+        assert not failed["ok"] and failed["error"]
+        assert last["name_after"] != adjusted["name_after"]
+        full = c.call("rename", batch=dict(data=dict(old="FinalName", new="PlainName")))
+        assert full == dict(data=[dict(old="FinalName", new="PlainName", ok=True, error=None)])

@@ -129,6 +129,70 @@ def publish_operation(listener, operation_id, tool):
         return None
 
 
+# Keep the existing immutable busy marker compatible with older routers.
+# Progress is optional, never used to authorize dispatch, and contains only
+# numeric counters and known phase codes. A torn sample is discarded.
+_PHASES = ("review_inspect", "review_prototype", "review_match", "review_decompile",
+           "review_save", "prime_selection", "prime_database", "inspect")
+_COUNTERS = ("completed", "total", "function_index", "function_count", "offset", "pass_number")
+
+
+def _checkpoint_map(pid, operation_id, read=False):
+    import mmap
+    tag = rf"Local\ida-auto-mcp.progress.{int(pid)}.{operation_id}"
+    return mmap.mmap(-1, 128, tagname=tag, access=mmap.ACCESS_READ if read else mmap.ACCESS_WRITE)
+
+
+class OperationCheckpoint:
+    def __init__(self, operation_id):
+        try:
+            self.buffer = _checkpoint_map(os.getpid(), operation_id)
+        except (ValueError, OSError):
+            self.buffer = None
+
+    def update(self, row):
+        if self.buffer is None or row.get("phase") not in _PHASES:
+            return
+        import struct
+        import zlib
+        try:
+            address = int(row["address"], 16) if row.get("address") else 0
+            counts = [row[k] if type(row.get(k)) is int else -1 for k in _COUNTERS]
+            data = struct.pack("<dBBQ6q", row["updated"], _PHASES.index(row["phase"]),
+                               bool(row.get("address")), address, *counts)
+            self.buffer[:] = (data + struct.pack("<I", zlib.crc32(data))).ljust(128, b"\0")
+        except (ValueError, TypeError, OSError, OverflowError, struct.error):
+            return
+
+    def close(self):
+        if self.buffer is not None:
+            self.buffer.close()
+            self.buffer = None
+
+
+def read_checkpoint(info, operation):
+    import struct
+    import time
+    import zlib
+    try:
+        with _checkpoint_map(info["pid"], operation["operation_id"], read=True) as buf:
+            sample = buf[:]
+        layout = struct.Struct("<dBBQ6q")
+        if zlib.crc32(sample[:layout.size]) != struct.unpack_from("<I", sample, layout.size)[0]:
+            return {}
+        updated, phase, has_address, ea, *counts = layout.unpack_from(sample)
+        age = time.monotonic() - updated
+        if not 0 <= age <= operation["elapsed_sec"] + 0.1 or phase >= len(_PHASES):
+            return {}
+        result = dict(phase=_PHASES[phase], since_progress_sec=round(age, 3))
+        if has_address:
+            result["address"] = hex(ea)
+        result.update((key, n) for key, n in zip(_COUNTERS, counts) if n >= 0)
+        return result
+    except (ValueError, TypeError, KeyError, OSError, OverflowError, struct.error):
+        return {}
+
+
 def busy_operation(info):
     """Best-effort busy report only. Never authorize dispatch from shared memory."""
     if os.name != "nt":

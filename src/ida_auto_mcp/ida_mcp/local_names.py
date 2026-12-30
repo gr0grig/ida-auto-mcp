@@ -8,8 +8,10 @@ import ida_typeinf as ti
 from .utils import local_id
 
 
-def name_info(cf, settings=None):
-    """Resolve names by exact locator, including the definition of split variables."""
+def name_info(cf, settings=None, *, positions=None):
+    """Resolve exact locators in requested position order, or all locals by default."""
+    if positions is not None and not positions:
+        return []
     ea = cf.entry_ea
     if settings is None:
         settings = h.lvar_uservec_t()
@@ -27,7 +29,10 @@ def name_info(cf, settings=None):
         prototype = {idx: arg.name for idx, arg in zip(cf.argidx, args)
                      if arg.name and not re.fullmatch(r"a\d+", arg.name)}
     results = []
-    for pos, var in enumerate(cf.get_lvars()):
+    variables = cf.get_lvars()
+    selected = enumerate(variables) if positions is None else ((i, variables[i]) for i in positions)
+    for pos, var in selected:
+        name = var.name
         entries = [item.name for item in saved.get(var.defea, ()) if item.ll.compare(var) == 0]
         if entries:
             storage = "lvar"
@@ -36,9 +41,9 @@ def name_info(cf, settings=None):
             entries = [prototype[pos]]
         else:
             storage = None
-        if entries and var.name in entries:
+        if entries and name in entries:
             source = "user"
-        elif not var.name or (not var.has_user_name and re.fullmatch(r"[av]\d+(?:_\d+)?", var.name)):
+        elif not name or (not var.has_user_name and re.fullmatch(r"[av]\d+(?:_\d+)?", name)):
             source = "default"
         else:
             # Frame and callee hints may both set has_user_name.
@@ -46,7 +51,7 @@ def name_info(cf, settings=None):
         row = dict(name_source=source)
         if storage:
             row["name_storage"] = storage
-            if len(entries) != 1 or entries[0] != var.name:
+            if len(entries) != 1 or entries[0] != name:
                 row["stored_names"] = entries
         results.append(row)
     return results

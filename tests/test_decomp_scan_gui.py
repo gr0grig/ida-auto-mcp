@@ -1534,6 +1534,21 @@ assert ida_frame.set_frame_size(fn, fn.frsize + 32, fn.frregs, fn.argsize)
             rejected = declare(offset, "unexpected_rename", ty)
             assert conflict in rejected["error"] and not rejected.get("ok"), rejected
             assert snapshot() == before
+        def rename(old, new, **guards):
+            item = dict(func_addr=addr, old=old, new=new, **guards)
+            return c.call("rename", batch=dict(stack=item))["stack"][0]
+
+        assert not rename("frame_first", "frame_second")["ok"]
+        assert not rename("frame_first", " ")["ok"]
+        assert snapshot() == before
+        for guards in (dict(expected_offset="0x4"), dict(expected_size=8),
+                       dict(expected_size="4x"), dict(expected_offset=False)):
+            assert not rename("frame_first", "frame_input", **guards)["ok"]
+            assert snapshot() == before
+        assert rename("frame_first", "frame_input", expected_offset=0, expected_size="0x4")["ok"]
+        assert rename("frame_input", "frame_input")["ok"]
+        assert rename("frame_input", "frame_first")["ok"]
+        assert snapshot() == before
         assert declare(0, "renamed_first", "unsigned int")["ok"]
         assert snapshot() != before
 
@@ -3591,6 +3606,12 @@ __declspec(dllexport) int mixed(unsigned key) {
             row, = c.scan(addrs=c.exports[name], kinds="untyped_constant")["findings"]
             assert row["status"] == "review"
             assert f"unnamed {role} {numbers}" in row["evidence"], (row, c.code(name))
+            common = ["local_name", "argument_name", "warning"]
+            opts = dict(addrs=c.exports[name], include_local_ids=True)
+            full = c.scan(**opts, kinds=common + ["untyped_constant", "inline_assembly"])["findings"]
+            for kinds in (common, common + ["untyped_constant"]):
+                narrow = c.scan(**opts, kinds=kinds)["findings"]
+                assert narrow == [item for item in full if item["rule"] in kinds]
 
 
 def test_return_cast_distinguishes_hexrays_helper_from_call(build, tmp_path):

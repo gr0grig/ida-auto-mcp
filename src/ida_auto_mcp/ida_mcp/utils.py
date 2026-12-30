@@ -163,6 +163,8 @@ class StackRename(TypedDict):
     func_addr: Annotated[str, "Function address containing the stack variable"]
     old: Annotated[str, "Current variable name"]
     new: Annotated[str, "New variable name"]
+    expected_offset: NotRequired[Annotated[str | int, "Require this byte offset from stack_frame, decimal or 0x hex"]]
+    expected_size: NotRequired[Annotated[str | int, "Require this byte size from stack_frame, decimal or 0x hex"]]
 
 
 class RenameBatch(TypedDict, total=False):

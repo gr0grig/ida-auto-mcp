@@ -266,9 +266,11 @@ def metadata():
 out = metadata()
 # Affected kernels can report success and load the segments without the root.
 # Stop before executing any comparison or allowing qexit to repack this view.
-if not out["module"] and out["input_fingerprint"] is None and out["segments"]:
+if (not out["segments"] or not (out["module"] or "").strip()
+        or not normalize_fingerprint(out["input_fingerprint"])):
     same = metadata() == out
-    finish(dict(out, startup_empty=True, stable_metadata=same))
+    empty = bool(out["segments"] and not out["module"] and out["input_fingerprint"] is None)
+    finish(dict(out, startup_incomplete=True, startup_empty=empty, stable_metadata=same))
 try:
     with open(os.environ["IDA_VERIFY_SAMPLE"],encoding="utf-8") as f:
         request=json.load(f)
@@ -278,6 +280,10 @@ try:
         out.update(compare(sample))
     if request["decompilation"]:
         from ida_auto_mcp.snapshot_sample import decompilation_snapshot, compare_decompilations
+        # Match idalib_worker and the GUI before either decompiler pass.
+        # An isolated profile has no plugin startup hook of its own.
+        from ida_auto_mcp.ida_mcp import ctree_repairs
+        ctree_repairs.restore()
         expected=request["decompilation"]
         observed=decompilation_snapshot("sample" if expected["mode"]=="unavailable" else expected["mode"])
         out["decompilation"]=compare_decompilations(expected, observed)
@@ -331,6 +337,7 @@ def _verify(router, path, exe, timeout, instance_id, sample=None, *, reference=N
             return data
         failures.append({k: data[k] for k in ("reason", "error", "module", "input_fingerprint", "functions",
                                          "segments", "checked", "mismatches", "stable_metadata",
+                                         "version", "startup_empty", "startup_incomplete",
                                          "stage", "field", "open_evidence", "exit_code", "native_detail", "discard_requested") if k in data})
         time.sleep(EMPTY_SNAPSHOT_BACKOFF)
 

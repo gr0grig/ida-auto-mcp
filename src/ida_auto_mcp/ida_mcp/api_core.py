@@ -1131,8 +1131,10 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
     snapshot = None
     if verify_decompilation != "metadata":
         from ..snapshot_sample import decompilation_snapshot, SourceUnavailable
+        from .sync import operation_progress
         try:
-            snapshot = decompilation_snapshot(verify_decompilation, deadline, source=True)
+            snapshot = decompilation_snapshot(verify_decompilation, deadline, source=True, progress=operation_progress)
+            operation_progress(phase="snapshot_pack", completed=len(snapshot["entries"]))
         except SourceUnavailable as exc:
             return dict(result, error=str(exc), verification=dict(
                 ok=False, opens=0, reason="source_unavailable" if exc.addr else "no_decompiler",
@@ -1151,6 +1153,8 @@ def _verified_copy(save_path, parent, deadline, verify_decompilation="all"):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return dict(result, error="Snapshot verification deadline expired")
+        if snapshot is not None:
+            operation_progress(phase="snapshot_reopen")
         check = _verify(None, packed, exe, remaining, None, reference=reference, decompilation=snapshot)
         check.pop("path", None)
         result["verification"] = check
@@ -1356,7 +1360,7 @@ def _save_and_schedule_exit(expected_path, server, reply, save=True, expected_pi
 
 @tool
 def operation_status() -> dict:
-    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. recent_type_operations contains up to eight protected edit outcomes by operation_id, including late rollbacks. last_integrity_failure records the last interrupted integrity check with unresolved changes in this worker. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang."""
+    """List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. last_save reports the latest idb_save outcome by operation_id (interrupted means unknown). recent_type_operations contains up to eight protected edit outcomes by operation_id, including late rollbacks. last_integrity_failure records the last interrupted integrity check with unresolved changes in this worker. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang."""
     from .sync import operations_snapshot
     from .rpc import MCP_SERVER
     status=operations_snapshot()

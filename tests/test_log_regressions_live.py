@@ -92,8 +92,15 @@ def test_no_write_on_preview(build):
         )[0]
         assert "name" in row["error"] and not row["applied"]
         assert frame() == before
+        for preview in (True, False):
+            oversized = edit(ty="unsigned char[4096]", preview=preview)
+            assert not oversized["ok"] and not oversized["applied"]
+            assert oversized["available_size"] < 4096
+            assert oversized["frame_limit"] == oversized["frame_offset"] + oversized["available_size"]
+            assert frame() == before
         applied = edit(preview=False, expected_type=local["type"], expected_size=4)
         assert applied["ok"] and applied["applied"]
+        assert applied["verified"] and applied["stored_type"] == "float" and applied["stored_size"] == 4
         assert next(v for v in frame() if v["name"] == local["name"])["type"] == "float"
         c.types(read_index="int __cdecl read_index(unsigned int x);")
 

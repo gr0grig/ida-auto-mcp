@@ -383,6 +383,33 @@ def test_type_catalog(build, tmp_path):
         args = dict(contains="CatalogItem")
         first = c.call("type_catalog", **args, known={}, max_output_chars=0)
         assert len(first["digests"]) == first["checked"] == 20
+        index = c.call("type_catalog", contains="catalogITEM", index_only=True, offset=3, count=3)
+        assert index["columns"] == first["columns"][:6]
+        assert index["rows"] == [r[:6] for r in first["rows"][3:6]]
+        assert index["checked"] == index["total"] == 20 and index["next_offset"] == 6
+        assert "digest" not in index and "digests" not in index
+        exact = c.call("type_catalog", names=["BulkInner", "BulkEnum"], kinds=["enum"], index_only=True)
+        assert exact["rows"] == [rows["BulkEnum"][:6]]
+        assert not c.call("type_catalog", names="BulkInner", contains="Enum", index_only=True)["rows"]
+        reject(c, "type_catalog", names="MissingBulkType", contains="Enum", index_only=True)
+        reject(c, "type_catalog", allow_missing=True)
+        subset = dict(names=["MissingZ", "BulkEnum", "BulkInner", "MissingA", "MissingA"],
+                      kinds=["enum"], contains="Bulk", allow_missing=True)
+        partial = c.call("type_catalog", **subset, index_only=True)
+        assert partial["rows"] == exact["rows"] and partial["missing_names"] == ["MissingA", "MissingZ"]
+        full = c.call("type_catalog", **subset, known={})
+        assert full["missing_names"] == partial["missing_names"] and len(full["digests"]) == 1
+        same = c.call("type_catalog", **subset, if_digest=full["digest"])
+        assert same["unchanged"] and same["missing_names"] == partial["missing_names"]
+        none = c.call("type_catalog", names="MissingA", allow_missing=True)
+        assert none["missing_names"] == ["MissingA"] and none["rows"] == []
+        c.declare("struct MissingA { int value; };")
+        c.call("analysis_wait")
+        changed = c.call("type_catalog", **subset, if_digest=full["digest"])
+        assert changed["missing_names"] == ["MissingZ"] and changed["rows"] == full["rows"]
+        assert changed["digest"] != full["digest"]
+        for option in (dict(known={}), dict(if_digest=first["digest"]), dict(xrefs=True), dict(declarations=True)):
+            reject(c, "type_catalog", index_only=True, **option)
         old, new = compare(c, CATALOG_QUERY, "type_catalog", dict(**args, if_digest=first["digest"]))
         assert old == first["rows"] and new["unchanged"] and new["checked"] == len(old)
         assert c.call("type_catalog", **args, known=first["digests"])["rows"] == []

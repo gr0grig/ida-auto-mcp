@@ -750,13 +750,33 @@ def _rename_local_group(ea, rows, suffix_conflicts, clear_stale):
             h.mark_cfunc_dirty(ea)
 
 
+def _local_function_entry(value, entries):
+    # All rows are grouped before the first local rename. Resolve each
+    # spelling and each distinct address only once during this stage.
+    if type(value) not in (str, int):
+        raise ValueError("Expected a function address or name")
+    if value not in entries:
+        address = parse_address(value)
+        if address not in entries:
+            if hasattr(ida_funcs, "get_func_start"):
+                start = ida_funcs.get_func_start(address)
+            else:
+                func = idaapi.get_func(address)
+                start = func.start_ea if func else idaapi.BADADDR
+            if start == idaapi.BADADDR:
+                raise ValueError("No function found")
+            entries[address] = start
+        entries[value] = entries[address]
+    return entries[value]
+
+
 @tool
 @idasync
 @guard_records
 def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool = False,
            timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
-           compact_locals: bool = False) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. compact_locals=true omits ordinary verified local successes only. local_omitted counts them. Retained local rows include zero-based index, failures, prototype details, clears and adjusted names. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
+           compact_locals: bool = False, compact_data: bool = False) -> dict:
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. compact_data=true omits only exact global renames verified at batch end. data_omitted counts them. Retained data rows include zero-based index. compact_locals=true omits ordinary verified local successes only. local_omitted counts them. Retained local rows include zero-based index, failures, prototype details, clears and adjusted names. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -764,6 +784,8 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
             return []
         return [items] if isinstance(items, dict) else items
 
+    if type(compact_data) is not bool:
+        raise IDAError("compact_data must be a boolean")
     if type(compact_locals) is not bool:
         raise IDAError("compact_locals must be a boolean")
 
@@ -808,9 +830,11 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                 results.append({"addr": item.get("addr"), "error": str(e)})
         return results
 
+    data_addresses = {}
+
     def _rename_globals(items: list[GlobalRename]) -> list[dict]:
         results = []
-        for item in items:
+        for index, item in enumerate(items):
             try:
                 ea = idaapi.get_name_ea(idaapi.BADADDR, item["old"])
                 if ea == idaapi.BADADDR and item["old"].lower().startswith("0x"):
@@ -832,6 +856,8 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                     continue
                 item = dict(item, new=unique(ea, item["new"]))
                 error = _set_symbol_name(ea, item["new"])
+                if compact_data and error is None:
+                    data_addresses[index] = ea
                 results.append(
                     {
                         "old": item["old"],
@@ -851,12 +877,7 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
             row = dict(func_addr=item.get("func_addr"), old=item.get("old"), new=item.get("new"), ok=False)
             results.append(row)
             try:
-                address = parse_address(item["func_addr"])
-                if address not in entries:
-                    func = idaapi.get_func(address)
-                    if not func:
-                        raise ValueError("No function found")
-                    entries[address] = func.start_ea
+                entry = _local_function_entry(item["func_addr"], entries)
                 if "expected_local_id" in item:
                     guard = item["expected_local_id"]
                     if not isinstance(guard, str) or not guard.strip():
@@ -864,7 +885,7 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                     row["expected_local_id"] = guard
                 if not isinstance(row["old"], (str, dict)) or not isinstance(row["new"], str):
                     raise ValueError("Expected a current name, local_id or position selector and a new string")
-                groups.setdefault(entries[address], []).append(row)
+                groups.setdefault(entry, []).append(row)
             except (CancelledError, IDASyncError):
                 raise
             except Exception as exc:
@@ -920,7 +941,10 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                     )
                     continue
 
-                idx, udm = compat.tinfo_get_udm(frame_tif, item["old"])
+                old = item["old"]
+                if not isinstance(old, str) or not old.strip() or "\0" in old:
+                    raise ValueError("Expected a nonempty current stack member name")
+                idx, udm = compat.tinfo_get_udm(frame_tif, old)
                 if not udm:
                     results.append(
                         {
@@ -949,6 +973,17 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                 udm = ida_typeinf.udm_t()
                 frame_tif.get_udm_by_tid(udm, tid)
                 offset = udm.offset // 8
+                for field, bits in (("expected_offset", udm.offset), ("expected_size", udm.size)):
+                    if field not in item:
+                        continue
+                    value = item[field]
+                    if isinstance(value, str):
+                        import re
+                        if not re.fullmatch(r"(?:[0-9]+|0[xX][0-9a-fA-F]+)", value):
+                            raise ValueError(f"{field} requires decimal or hex bytes")
+                        value = int(value, 16 if value.lower().startswith("0x") else 10)
+                    if type(value) is not int or value < 0 or value * 8 != bits:
+                        raise ValueError(f"{field} mismatch for {old}, observed {bits} bits")
                 if ida_frame.is_funcarg_off(func, offset):
                     results.append(
                         {
@@ -961,8 +996,24 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                     )
                     continue
 
-                sval = ida_frame.soff_to_fpoff(func, offset)
-                success = ida_frame.define_stkvar(func, item["new"], sval, udm.type)
+                # Redefining the slot can change unrelated Hex-Rays locals.
+                # Rename the existing member in place and verify its identity.
+                new = item["new"]
+                if not isinstance(new, str) or not new.strip() or "\0" in new:
+                    raise ValueError("Expected a nonempty stack member name")
+                if new != item["old"] and compat.tinfo_get_udm(frame_tif, new)[1] is not None:
+                    raise ValueError("Stack member name already exists")
+                success = new == item["old"] or frame_tif.rename_udm(idx, new) == ida_typeinf.TERR_OK
+                if success:
+                    if new != item["old"] and ida_hexrays.init_hexrays_plugin():
+                        ida_hexrays.mark_cfunc_dirty(func.start_ea)
+                    current = ida_typeinf.tinfo_t()
+                    if not ida_frame.get_func_frame(current, func):
+                        raise ValueError("Cannot read back stack frame after rename")
+                    slot, member = compat.tinfo_get_udm(current, new)
+                    if (not member or current.get_udm_tid(slot) != tid or member.offset != udm.offset
+                            or member.size != udm.size or not member.type.equals_to(udm.type)):
+                        raise ValueError("Stack member identity or layout changed after rename")
                 results.append(
                     {
                         "func_addr": item["func_addr"],
@@ -972,8 +1023,11 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
                         "error": None if success else "Rename failed",
                     }
                 )
+            except (CancelledError, IDASyncError):
+                raise
             except Exception as e:
-                results.append({"func_addr": item.get("func_addr"), "error": str(e)})
+                results.append(dict(func_addr=item.get("func_addr"), old=item.get("old"),
+                                    new=item.get("new"), ok=False, error=str(e)))
         return results
 
     # Process each category
@@ -1004,6 +1058,23 @@ def rename(batch: RenameBatch, suffix_conflicts: bool = False, clear_stale: bool
     if "stack" in batch:
         result["stack"] = _rename_stack(_normalize_items(batch["stack"]))
 
+    if compact_data and "data" in result:
+        import ida_name
+        retained = []
+        items = _normalize_items(batch["data"])
+        for index, row in enumerate(result["data"]):
+            if index in data_addresses:
+                try:
+                    final = ida_name.get_ea_name(data_addresses[index])
+                except Exception as exc:
+                    row["verification_error"] = str(exc)
+                else:
+                    if final and final == row["new"] == items[index]["new"]:
+                        continue
+                    row["name_after"] = final
+            retained.append(dict(row, index=index))
+        result["data_omitted"] = len(result["data"]) - len(retained)
+        result["data"] = retained
     return result
 
 

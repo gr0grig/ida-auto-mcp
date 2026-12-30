@@ -235,6 +235,7 @@ def test_19_out_of_range_cursors(copy_case):
     "hook,reason",
     [
         ("ida_segment.get_segm_qty=lambda: 0", "no_segments"),
+        ("ida_nalt.get_root_filename=lambda: None; read_input_fingerprint=lambda: None", "missing_digest"),
         ("ida_nalt.get_root_filename=lambda: '   '", "missing_module"),
         ("read_input_fingerprint=lambda: {'digest':'invalid'}", "missing_digest"),
     ],
@@ -259,7 +260,10 @@ if not Path({str(marker)!r}).exists():
     result = database._verify(None, path, database._executable("", False), 120, None)
     assert result["ok"] and result["attempts"] == 2, result
     assert result["first_attempt"]["reason"] == reason
-    assert result["first_attempt"]["discard_requested"]
+    first = result["first_attempt"]
+    assert first["discard_requested"] and first["startup_incomplete"]
+    assert first["startup_empty"] is ("lambda: None" in hook)
+    assert first["version"] == result["version"]
     assert sha256(path.read_bytes()).digest() == digest
 
 

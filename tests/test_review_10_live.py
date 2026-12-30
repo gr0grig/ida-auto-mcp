@@ -42,10 +42,16 @@ assert idc.get_item_size({g}) < 32""")
         assert saved["size_bytes"] == path.stat().st_size
         assert saved["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert saved["verification"]["ok"] and saved["verification"]["stable_metadata"]
+        receipt = c.call("operation_status")["last_save"]
+        assert receipt["ok"] and receipt["verified"] and receipt["sha256"] == saved["sha256"]
+        assert receipt["integrity_warning"] and "path" not in receipt
         side = path.with_suffix(".id0")
         side.write_bytes(b"working files")
         refused = c.call_result("idb_save", path=str(path))
         assert not refused["ok"] and "sidecars" in refused["error"]
+        failure = c.call("operation_status")["last_save"]
+        assert failure["operation_id"] != receipt["operation_id"] and not failure["ok"]
+        assert "sha256" not in failure
         assert saved["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert side.read_bytes() == b"working files"
         side.unlink()

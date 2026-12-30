@@ -47,12 +47,22 @@ def _entries(addrs, offset, count):
             if type(value) not in (str, int):
                 raise IDAError(f"addrs[{index}] must identify a function entry")
             try:
-                entries.append(api_recovery._entry(parse_address(value)).start_ea)
+                ea = parse_address(value)
+                if hasattr(ida_funcs, "get_func_start"):
+                    if ea == ida_idaapi.BADADDR or ida_funcs.get_func_start(ea) != ea:
+                        raise ValueError(f"Expected a function entry at {ea:#x}")
+                    entries.append(ea)
+                else:
+                    entries.append(api_recovery._entry(ea).start_ea)
             except (ValueError, IDAError) as exc:
                 raise IDAError(f"addrs[{index}]: {exc}") from exc
     else:
         total = ida_funcs.get_func_qty()
-        entries = [ida_funcs.getn_func(i).start_ea for i in range(offset, min(offset + count, total))]
+        indices = range(offset, min(offset + count, total))
+        if hasattr(ida_funcs, "get_func_ea_by_num"):
+            entries = [ida_funcs.get_func_ea_by_num(i) for i in indices]
+        else:
+            entries = [ida_funcs.getn_func(i).start_ea for i in indices]
     return entries, offset + count if offset + count < total else None
 
 
@@ -1570,6 +1580,29 @@ def _output_split_changes(before, current):
     return changes
 
 
+def _verify_split_rollback(ea, previous):
+    """Check both saved overrides and register mappings after a failed or preview split."""
+    restored = hx.lvar_uservec_t()
+    hx.restore_user_lvar_settings(restored, ea)
+    if (len(previous.lvvec) != len(restored.lvvec)
+            or any(a != b for a, b in zip(previous.lvvec, restored.lvvec))):
+        raise IDAError("Local overrides changed during split rollback. Inspect saved locals before retrying.")
+    left, right = previous.lmaps, restored.lmaps
+    error = "Local mappings changed during split rollback. Inspect saved locals before retrying."
+    if left.size() != right.size():
+        raise IDAError(error)
+    if not left.size():
+        return
+    # SDK maps iterate in locator order. Compare both ends of each mapping.
+    i, j = hx.lvar_mapping_begin(left), hx.lvar_mapping_begin(right)
+    for _ in range(left.size()):
+        for read in (hx.lvar_mapping_first, hx.lvar_mapping_second):
+            a, b = read(i), read(j)
+            if a.defea != b.defea or a.location.compare(b.location) != 0:
+                raise IDAError(error)
+        i, j = hx.lvar_mapping_next(i), hx.lvar_mapping_next(j)
+
+
 def _split_storage(addr, local, at, preview, mode, new_type=""):
     cf = _tree(parse_address(addr))
     ea, site = cf.entry_ea, parse_address(at)
@@ -1740,9 +1773,9 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
             if len(prior) == 1:
                 local = local_id(ea, prior[0])
         if len(added) != 1 or not any(local_id(ea, v) == local for v in shared):
-            return dict(
-                ok=False, reason="No distinct new lifetime in fresh pseudocode. Saved settings restored."
-            )
+            return dict(ok=False, preview=preview, original=local, definition=hex(definition),
+                        visible_bindings=len(shared), new_bindings=len(added),
+                        reason="No distinct new lifetime in fresh pseudocode. Saved settings restored.")
         if new_type:
             key = local_id(ea, added[0])
             # A redundant MLI_TYPE on a split slot can propagate the narrower
@@ -1812,6 +1845,48 @@ def _split_storage(addr, local, at, preview, mode, new_type=""):
         if not keep:
             hx.save_user_lvar_settings(ea, previous)
             hx.mark_cfunc_dirty(ea)
+            _verify_split_rollback(ea, previous)
+
+
+def _compact_call_types(reply):
+    """Factor equal evidence, preserving differing renderings and skipped sites."""
+    results = reply["results"]
+    # Leave exceptional outcomes and future result fields intact.
+    fields = {"edit", "ok", "addr", "type", "applied", "argument_count", "expression"}
+    if any(not isinstance(r, dict) or not fields.issubset(r) or not r["ok"] or r.get("error") for r in results):
+        return reply
+    preview = reply["preview"]
+    by_site = {r["addr"]: r for r in results}
+    if len(by_site) != len(results):
+        return reply
+    prototypes, ids, rows = [], {}, []
+    for item in reply["evidence"]:
+        site, expr = item["site"], item["expression"]
+        details = {k: v for k, v in item.items() if k not in ("site", "expression")}
+        key = json.dumps(details, sort_keys=True, separators=(",", ":"))
+        if key not in ids:
+            ids[key] = len(prototypes)
+            prototypes.append(details)
+        result = by_site.pop(site, None)
+        row = [site, ids[key], expr, None, None]
+        if result is not None:
+            expected = dict(addr=site, kind="callsite", ty=item["type"], preview=preview,
+                            verify_narrow=item["corrected_arguments"])
+            if result["edit"] != expected:
+                return reply
+            row[3:5] = [result["applied"], result["argument_count"]]
+            extra = {k: v for k, v in result.items() if k not in fields}
+            if result["type"] != item["type"]:
+                extra["type"] = result["type"]
+            if result["expression"] != expr or extra:
+                row.append(result["expression"] if result["expression"] != expr else None)
+            if extra:
+                row.append(extra)
+        rows.append(row)
+    if by_site:
+        return reply
+    return dict(preview=preview, prototypes=prototypes, rows=rows,
+                columns=["site", "prototype_index", "expression", "applied", "argument_count", "result_expression", "result_details"])
 
 
 @tool
@@ -1835,6 +1910,7 @@ def apply_call_types(
         bool, "Allow replacing existing call operand types only at explicitly selected sites"
     ] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900) for inference and application"] = 120,
+    compact: Annotated[bool, "Share equal prototypes across successful rows. Null applied means no edit. Optional trailing result_expression and result_details preserve differences. Failures retain full details. Not for force_abi."] = False,
 ) -> dict:
     """Preview or apply operand prototypes inferred from typed method fields. Alternatively pass a callee and by_value mapping integer selectors to pointer typedefs. Verify every call in a single group. Unmatched sites remain unchanged."""
     entries, more = _entries(addrs, 0, 100)
@@ -1842,6 +1918,8 @@ def apply_call_types(
         raise IDAError("Expected 1..100 callers and either field mode or both by_value and callee")
     from .recovery_extended import call_analysis, call_source, corrected_pointer
 
+    if compact and force_abi:
+        raise IDAError("Use compact without force_abi")
     if force_abi and not (
         sites
         and ida_ida.inf_is_64bit()
@@ -1902,7 +1980,13 @@ def apply_call_types(
                 continue
             inferred[item.ea] = candidate
             evidence.append(candidate)
-            if not stored or (replace_override and str(current) != ty) or (force_abi and str(current) == ty):
+            # IDA may drop parameter names from an operand type on reopen.
+            # Compare the original field pointer only for unmodified field inference.
+            same = stored and candidate["current"] == ty
+            if (stored and not same and (replace_override or force_abi)
+                    and not (mapping or repair_stack or convention)):
+                same = current.equals_to(ptr)
+            if not stored or (replace_override and not same) or (force_abi and same):
                 edits.append(
                     dict(addr=hex(item.ea), kind="callsite", ty=ty, preview=preview, verify_narrow=fixed)
                 )
@@ -1916,11 +2000,12 @@ def apply_call_types(
         if allowed != {int(e["addr"], 0) for e in edits}:
             raise IDAError("Unmatched site or protected operand")
         return pin_calls(edits, evidence, preview)
-    return dict(
+    reply = dict(
         preview=preview,
         evidence=evidence,
         results=api_types.set_type.__wrapped__(edits, atomic_calls=True) if edits else [],
     )
+    return _compact_call_types(reply) if compact else reply
 
 
 def _receiver_pointer(target, owner, offset):
@@ -2041,6 +2126,189 @@ def _case_map(ea, si):
     }
 
 
+def _selector_projection(previous, expected, default, low, width, jumps, origin, signed):
+    """Prove that a direct switch preserves every recorded byte-indexed case."""
+    if (not previous.is_indirect() or previous.get_vtable_element_size() != 1
+            or not 1 <= previous.ncases <= 16384 or default == BAD or previous.defjump != default
+            or previous.get_jtable_element_size() != width or previous.elbase != origin
+            or low < 0 or low + len(expected) > previous.jcases
+            or jumps != previous.jumps + low * width or signed):
+        return False
+    return True
+
+
+def _preserves_selector_cases(current, expected, default, first, order):
+    if not order or len(order) != len(current) or set(current.values()) != set(expected.values()) | {default}:
+        return False
+    return set(expected).issubset(order) and all(
+        current.get(first + offset) == expected.get(slot, default)
+        for offset, slot in enumerate(order))
+
+
+def _switch_undefined_returns(cf):
+    from .api_decomp_scan import Inspection, _return_reads
+
+    variables = cf.get_lvars()
+    candidates = [(idx, site) for _, idx, site in _return_reads(cf)
+                  if not variables[idx].is_arg_var and variables[idx].is_reg_var()]
+    if not candidates:
+        return set()
+    scan = Inspection(ida_funcs.get_func(cf.entry_ea), {"uninitialized_local"}, set())
+    failure = scan.inspect(cf)
+    if failure:
+        raise IDAError(failure)
+    subjects = {row.get("subject") for row in scan.rows.values()
+                if row["rule"] == "uninitialized_local" and row["status"] != "remnant"}
+    return {(site, variables[idx].get_reg1(), variables[idx].width)
+            for idx, site in candidates
+            if variables[idx].name in subjects or f"lvar {idx}" in subjects}
+
+
+def _switch_rendered_labels(ea, cases):
+    # Hex-Rays can retain all labels yet replace their bodies with one
+    # synthetic abort at the indirect jump itself. A real handler call
+    # has its own instruction address and must not trigger this guard.
+    values, aborted = set(), set()
+    for arm in cases:
+        suspect = False
+        if arm.ea == ea and arm.op == hx.cit_block and len(arm.cblock) == 1:
+            stmt = arm.cblock[0]
+            if stmt.ea == ea and stmt.op == hx.cit_expr:
+                call = stmt.cexpr
+                suspect = (call.op == hx.cot_call and call.ea == ea
+                           and call.x.op == hx.cot_helper and call.x.helper == "abort")
+        for value in arm.values:
+            label = int(value) & 0xFFFFFFFFFFFFFFFF
+            values.add(label)
+            if suspect:
+                aborted.add(label)
+    return values, aborted
+
+
+def _switch_label_changes(current, expected):
+    # IDA may expose negative labels as unsigned 64-bit values.
+    before = {k & 0xFFFFFFFFFFFFFFFF: v for k, v in current.items()}
+    after = {k & 0xFFFFFFFFFFFFFFFF: v for k, v in expected.items()}
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    if not changed:
+        return None
+    return dict(changed_count=len(changed), changed_cases=[
+        [k, hex(before[k]) if k in before else None, hex(after[k]) if k in after else None]
+        for k in changed[:8]])
+
+
+def _check_jump_entries(decoded, order, low, jumps, width, valid):
+    # Check every physical slot, even unused entries in indexed tables.
+    # Shared destinations need only one IDA lookup per request.
+    checked = {}
+    bad = []
+    for index, target in enumerate(decoded):
+        if target not in checked:
+            checked[target] = 0 <= target < BAD and valid(target)
+        if not checked[target]:
+            bad.append(index)
+    if bad:
+        # Prioritize referenced slots even when a long unused prefix is bad.
+        # The byte index table has at most 256 distinct targets. Direct
+        # tables need no reverse map, even at the 16384-entry limit.
+        if isinstance(order, range) and order == range(len(decoded)):
+            sample = {i: [low + i] for i in bad[:8]}
+            used, cases_count = len(bad), len(bad)
+        else:
+            labels = {}
+            cases_count = 0
+            for offset, index in enumerate(order):
+                if not checked[decoded[index]]:
+                    cases_count += 1
+                    values = labels.setdefault(index, [])
+                    if len(values) < 4:
+                        values.append(low + offset)
+            used = len(labels)
+            sample = {i: labels[i] for i in sorted(labels)[:8]}
+            for i in bad:
+                if len(sample) == 8:
+                    break
+                sample.setdefault(i, [])
+        details = "; ".join(
+            f"slot {i} at {jumps + i * width:#x} -> {decoded[i]:#x} cases {cases}"
+            for i, cases in sample.items()
+        )
+        raise IDAError(f"Expected an instruction in the selected function at {decoded[next(iter(sample))]:#x}. "
+                       f"Invalid jump entries: {len(bad)}/{len(decoded)}. "
+                       f"Proposed mapping. Referenced slots: {used}, selector count: {cases_count}. Sample: {details}")
+    return {low + i: decoded[index] for i, index in enumerate(order)}
+
+
+def _set_nested_switch(entry, site, previous, spec, jumps, count, low, start, default,
+                       base, register, marks, preview, replace):
+    import ida_xref
+    from . import ctree_repairs as repairs
+    from .api_formats import _undoable
+
+    keys = {"outer", "dispatch", "branch", "loop", "skip", "trap"}
+    if (not previous or not isinstance(spec, dict) or set(spec) != keys or not register
+            or not marks or not base or not default or previous.jumps != parse_address(jumps)
+            or previous.startea != parse_address(start) or previous.defjump != parse_address(default)
+            or previous.elbase != parse_address(base) or previous.get_lowcase() != low):
+        raise IDAError("Expected matching direct prefix, register, marks and nested loop addresses")
+    rec = {key: hex(parse_address(spec[key])) for key in keys}
+    rec.update(site=hex(site), count=count)
+    pairs, _ = repairs._nested_plan(entry, rec)
+    ri = ida_idp.reg_info_t()
+    if not ida_idp.parse_reg_name(ri, register) or ri.size != 4:
+        raise IDAError("Expected a 32-bit selector")
+    extra = [parse_address(mark) for mark in marks]
+    if (len(set(extra)) != len(extra) or any(
+            not previous.startea <= p < site or not ida_bytes.is_code(ida_bytes.get_flags(p))
+            or ida_funcs.get_func_start(p) != entry for p in extra)):
+        raise IDAError("Expected unique instruction marks inside the dispatch")
+    targets = {t for _, t in pairs}
+    existing = set(idautils.CodeRefsFrom(site, False))
+    if not existing.issubset(targets) or not set(t for _, t in pairs[:previous.ncases]) <= existing:
+        raise IDAError("Unexpected existing nested jump references")
+    result = dict(addr=hex(site), preview=preview, applied=False, native_prefix=previous.ncases,
+                  labels=[v for v, _ in pairs], new_edges=len(targets-existing))
+    if preview:
+        return result
+    if not replace:
+        raise IDAError("Review nested prefix first and pass replace=true")
+    before = _tree(entry)
+    prior = _switch_undefined_returns(before)
+    warnings = Counter((w.ea, w.id) for w in before.get_warnings())
+    del before
+
+    def apply():
+        for target in sorted(targets-existing):
+            if not ida_xref.add_cref(site, target, ida_xref.fl_JN | ida_xref.XREF_USER):
+                raise IDAError("Cannot create nested jump reference")
+        previous.flags |= ida_nalt.SWI_USER
+        previous.flags &= ~ida_nalt.SWI_HXNOLOWCASE
+        previous.set_expr(ri.reg, ida_ua.get_dtype_by_size(ri.size))
+        for mark in extra:
+            if mark not in previous.marks:
+                previous.marks.push_back(mark)
+        ida_nalt.set_switch_info(site, previous)
+        if set(idautils.CodeRefsFrom(site, False)) != targets:
+            raise IDAError("Unexpected nested edges")
+        current, rec["proof"] = repairs._nested_plan(entry, rec, capture=True)
+        if current != pairs:
+            raise IDAError("Nested targets changed")
+        repairs.save(entry, "nested_loops", [rec])
+        cf = _tree(entry)
+        switches = [i.cinsn.cswitch for i in cf.treeitems if i.op == hx.cit_switch and i.ea == site]
+        if len(switches) != 1:
+            raise IDAError("Missing nested switch")
+        values, aborted = _switch_rendered_labels(site, switches[0].cases)
+        if (aborted or set(values) != set(dict(pairs)) or _switch_undefined_returns(cf) - prior
+                or any(i.ea == int(rec["trap"], 0) and i.op == hx.cit_return for i in cf.treeitems)
+                or Counter((w.ea, w.id) for w in cf.get_warnings()) - warnings
+                or repairs.status(entry)["inactive"]):
+            raise IDAError("Nested loop verification failed")
+        result["rendered_cases"] = len(values)
+
+    return _undoable(result, apply)
+
+
 @tool
 @idasync
 def set_switch(
@@ -2059,8 +2327,9 @@ def set_switch(
     marks: list[str] | None = None,
     preview: bool = True,
     replace: bool = False,
+    nested_loop: Annotated[dict | None, "Reviewed x64 direct RVA prefix only. Supply outer, dispatch, branch, loop, skip and trap addresses. Count spans zero holes. Marks are additional instructions. Preview validates the map. Apply retains the native prefix and adds guarded Hex-Rays cases and loop exit."] = None,
 ) -> dict:
-    """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A destination mismatch returns blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Requires a matching fresh ctree switch and an undo point for apply."""
+    """Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A direct subtable may fold explicit default cases only after checking every previous byte index against its destination. Changes to default or individual case mappings are blocked. changed_cases samples up to 8 rows [unsigned label, old address, new address] with null for missing labels. Other destination mismatches return blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Apply requires an undo point and fresh ctree switch. Roll back new direct returns of undefined register locals and report their instruction addresses. Apply also rolls back explicit labels replaced by a synthetic abort at the jump, reporting aborted_count and up to eight aborted_labels."""
     import ida_idp
     import ida_undo
     import ida_xref
@@ -2074,12 +2343,20 @@ def set_switch(
     if not 1 <= count <= 16384 or width not in (1, 2, 4, 8) or not -(1 << 31) <= low < (1 << 31) - count:
         raise IDAError("Expected 1..16384 cases, 1/2/4/8 byte entries and signed 32-bit case values")
 
+    def valid_target(target):
+        return compat.function_contains(f, target) and ida_bytes.is_code(ida_bytes.get_flags(target))
+
     def check_target(target):
-        if not compat.function_contains(f, target) or not ida_bytes.is_code(ida_bytes.get_flags(target)):
+        if not valid_target(target):
             raise IDAError(f"Expected an instruction in the selected function at {target:#x}")
         return target
 
     previous = ida_nalt.get_switch_info(ea)
+    if nested_loop is not None:
+        if width != 4 or signed or indices or targets or ida_ida.inf_is_be() or not ida_ida.inf_is_64bit() or ida_ida.inf_get_procname() != "metapc":
+            raise IDAError("Expected a direct unsigned x64 RVA table")
+        return _set_nested_switch(f.start_ea, ea, previous, nested_loop, jumps, count, low,
+                                  start, default, base, register, marks, preview, replace)
     si = ida_nalt.switch_info_t()
     si.flags |= ida_nalt.SWI_USER | ida_nalt.SWI_STDTBL
     if register:
@@ -2121,10 +2398,10 @@ def set_switch(
     endian = "big" if ida_ida.inf_is_be() else "little"
     origin = parse_address(base) if base else 0
     decoded = [
-        check_target(origin + int.from_bytes(raw[i : i + width], endian, signed=signed))
+        origin + int.from_bytes(raw[i : i + width], endian, signed=signed)
         for i in range(0, len(raw), width)
     ]
-    expected = {low + i: decoded[index] for i, index in enumerate(order)}
+    expected = _check_jump_entries(decoded, order, low, si.jumps, width, valid_target)
 
     def matches(info):
         return info is not None and {k & 0xFFFFFFFFFFFFFFFF: v for k, v in _case_map(ea, info).items()} == {
@@ -2146,34 +2423,66 @@ def set_switch(
         raise IDAError("Review existing metadata and pass replace=true")
     if previous:
         try:
-            current = set(_case_map(ea, previous).values())
+            previous_cases = _case_map(ea, previous)
+            current = set(previous_cases.values())
         except IDAError as exc:
             return dict(result, blocked=True, reason=f"Existing switch cannot be compared: {exc}")
         proposed = set(expected.values())
-        if current != proposed:
+        if (not indices and current - proposed == {si.defjump} and not proposed - current
+                and _selector_projection(previous, expected, si.defjump, low, width, si.jumps, origin, signed)
+                and _preserves_selector_cases(previous_cases, expected, si.defjump, previous.ind_lowcase,
+                                               ida_bytes.get_bytes(previous.values, previous.ncases))):
+            result["verified_indices"] = len(previous_cases)
+        elif current != proposed:
             removed, added = current - proposed, proposed - current
             return dict(result, blocked=True,
                         reason="Existing case destinations differ. Review stale control-flow edges first.",
                         removed_count=len(removed), added_count=len(added),
                         removed_targets=[hex(x) for x in sorted(removed)[:16]],
                         added_targets=[hex(x) for x in sorted(added)[:16]])
+        elif previous.defjump != si.defjump:
+            return dict(result, blocked=True, reason="Existing default destination differs.",
+                        old_default=None if previous.defjump == BAD else hex(previous.defjump),
+                        new_default=None if si.defjump == BAD else hex(si.defjump))
+        else:
+            changes = _switch_label_changes(previous_cases, expected)
+            if changes:
+                return dict(result, blocked=True, reason="Existing case labels or mappings differ.", **changes)
     if preview:
         return result
+    from .utils import DecompilationError
+    try:
+        baseline = _tree(f.start_ea)
+    except DecompilationError:
+        # A broken table can prevent decompilation before repair.
+        baseline = None
+    prior_returns = _switch_undefined_returns(baseline) if baseline is not None else set()
+    del baseline
     token = "ida-auto-mcp-" + uuid.uuid4().hex
     if not compat.SDK.create_undo(ida_undo, token):
         raise IDAError("Undo unavailable")
     try:
         ida_nalt.set_switch_info(ea, si)
         ida_xref.create_switch_xrefs(ea, si)
-        if not matches(ida_nalt.get_switch_info(ea)):
-            raise IDAError("Stored cases did not match")
+        stored = ida_nalt.get_switch_info(ea)
+        if not matches(stored) or stored.defjump != si.defjump:
+            raise IDAError("Stored cases or default did not match")
         cf = _tree(f.start_ea)
         switches = [i.cinsn.cswitch for i in cf.treeitems if i.op == hx.cit_switch and i.ea == ea]
         if len(switches) != 1:
             raise IDAError("No matching ctree switch after refresh")
-        values = {int(value) & 0xFFFFFFFFFFFFFFFF for arm in switches[0].cases for value in arm.values}
-        if not values or not values.issubset({n & 0xFFFFFFFFFFFFFFFF for n in expected}):
+        values, aborted = _switch_rendered_labels(ea, switches[0].cases)
+        if aborted:
+            result.update(aborted_count=len(aborted), aborted_labels=sorted(aborted)[:8])
+            raise IDAError("Pseudocode replaced explicit switch cases with a synthetic abort at the jump")
+        expected_values = {n & 0xFFFFFFFFFFFFFFFF for n in expected}
+        if (not values or not values.issubset(expected_values)
+                or ("verified_indices" in result and values != expected_values)):
             raise IDAError("Unexpected pseudocode case labels")
+        introduced = _switch_undefined_returns(cf) - prior_returns
+        if introduced:
+            result["undefined_returns"] = [hex(site) for site in sorted({s for s, _, _ in introduced})[:8]]
+            raise IDAError("New return of a register local with no ctree definition")
         return dict(result, applied=True, undo_token=compat.SDK.finish_undo(ida_undo, token), rendered_cases=len(values))
     except BaseException as exc:
         rolled_back = compat.SDK.finish_undo(ida_undo, token) == compat.SDK.current_undo(ida_undo) and api_recovery._undo(token)
@@ -2312,7 +2621,7 @@ def register_evidence(
         "preview or apply explicit __spoils for verified typed x86/x64 functions with fully decoded direct and read-only static pointer call trees, separately from offsets",
     ] = "",
     sites: Annotated[list[str] | None, "Required exact instruction addresses for offset edits"] = None,
-    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."] = None,
+    conditions: Annotated[list[str] | None, "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Repeated sites appear once. For deduplicated evidence, occurrences gives original totals by field. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."] = None,
     caller_limit: Annotated[
         int, "Direct and static pointer-slot calls to inspect for missing register results, 1..512"
     ] = 64,
@@ -2340,7 +2649,7 @@ def register_evidence(
     selected = {parse_address(s) for s in sites or []}
     if len(conditions or []) > 100:
         raise IDAError("Select up to 100 conditions")
-    condition_sites = [parse_address(s) for s in conditions or []]
+    condition_sites = list(dict.fromkeys(parse_address(s) for s in conditions or []))
     for ea in entries:
         operation_progress(ea)
         f = ida_funcs.get_func(ea)
@@ -2362,7 +2671,11 @@ def register_evidence(
                     # Compact only the response. Persisted warning evidence
                     # retains its original path order and multiplicity.
                     for field in ("unresolved", "writes", "comparisons"):
-                        evidence[field] = list(dict.fromkeys(evidence[field]))
+                        values = evidence[field]
+                        unique = list(dict.fromkeys(values))
+                        if len(unique) < len(values):
+                            evidence.setdefault("occurrences", {})[field] = len(values)
+                        evidence[field] = unique
                     paths = zero_paths(site)
                     if paths:
                         evidence["zero_paths"] = paths
@@ -2811,9 +3124,9 @@ def repair_pointer_index(
 def separate_stores(
     addr: str, sites: list[str], preview: bool = True,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
-    mode: Annotated[str, "pairs, stream64, low_byte, register_copy or movd_zext"] = "pairs",
+    mode: Annotated[str, "pairs, stream64, low_byte, register_copy, setcc_result or movd_zext"] = "pairs",
 ) -> dict:
-    """Preview or persist x86/x64 store corrections. Use mode=register_copy on an x64 MOV between distinct 32-bit general registers to keep a folded copy as a local assignment. Check the preview and rescan for uninitialized locals. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
+    """Preview or persist x86/x64 store corrections. Use setcc_result for a standalone 8-byte Boolean assignment through the address of a 4-byte EAX result at XOR EAX,EAX / TEST / SETcc AL / RET. Requires plugin on reopen. Use mode=register_copy on an x64 MOV between distinct 32-bit general registers to keep a folded copy as a local assignment. Check the preview and rescan for uninitialized locals. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code."""
     from . import ctree_repairs as repairs
     from .api_formats import _undoable
 
@@ -2823,6 +3136,38 @@ def separate_stores(
     ea = func.start_ea
     if any(not isinstance(s, str) or not s.strip() for s in sites):
         raise IDAError("Expected instruction addresses")
+    if mode == "setcc_result":
+        if not hasattr(repairs, "setcc_plan"):
+            raise IDAError("Restart this IDA instance for setcc_result")
+        addresses = [parse_address(s) for s in sites]
+        if len(set(addresses)) != len(addresses):
+            raise IDAError("Duplicate store site")
+        existing = repairs._read(ea, strict=True).get(mode, {})
+        if any(hex(site) in existing for site in addresses):
+            status = repairs.status(ea)
+            if status["active"] != status["records"]:
+                raise IDAError("Existing repair inactive. Check repair_status")
+            addresses = [site for site in addresses if hex(site) not in existing]
+            if not addresses:
+                return dict(preview=preview, applied=False, rows=[], unchanged=True)
+        cf = _tree(ea)
+        records = []
+        for site in addresses:
+            plan = repairs.setcc_plan(cf, site) if compat.function_contains(func, site) else None
+            if not plan:
+                raise IDAError(f"Unverified SETcc return assignment at {site:#x}")
+            records.append(plan[0])
+        result = dict(preview=preview, applied=False, rows=records)
+        if preview:
+            return result
+
+        def apply_setcc():
+            repairs.save(ea, mode, records)
+            status = repairs.status(ea)
+            if status["active"] != status["records"]:
+                raise IDAError("SETcc repair verification failed")
+
+        return _undoable(result, apply_setcc)
     if mode == "pairs":
         records = [_store_pair(func, parse_address(s)) for s in sites]
         check = repairs.separated
@@ -2860,7 +3205,7 @@ def separate_stores(
         records = [dict(site=hex(site), low_byte=True)]
         check = repairs.byte_assignment
     else:
-        raise IDAError("Expected pairs, stream64, low_byte, register_copy or movd_zext")
+        raise IDAError("Expected pairs, stream64, low_byte, register_copy, setcc_result or movd_zext")
     if len({r["site"] for r in records}) != len(records):
         raise IDAError("Duplicate store site")
     before = _tree(ea)

@@ -590,14 +590,27 @@ def list_locals(
     count: Annotated[int, "Maximum variables per page"] = 100,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)"] = 120,
     local_ids: Annotated[list[str] | None, {"minItems": 1, "maxItems": 100}, "Resolve distinct local IDs in request order across the whole function. Keep offset and count at defaults. Check missing and ambiguous IDs before editing."] = None,
+    names_only: Annotated[bool, "Return only local_id, name and visible for fast name verification. With local_ids omit offset and count."] = False,
+    verify_names: Annotated[dict[str, str] | None, "Map 1..100 local IDs to expected user names instead of local_ids or paging. Count visible saved matches by storage. Return only mismatches, missing and ambiguous IDs."] = None,
+    compact: Annotated[bool, "Return columns and rows instead of locals. Null cells denote absent fields. Supports paging, names_only and local_ids. Incompatible with verify_names."] = False,
 ) -> dict:
     """List locals and arguments from a fresh Hex-Rays decompilation.
+
+    Omit offset and count with local_ids (1..100). Use names_only for compact readback.
 
     Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.
     name_source is user (saved override or explicit prototype), default (automatic placeholder)
     or derived (e.g. frame or callee hint). name_storage identifies a saved lvar or prototype.
     Use argument to distinguish parameters from locals even when their names look like aN.
     """
+    if type(compact) is not bool or (compact and verify_names is not None):
+        raise IDAError("compact requires a boolean and cannot be combined with verify_names")
+    if verify_names is not None:
+        if (not isinstance(verify_names, dict) or not 1 <= len(verify_names) <= 100
+                or local_ids is not None or names_only or offset != 0 or count != 100
+                or any(not isinstance(v, str) or not v.strip() for v in verify_names.values())):
+            raise IDAError("Use verify_names alone with 1..100 local IDs and nonempty names")
+        local_ids = list(verify_names)
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
     if local_ids is not None:
@@ -610,7 +623,6 @@ def list_locals(
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
     from .local_names import name_info
-    origins = name_info(cf)
     vars_ = cf.get_lvars()
     end = min(len(vars_), offset + count)
     positions = range(offset, end)
@@ -621,17 +633,52 @@ def list_locals(
             key = local_id(cf.entry_ea, var)
             if key in matches:
                 matches[key].append(i)
-        positions = [indices[0] for indices in matches.values() if len(indices) == 1]
+        resolved = {indices[0]: k for k, indices in matches.items() if len(indices) == 1}
+        positions = list(resolved)
         diagnostics = dict(missing=[k for k, indices in matches.items() if not indices],
                            ambiguous=[k for k, indices in matches.items() if len(indices) > 1])
         end = len(vars_)
+    origins = None if names_only else name_info(cf, positions=positions)
     rows = []
-    visible = {item.cexpr.v.idx for item in cf.treeitems if item.op == ida_hexrays.cot_var}
-    for i in positions:
+    pending = set()
+    for index, i in enumerate(positions):
         var = vars_[i]
-        rows.append(dict(_local_row(cf.entry_ea, var), **origins[i], position=i, visible=bool(var.is_arg_var or i in visible)))
-    return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
-            "next_offset": end if end < len(vars_) else None, **diagnostics}
+        if not var.is_arg_var:
+            pending.add(i)
+        if verify_names is not None:
+            rows.append(dict(local_id=resolved[i], name=var.name, **origins[index]))
+        elif names_only:
+            key = resolved[i] if local_ids is not None else local_id(cf.entry_ea, var)
+            rows.append(dict(local_id=key, name=var.name))
+        else:
+            rows.append(dict(_local_row(cf.entry_ea, var), **origins[index], position=i))
+    # Arguments are always visible. Stop walking a large ctree once all
+    # requested non-arguments have a use, including on an ID-only lookup.
+    if pending:
+        for item in cf.treeitems:
+            if item.op == ida_hexrays.cot_var:
+                pending.discard(item.cexpr.v.idx)
+                if not pending:
+                    break
+    for i, row in zip(positions, rows):
+        row["visible"] = i not in pending
+    if verify_names is not None:
+        storage, mismatches = {}, []
+        for row in rows:
+            kind = row.get("name_storage")
+            if (row["visible"] and kind in ("lvar", "prototype") and row["name_source"] == "user"
+                    and row["name"] == verify_names[row["local_id"]]):
+                storage[kind] = storage.get(kind, 0) + 1
+            else:
+                mismatches.append(row)
+        return dict(addr=hex(cf.entry_ea), total=len(verify_names), verified=sum(storage.values()),
+                    storage=storage, mismatches=mismatches, **diagnostics)
+    result = dict(addr=hex(cf.entry_ea), total=len(vars_),
+                  next_offset=end if end < len(vars_) else None, **diagnostics)
+    if compact:
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        return dict(result, columns=columns, rows=[[row.get(k) for k in columns] for row in rows])
+    return dict(result, locals=rows)
 
 
 def _stack_use_page(cf, location, offset, limit, summarize=False, *, detailed=False):
@@ -958,6 +1005,16 @@ def _local_plan(edits):
         return None
 
 
+def _saved_local_index(previous):
+    # Keep the owning user vector alive in the caller. A definition can
+    # cover several storage locations, so compare full locators in its bucket.
+    by_definition = {}
+    for entry in previous.lvvec:
+        locator = entry.ll
+        by_definition.setdefault(locator.defea, []).append(locator)
+    return by_definition
+
+
 def _plan_function_locals(ea, edits):
     check_type_budget(ea)
     cf = decompile_checked(ea, fresh=True)
@@ -978,6 +1035,7 @@ def _plan_function_locals(ea, edits):
                     return None
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
+    by_definition = _saved_local_index(previous)
     plan = {}
     for edit in edits:
         check_type_budget()
@@ -991,7 +1049,8 @@ def _plan_function_locals(ea, edits):
         saved = ida_hexrays.lvar_saved_info_t()
         saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
         saved.type = tif
-        if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
+        prior = by_definition.get(var.defea, ())
+        if len(prior) > 1 and sum(loc.compare(saved.ll) == 0 for loc in prior) > 1:
             return None
         plan[key] = (var.name, saved)
     return ea, plan, bindings, _overlap_ids(ea, cf)
@@ -1011,6 +1070,8 @@ def _binding_change_reason(before, after):
             detail = ", ".join(changes)
             if changes in (["name"], ["name", "explicit name"]):
                 detail += f" {old[1][:48]!r} -> {new[1][:48]!r}"
+            if changes == ["name"] and len(old) == 6 and not old[5]:
+                detail += ". Generated name drift. Verify this local ID and assign an explicit name before retrying"
             return f"{key} changed {detail}"
     added = next((key for key in after if key not in before), None)
     return f"added {added}" if added is not None else "selected slots changed"
@@ -1157,12 +1218,14 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
                    and sum(v.location.compare(var.location) == 0 for v in cf.get_lvars()) == 1)
     resize = None
     padding = None
+    frame_widths = None
     if resize_allowed and single_slot and 0 < tif.get_size() < var.width:
         func = ida_funcs.get_func(ea)
         off = var.get_stkoff() - cf.get_stkoff_delta()
         frame = ida_typeinf.tinfo_t()
-        if (0 <= off and off + var.width <= func.frsize and ida_frame.get_func_frame(frame, func)
-                and any(m.offset == off * 8 and m.size == var.width * 8 for m in frame.iter_udt())
+        if 0 <= off and off + var.width <= func.frsize and ida_frame.get_func_frame(frame, func):
+            frame_widths = {m.size for m in frame.iter_udt() if m.offset == off * 8}
+        if (frame_widths and var.width * 8 in frame_widths
                 and not any(v.is_stk_var() and v.get_stkoff() != var.get_stkoff()
                             and v.get_stkoff() < var.get_stkoff() + var.width
                             and v.get_stkoff() + v.width > var.get_stkoff() for v in cf.get_lvars())):
@@ -1181,13 +1244,26 @@ def _apply_local_type(ea, edit, cf, var, tif, *, resize_allowed, verified=None):
 
     if narrow_bytes:
         gap_size = edit["stack_tail_gap"]
-        if (type(gap_size) is not int or gap_size <= 0 or resize is None
-                or edit.get("expected_type") != str(var.type())
-                or not byte_array(tif) or not byte_array(var.type())
-                or var.width - tif.get_size() != gap_size or resize + var.width > fence
+        if type(gap_size) is not int or gap_size <= 0:
+            raise ValueError("stack_tail_gap requires a positive integer byte count")
+        if edit.get("expected_type") != str(var.type()) or not byte_array(tif) or not byte_array(var.type()):
+            raise ValueError("stack_tail_gap requires expected_type and two byte array types")
+        if var.width - tif.get_size() != gap_size:
+            raise ValueError(f"stack_tail_gap={gap_size} does not match the size change "
+                             f"from {var.width} to {tif.get_size()} bytes")
+        if frame_widths is not None and var.width * 8 not in frame_widths:
+            def describe_width(bits):
+                if bits % 8:
+                    return f"{bits} bits"
+                return "1 byte" if bits == 8 else f"{bits // 8} bytes"
+
+            observed = ", ".join(map(describe_width, sorted(frame_widths))) or "no member"
+            raise ValueError(f"stack_tail_gap requires a matching frame member at {off:#x}. "
+                             f"Hex-Rays local spans {var.width} bytes. Frame reports {observed}")
+        if (resize is None or resize + var.width > fence
                 or not any(m.offset == resize * 8 and byte_array(m.type) and m.size == var.width * 8
                            for m in frame.iter_udt())):
-            raise ValueError("stack_tail_gap requires expected_type and the exact unused tail size of an isolated stack byte array")
+            raise ValueError("stack_tail_gap requires an isolated stack byte array with no overlapping locals")
         for site in idautils.FuncItems(ea):
             flags = ida_bytes.get_flags(site)
             ins = ida_ua.insn_t()
@@ -1965,11 +2041,27 @@ def _set_stack_type(edit):
         return dict(result, error="kind=stack requires addr, name and ty")
     if {"variable", "local_id", "position", "register", "stack_offset", "definition"}.intersection(edit):
         return dict(result, error="Do not mix frame member name with kind=local selectors")
-    func = idaapi.get_func(parse_address(edit["addr"]))
-    if not func:
-        return dict(result, error="No function found")
+    addr = parse_address(edit["addr"])
+    func = None
+    if (hasattr(ida_funcs, "get_func_entry_info") and hasattr(ida_frame, "get_func_frame_ea")
+            and hasattr(ida_frame, "set_frame_member_type_ea")):
+        info = ida_funcs.func_entry_info_t()
+        if not ida_funcs.get_func_entry_info(info, addr):
+            return dict(result, error="No function found")
+        entry, locals_size = info.start_ea, info.get_frsize()
+    else:
+        func = idaapi.get_func(addr)
+        if not func:
+            return dict(result, error="No function found")
+        entry, locals_size = func.start_ea, func.frsize
+
+    def read_frame(frame):
+        if hasattr(ida_frame, "get_func_frame_ea"):
+            return ida_frame.get_func_frame_ea(frame, entry)
+        return ida_frame.get_func_frame(frame, func)
+
     frame = ida_typeinf.tinfo_t()
-    if not ida_frame.get_func_frame(frame, func):
+    if not read_frame(frame):
         return dict(result, error="No frame")
     idx, member = compat.tinfo_get_udm(frame, name)
     if idx < 0 or not member:
@@ -1988,11 +2080,39 @@ def _set_stack_type(edit):
     if tif.is_func() or not 0 < size < 0x40000000:
         return dict(result, error="Expected a fixed-size frame member type")
     result.update(requested_type=str(tif), requested_size=size, resize=size != width)
+    if size > width:
+        # A local declaration may be wider than its physical frame member.
+        # Limit the physical edit to unoccupied bytes in the same frame area.
+        end = frame.get_size()
+        if offset < locals_size:
+            end = min(end, locals_size)
+        for other in frame.iter_udt():
+            if other.offset > member.offset and not other.is_gap():
+                end = min(end, other.offset // 8)
+        result.update(frame_limit=end, available_size=end - offset)
+        if offset + size > end:
+            return dict(result, error=f"Requested {size} bytes cross the frame boundary "
+                        f"at {end:#x}. Only {end - offset} bytes available at {offset:#x}.")
     if edit.get("preview"):
         return dict(result, ok=True, preview=True)
-    if not ida_frame.set_frame_member_type(func, offset, tif):
+    if hasattr(ida_frame, "set_frame_member_type_ea"):
+        applied = ida_frame.set_frame_member_type_ea(entry, offset, tif)
+    else:
+        applied = ida_frame.set_frame_member_type(func, offset, tif)
+    if not applied:
         return dict(result, error="Failed to set type")
-    return dict(result, ok=True, applied=True, error=None)
+    result["applied"] = True
+    result["verified"] = False
+    current = ida_typeinf.tinfo_t()
+    if not read_frame(current):
+        return dict(result, error="Frame changed but readback failed. Refresh stack_frame.")
+    idx, observed = compat.tinfo_get_udm(current, name)
+    if idx < 0 or not observed or observed.offset != offset * 8:
+        return dict(result, error="Frame member changed identity. Refresh stack_frame.")
+    result.update(stored_type=str(observed.type), stored_size=observed.size // 8)
+    if observed.size != size * 8 or not observed.type.equals_to(tif):
+        return dict(result, error="Stored frame type or size differs from the request. Refresh stack_frame.")
+    return dict(result, ok=True, verified=True, error=None)
 
 
 def _callback_field_type(declaration, parsed):
@@ -2130,7 +2250,7 @@ def _apply_global_tinfo(ea, tif):
     return applied, reference_slot
 
 
-def _global_resize_preview(ea, tif, offset):
+def _global_resize_preview(ea, tif, offset, *, compact_refs=False):
     """Describe the metadata in the old and proposed extents without applying a type."""
 
     size = tif.get_size()
@@ -2160,8 +2280,12 @@ def _global_resize_preview(ea, tif, offset):
                         if (s := node.supstr(index))]
         else:
             comments = []
-        incoming = [{"from": hex(x.frm), "type": x.type} for x in idautils.XrefsTo(pos)]
-        outgoing = [{"to": hex(x.to), "type": x.type} for x in idautils.XrefsFrom(pos)]
+        if compact_refs:
+            incoming = [[hex(x.frm), x.type] for x in idautils.XrefsTo(pos)]
+            outgoing = [[hex(x.to), x.type] for x in idautils.XrefsFrom(pos)]
+        else:
+            incoming = [{"from": hex(x.frm), "type": x.type} for x in idautils.XrefsTo(pos)]
+            outgoing = [{"to": hex(x.to), "type": x.type} for x in idautils.XrefsFrom(pos)]
         if not (ida_bytes.is_head(flags) or label or comments or incoming or outgoing):
             continue
         row = {"addr": hex(pos), "item_head": hex(head), "item_size": ida_bytes.get_item_size(head)}
@@ -2181,9 +2305,9 @@ def _global_resize_preview(ea, tif, offset):
         if comments:
             row["comments"] = comments
         if incoming:
-            row["incoming"] = incoming
+            row["incoming_pairs" if compact_refs else "incoming"] = incoming
         if outgoing:
-            row["outgoing"] = outgoing
+            row["outgoing_pairs" if compact_refs else "outgoing"] = outgoing
         if ea < pos < ea + size:
             row["proposed_item_head"] = hex(ea)
             if outgoing and pos == head:
@@ -2507,11 +2631,12 @@ def _compare_local_names(before):
 @guard_records
 def set_type(edits: list[TypeEdit] | TypeEdit,
              atomic_calls: Annotated[bool, "Apply all call-site types before verifying any caller; roll back the entire group on failure"] = False,
-             timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120) -> list[dict]:
+             timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900). Set explicitly for large jobs."] = 120,
+             compact_refs: Annotated[bool, "Only with kind=global and preview=true on every edit. Returns incoming_pairs and outgoing_pairs as [hex address, reference type] rows."] = False) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.
 
     For callback fields, include parameter names in the function pointer type and inspect changes in preview.
-    Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.
+    Use kind=stack with addr, name from stack_frame and ty. preview=true reports current and requested frame member types without writing. Growth checks the next frame boundary. Apply verifies stored type and size.
     Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). A unique local_id with a stale variable name and no other location selectors also returns observed_name and rejects the edit. These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.
     For globals expected_size checks the proposed type in bytes. Optional expected_type checks the current stored type exactly (empty string for no stored type). Preview returns current_type, requested_type and, for supplied guards, type_matches and size_matches without writing. Either mismatch blocks application.
     Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They
@@ -2540,6 +2665,10 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
         return {"ty": s.strip()}
 
     edits = normalize_dict_list(edits, parse_addr_type)
+    if type(compact_refs) is not bool or (compact_refs and (
+            atomic_calls or not edits or any(e.get("kind") != "global" or e.get("preview") is not True
+                                             or e.get("clear") or e.get("preserve_locals") for e in edits))):
+        raise IDAError("compact_refs requires global previews only")
     if any("stack_tail_gap" in e and not _is_local_edit(e) for e in edits):
         return [dict(edit=e, ok=False, applied=False, error="stack_tail_gap requires local edits") for e in edits]
     if any(type(e.get("preview", False)) is not bool for e in edits):
@@ -2638,7 +2767,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
             else:
                 row["undo_token"] = state["undo_token"]
         return rows
-    return _edit_types(edits)
+    return _edit_types(edits, compact_refs=True) if compact_refs else _edit_types(edits)
 
 
 def _bind_local_edits(edits, baselines):
@@ -2690,7 +2819,7 @@ def _bind_local_edits(edits, baselines):
     return bound
 
 
-def _edit_types(edits, *, in_transaction=False, results=None):
+def _edit_types(edits, *, in_transaction=False, results=None, compact_refs=False):
     if results is None:
         results = []
     baselines = {}
@@ -2931,7 +3060,7 @@ def _edit_types(edits, *, in_transaction=False, results=None):
                                   "Changing the array can detach elements or replace their types. "
                                   "Preview define_records before rebuilding the layout.")
                 if edit.get("preview"):
-                    preview = _global_resize_preview(ea, tif, edit.get("offset", 0))
+                    preview = _global_resize_preview(ea, tif, edit.get("offset", 0), compact_refs=compact_refs)
                     if "expected_size" in edit:
                         preview.update(expected_size=edit["expected_size"], size_matches=not mismatch)
                         if mismatch:

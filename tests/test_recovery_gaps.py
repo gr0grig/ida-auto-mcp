@@ -458,6 +458,32 @@ ida_bytes.patch_bytes(p,{bytes(data)!r})""")
             assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
             c.python(f"assert not ida_nalt.has_ti({ea + offsets[0][0]})")
         c.python(f"assert ida_name.set_name({ea + 40},'keptEntries')")
+        c.python(f"""
+p = {ea}
+assert ida_bytes.create_dword(p, 4)
+assert ida_bytes.create_dword(p+4, 4)
+assert ida_bytes.create_word(p+8, 2)
+assert ida_bytes.set_cmt(p+4, 'loader comment', False)
+assert ida_name.set_name(p+8, 'keptVersion')
+""")
+        labels = dict(directory="exports", export_fields=True)
+        preview = c.call("pe_metadata", **labels)
+        fields = preview["rows"][0]["plan"]
+        assert fields[hex(ea+4)]["label"] == "peExportTimeDateStamp"
+        assert "label" not in fields[hex(ea+8)] and "label" not in fields[hex(ea+40)]
+        assert "skipped" in fields[hex(ea+10)]
+        assert fields[hex(ea+48)]["label"] == "peExportNamePointerTable"
+        result = c.call("pe_metadata", **labels, preview=False)
+        assert result["applied"], result
+        c.python(f"""
+assert ida_name.get_ea_name({ea+4}) == "peExportTimeDateStamp"
+assert ida_bytes.get_cmt({ea+4}, False) == "loader comment"
+assert ida_name.get_ea_name({ea+8}) == "keptVersion"
+assert ida_name.get_ea_name({ea+40}) == "keptEntries"
+""")
+        assert not c.call("pe_metadata", **labels, preview=False)["applied"]
+        assert c.call("undo_annotations", undo_token=result["undo_token"])["rolled_back"]
+        c.python(f"assert ida_name.get_ea_name({ea+4}) != 'peExportTimeDateStamp'")
         plan = c.call("pe_metadata", directory="exports", materialize=True)["rows"][0]["plan"]
         assert "array" not in plan[hex(ea + 40)]
         c.python(f"ida_bytes.patch_word({ea + 56},12)")
@@ -793,6 +819,8 @@ print([(m.offset//8,m.size//8,m.name,m.is_gap()) for m in t.iter_udt() if m.offs
         for changes in (dict(stack_tail_gap=31), dict(expected_type="int"), dict(ty="int[64]")):
             item, = c.call("set_type", edits=[dict(edit, **changes)])
             assert not item["ok"] and frame() == before, item
+            if "stack_tail_gap" in changes:
+                assert "stack_tail_gap=31" in item["error"] and "288 to 256 bytes" in item["error"]
         preview, = c.call("set_type", edits=[dict(edit, preview=True)])
         assert preview["ok"] and preview["rolled_back"] and frame() == before, preview
         result, = c.call("set_type", edits=[edit])
@@ -938,6 +966,9 @@ for entry in [{','.join(map(str,entries))}]:
                 assert "zero_paths" not in result, (name, result)
         other = c.call("register_evidence", addrs=entries[0], conditions=sites[:2], conditions_only=True)
         assert other["unmatched"] == sites[1:2]
+        repeated = c.call("register_evidence", addrs=entries[0], conditions=sites[:2] * 4,
+                          conditions_only=True)
+        assert repeated == other
 
 
 def test_narrow_stack_header_requires_explicit_gap(build, tmp_path):

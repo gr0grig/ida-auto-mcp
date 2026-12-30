@@ -774,14 +774,22 @@ cf.save_user_numforms(); h.mark_cfunc_dirty({addr}); print(hex(sw.ea))
         assert set(cases) == set(range(65, 70))
         assert cases[65]["label"] == "Preview65" and cases[65]["residual_bits"] == "0x0"
         assert int(cases[66]["residual_bits"], 16) != 0
+        assert sum(preview["label_counts"].values()) == 3
         assert [(r.get("value"), r["target"]) for r in preview["before"]] == [
             (r.get("value"), r["target"]) for r in preview["cases"]]
         assert c.code("integer_codes") == before
 
         args = dict(addr=site, enum_name="PreviewCases", compact=True)
+        digest = c.call("preview_switch_enum", **args, include_digest=True)["preview_digest"]
+        with pytest.raises(AssertionError, match="Unmatched cases"):
+            c.call("apply_switch_enum", **args, require_exact=True, expected_digest=digest)
+        assert c.code("integer_codes") == before
         short = c.call("preview_switch_enum", **args)
         assert c.code("integer_codes") == before
         assert short["columns"] == ["value", "target", "before", "label", "residual_bits"]
+        assert short["label_counts"] == preview["label_counts"]
+        changed = c.call("preview_switch_enum", **args, changes_only=True)
+        assert changed["label_counts"] == short["label_counts"]
         assert short["rows"] == [
             [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
             for old, new in zip(preview["before"], preview["cases"])
@@ -927,6 +935,14 @@ print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
         c.call("apply_switch_enum", **items[1])
         before = c.code("two_codes")
         assert "NextA" in before and "FirstA" not in before
+        wrong = dict(items[1], addr=c.exports["two_codes"])
+        assert wrong["addr"] not in (first, second)
+        for tool in ("preview_switch_enum", "apply_switch_enum"):
+            with pytest.raises(AssertionError, match="No pseudocode switch") as failure:
+                c.call(tool, items=[items[0], wrong])
+            message = str(failure.value).split("Other unique switch addresses in this function: ")[1]
+            assert message.startswith(second)
+            assert c.code("two_codes") == before
         single = [c.call("preview_switch_enum", **item, compact=True) for item in items]
         opts = dict(items=items, compact=True, timeout_sec=60)
         assert c.call("preview_switch_enum", **opts)["results"] == single
@@ -947,8 +963,8 @@ print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
 from ida_auto_mcp.ida_mcp import api_annotations as ann
 ann._orig_cases = ann._switch_cases
 ann._visits = 0
-def drift(sw, enum_type=None):
-    rows = ann._orig_cases(sw, enum_type)
+def drift(sw, enum_type=None, member_values=None):
+    rows = ann._orig_cases(sw, enum_type, member_values)
     if enum_type is not None:
         ann._visits += 1
         if ann._visits == 2:
@@ -985,7 +1001,21 @@ print(*(hex(i.ea) for i in cf.treeitems if i.op==h.cit_switch))
         items = [dict(addr=site, enum_name="DigestCodes") for site in sites]
         c.call("apply_switch_enum", **items[1])
         original = c.code("two_codes")
-        preview = c.call("preview_switch_enum", items=items, include_digest=True)
+        c.python("""
+from ida_auto_mcp.ida_mcp import api_annotations as ann
+ann._orig_cases = ann._switch_cases
+ann._cached_members = []
+def track(sw, enum_type=None, member_values=None):
+    if enum_type is not None:
+        ann._cached_members.append(sorted(member_values))
+    return ann._orig_cases(sw, enum_type, member_values)
+ann._switch_cases = track
+""")
+        try:
+            preview = c.call("preview_switch_enum", items=items, include_digest=True)
+            assert c.python("from ida_auto_mcp.ida_mcp import api_annotations as ann; print(ann._cached_members)") == "[[], ['DigA', 'DigB']]"
+        finally:
+            c.python("from ida_auto_mcp.ida_mcp import api_annotations as ann; ann._switch_cases = ann._orig_cases")
         digest = preview["preview_digest"]
         assert len(digest) == 64
         short = c.call("preview_switch_enum", items=items, compact=True, changes_only=True,
@@ -1060,6 +1090,10 @@ def test_constant_inspect_rejects_mixed_function_entries(build):
         reply = c.server.router.route_request("tools/call", {"name": "set_pseudocode_constant",
             "arguments": dict(addr=sites, action="inspect", instance_id=c.instance)})
         assert reply["isError"] and "one function" in str(reply), reply
+        assert "addr[1]" in str(reply) and all(site in str(reply) for site in sites)
+        reply = c.server.router.route_request("tools/call", {"name": "set_pseudocode_constant",
+            "arguments": dict(addr=[sites[0], sites[0], sites[1]], instance_id=c.instance)})
+        assert reply["isError"] and "addr[1] duplicates addr[0]" in str(reply), reply
 
 
 def test_indexed_byte_selector_domain(build):

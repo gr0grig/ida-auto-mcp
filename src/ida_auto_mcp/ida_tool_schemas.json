@@ -689,6 +689,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900) for inference and application"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Share equal prototypes across successful rows. Null applied means no edit. Optional trailing result_expression and result_details preserve differences. Failures retain full details. Not for force_abi."
         }
       },
       "required": [
@@ -873,6 +877,10 @@
             }
           ],
           "description": "Use preview_digest from preview_switch_enum. Restore original formats on a mismatch. On success return verified counts instead of repeated cases."
+        },
+        "require_exact": {
+          "type": "boolean",
+          "description": "Require a single matching enum member per non-default case at selector width. Reject composites, numeric labels, aliased keys and indexed selector range conflicts. Restore the whole batch on failure."
         }
       },
       "required": []
@@ -1778,6 +1786,14 @@
         "include_local_ids": {
           "type": "boolean",
           "description": "Add local_id to local_name and argument_name findings for guarded rename, set_type and review_batch. Keep unchanged while paging."
+        },
+        "include_batch_groups": {
+          "type": "boolean",
+          "description": "With include_reviewed, return review_batch groups for visible reopened function rows with unchanged saved evidence, notes and links. Inspect before use. Send at most 100 groups per batch."
+        },
+        "trace_warnings": {
+          "type": "boolean",
+          "description": "With kinds=warning, include warning_trace per function before filtering. Each pass lists native [hex site, ID] pairs or null for missing ctree. Use verify_stability=true for two passes."
         }
       },
       "required": []
@@ -1860,6 +1876,18 @@
         "functions_skipped": {
           "type": "integer"
         },
+        "batch_groups": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "warning_trace": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "library_local_names": {
           "type": "object",
           "additionalProperties": {
@@ -1901,6 +1929,13 @@
             }
           ],
           "description": "Inclusive address for the next executable segment page"
+        },
+        "switch_table_counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Subset of visible global_auto_name findings by PE jump table status. Included in the original counts."
         },
         "data_items_scanned": {
           "type": "integer",
@@ -2007,6 +2042,17 @@
                     "type": "integer",
                     "description": "Exact number of distinct case values without a symbolic label on an enum switch. Evidence lists at most 12 examples."
                   },
+                  "selector_counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    },
+                    "description": "Stored bytes by direct case range and exact byte-enum membership. Counts include duplicates and do not imply reachability."
+                  },
+                  "switch_table": {
+                    "type": "string",
+                    "description": "PE RVA table cross-check for jpt names. Counts distinct targets, not input reachability."
+                  },
                   "callback_stub": {
                     "type": "object",
                     "properties": {
@@ -2041,6 +2087,9 @@
                     "type": "string"
                   },
                   "review_state": {
+                    "type": "string"
+                  },
+                  "failed_function": {
                     "type": "string"
                   },
                   "review_note": {
@@ -2597,6 +2646,10 @@
         "include_total": {
           "type": "boolean",
           "description": "Compute total instruction count (default: false)"
+        },
+        "include_comments": {
+          "type": "boolean",
+          "description": "Add comments keyed by hex address for this page only. Preserve complete stored line and repeatable comments, including newlines."
         }
       },
       "required": [
@@ -4664,7 +4717,7 @@
   },
   {
     "name": "list_locals",
-    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.\n    name_source is user (saved override or explicit prototype), default (automatic placeholder)\n    or derived (e.g. frame or callee hint). name_storage identifies a saved lvar or prototype.\n    Use argument to distinguish parameters from locals even when their names look like aN.",
+    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Omit offset and count with local_ids (1..100). Use names_only for compact readback.\n\n    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.\n    name_source is user (saved override or explicit prototype), default (automatic placeholder)\n    or derived (e.g. frame or callee hint). name_storage identifies a saved lvar or prototype.\n    Use argument to distinguish parameters from locals even when their names look like aN.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4699,6 +4752,28 @@
           "minItems": 1,
           "maxItems": 100,
           "description": "Resolve distinct local IDs in request order across the whole function. Keep offset and count at defaults. Check missing and ambiguous IDs before editing."
+        },
+        "names_only": {
+          "type": "boolean",
+          "description": "Return only local_id, name and visible for fast name verification. With local_ids omit offset and count."
+        },
+        "verify_names": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Map 1..100 local IDs to expected user names instead of local_ids or paging. Count visible saved matches by storage. Return only mismatches, missing and ambiguous IDs."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Return columns and rows instead of locals. Null cells denote absent fields. Supports paging, names_only and local_ids. Incompatible with verify_names."
         }
       },
       "required": [
@@ -5100,13 +5175,13 @@
   },
   {
     "name": "operand_offset",
-    "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Offset preview restores the old format. Enum preview validates exact immediate values without writing.\n    Enum apply verifies labels and references under one undo point.",
+    "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Offset preview restores the old format. Enum preview validates exact immediate values without writing.\n    Enum apply verifies labels and references under one undo point.\n    Conflicting RVA previews return blocked with missing and extra target counts and up to eight examples each.\n    format_diff gives [actual, expected] pairs or false for missing offset/refinfo.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "addr": {
           "type": "string",
-          "description": "Exact instruction address unless using enum_items"
+          "description": "Instruction address, or exact DWORD item head for RVA arrays. Omit for enum_items."
         },
         "operand": {
           "type": "integer",
@@ -5114,11 +5189,11 @@
         },
         "action": {
           "type": "string",
-          "description": "inspect, preview or apply"
+          "description": "inspect, preview or apply for instructions. preview_rva or apply_rva for a little-endian DWORD array using only addr and target function entry."
         },
         "target": {
           "type": "string",
-          "description": "Offset reference target address"
+          "description": "Offset reference target address or destination function entry for RVA arrays"
         },
         "delta": {
           "type": "integer",
@@ -5173,7 +5248,7 @@
   },
   {
     "name": "operation_status",
-    "description": "List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. recent_type_operations contains up to eight protected edit outcomes by operation_id, including late rollbacks. last_integrity_failure records the last interrupted integrity check with unresolved changes in this worker. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang.",
+    "description": "List running and queued MCP operations without waiting on the GUI. Times are seconds since submission and the last progress checkpoint. main_thread reports dispatcher/timer responsiveness independently of progress. last_save reports the latest idb_save outcome by operation_id (interrupted means unknown). recent_type_operations contains up to eight protected edit outcomes by operation_id, including late rollbacks. last_integrity_failure records the last interrupted integrity check with unresolved changes in this worker. An idle dispatcher with an old heartbeat is reported as idle. During work no response for a second can indicate a busy native call or a modal dialog and does not prove a hang.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -5417,6 +5492,24 @@
         },
         "materialize": {
           "type": "boolean"
+        },
+        "align_padding": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Separate pdata mode. Supply 1..100 data heads for original INT3 padding before a 16-byte aligned function. If followed by an aligned ten-byte NOP after six INT3 bytes, preserve that final block as data and NOP. Preview by default. Apply as one undoable edit. Omit start, count and materialize."
+        },
+        "export_fields": {
+          "type": "boolean",
+          "description": "Only with exports and materialize=false. Label existing separate PE export fields and linked tables by role, preserving typed layout and user names."
         }
       },
       "required": []
@@ -5444,7 +5537,7 @@
   },
   {
     "name": "preview_switch_enum",
-    "description": "Preview switch case labels and targets, including explicit defaults. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function.",
+    "description": "Preview switch labels and targets including defaults. selector_range identifies byte indices outside the recorded jump table. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6089,7 +6182,7 @@
               "type": "null"
             }
           ],
-          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."
+          "description": "Up to 100 x86 compare/test, low-bit AND or conditional branch sites. Repeated sites appear once. For deduplicated evidence, occurrences gives original totals by field. Check earlier identical comparisons and writes on every incoming path. For x64 zero tests, zero_paths traces clears, copies and zero edges. When calls are listed verify the Win64 preservation assumption. This does not change the comparison status. For low-bit AND masks, bounded_mask reports direct unsigned guards on all known incoming edges. At x64 CMOVB, bounded_subtraction identifies an unsigned lower bound that makes the subtraction smaller than UINT64_MAX."
         },
         "caller_limit": {
           "type": "integer",
@@ -6165,7 +6258,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. compact_locals=true omits ordinary verified local successes only. local_omitted counts them. Retained local rows include zero-based index, failures, prototype details, clears and adjusted names. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
+    "description": "Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. compact_data=true omits only exact global renames verified at batch end. data_omitted counts them. Retained data rows include zero-based index. compact_locals=true omits ordinary verified local successes only. local_omitted counts them. Retained local rows include zero-based index, failures, prototype details, clears and adjusted names. Local-only batches allow 20000 entries with a single settings write and fresh verification per function. For locals, old accepts a current name or local_id from list_locals. Pass expected_local_id with a name to reject a reassigned binding after retyping or decompilation. For a local without a stored name, old also accepts {position, expected_type} with an exact type match. A stale vN is only a candidate hint. Check name_source and argument before retrying. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. A batch can target each local only once. The first valid selector wins across names, IDs and positions. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. Hidden temporaries are rejected individually. Other verified edits survive a failed name. For arguments, check prototype_synced and review prototype_edit before applying it with set_type. suffix_conflicts adds _2, _3 etc. clear_stale clears colliding dormant overrides and permits moving an unused colliding stack name to a reported frame_rename.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6393,6 +6486,28 @@
                       "new": {
                         "type": "string",
                         "description": "New variable name"
+                      },
+                      "expected_offset": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "integer"
+                          }
+                        ],
+                        "description": "Require this byte offset from stack_frame, decimal or 0x hex"
+                      },
+                      "expected_size": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "integer"
+                          }
+                        ],
+                        "description": "Require this byte size from stack_frame, decimal or 0x hex"
                       }
                     },
                     "required": [
@@ -6417,6 +6532,28 @@
                     "new": {
                       "type": "string",
                       "description": "New variable name"
+                    },
+                    "expected_offset": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ],
+                      "description": "Require this byte offset from stack_frame, decimal or 0x hex"
+                    },
+                    "expected_size": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ],
+                      "description": "Require this byte size from stack_frame, decimal or 0x hex"
                     }
                   },
                   "required": [
@@ -6447,6 +6584,9 @@
           "description": "IDA execution budget in seconds (1..900). Set explicitly for large jobs."
         },
         "compact_locals": {
+          "type": "boolean"
+        },
+        "compact_data": {
           "type": "boolean"
         }
       },
@@ -6549,7 +6689,7 @@
   },
   {
     "name": "repair_status",
-    "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. Optional site_warnings lists Hex-Rays warnings at saved addresses even when the repair is active. Requires the plugin after reopening. Does not rewrite the saved records.",
+    "description": "Check IDB-local Hex-Rays repairs against fresh trees. Report active and inactive sites, stale bytes, missing type or operand evidence and stored size. site_warnings preserves native warnings at repair sites. unverified_switch_context lists legacy nested loops without saved selector metadata. unused_stack_inputs identifies ESP locals without remaining tree uses after verified stack address repairs. Requires the plugin after reopening. Does not rewrite the saved records.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6565,6 +6705,9 @@
               }
             }
           ]
+        },
+        "timeout_sec": {
+          "type": "integer"
         }
       },
       "required": [
@@ -6602,7 +6745,7 @@
   },
   {
     "name": "review_batch",
-    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Omitted related_addrs retain saved links, [] clears them. Invalid requests abort before writing.",
+    "description": "Revalidate by function and save in one write. Use function_items to avoid repeated decompilation across pages of one function. Returns saved count and indexed decisions. partial=true includes current evidence for stale entries unless summary_only=true. Omitted related_addrs retain links, [] clears them. Use forget alone. Invalid requests abort before writing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6635,12 +6778,12 @@
             }
           ],
           "minItems": 1,
-          "maxItems": 100,
-          "description": "Revalidate IDs with saved notes. May follow items in one call (100 rows total, exact ID matches in mixed mode)."
+          "maxItems": 500,
+          "description": "Revalidate 1..500 IDs with saved notes. With items, 100 rows total and exact ID matches."
         },
         "partial": {
           "type": "boolean",
-          "description": "Skip stale, ambiguous or duplicate findings and save valid rows. Default is atomic."
+          "description": "Skip stale, ambiguous, duplicate or uninspectable findings and save valid rows. Default is atomic."
         },
         "verbose": {
           "type": "boolean",
@@ -6704,11 +6847,63 @@
           ],
           "minItems": 1,
           "maxItems": 100,
-          "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. For repeated evidence use {function,rule,match:[subject,evidence],rows} with [ea,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Each row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. No note_prefix on IDs. 500 rows total, flat indexes."
+          "description": "Use alone for 1..100 groups. {function,rule,rows} takes [ea,subject,evidence,note] rows. Only this form allows evidence_wrap:[prefix,suffix] (up to 1024 chars each) to match prefix + nonblank evidence + suffix literally. For repeated evidence use {function,rule,match:[subject,evidence],rows} with [ea,note] rows. For identical findings across functions use {site:[ea,subject,evidence],rule,rows} with [function,note] rows. Each row may append related_addrs. Exact entries, empty subject if absent. Optional group note_prefix (1..1024 chars) precedes each required note literally. Mix in {function,rule,review_ids} to recheck exact saved findings with their original notes and links. Or pass batch_group from review_finding list to recheck one exact page. Changed pages abort the batch. No note_prefix on IDs or pages. 500 rows total, flat indexes."
         },
         "summary_only": {
           "type": "boolean",
           "description": "Return totals and skipped_indices grouped by reason instead of reviews. No IDs or evidence. Validation is unchanged. Incompatible with verbose and failures_only."
+        },
+        "shared_related_addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One nonempty evidence address list for all fresh rows. Replaces their links. No per-row lists. Saved IDs in reconfirm or groups retain their own links."
+        },
+        "extend_related_addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With reconfirm alone, atomically add 1..100 addresses to all IDs or map addresses to distinct zero-based indices covering all IDs. Verifies and retains prior links and notes."
+        },
+        "verify_only": {
+          "type": "boolean",
+          "description": "Read-only exact verification of reconfirm IDs or saved groups. Fresh scans only. Returns verified, skipped and skipped_indices without saving. Use review_page groups to check saved notes and links against a previous digest."
+        },
+        "verify_page": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With verify_only, inspect saved decisions in function and ID order. Start with {} for automatic grouping up to 500. plan_only:true counts selected records by rule and function on this page without decompilation or evidence checks. brief:true omits by_function. To verify, repeat the same page and digest without plan_only. Optional touching (0x address or list of 1..100) selects each review once if any address matches its function, site, global or explicit link. Use include_chunks:true for functions with tails or include_items:true for whole data items containing the supplied addresses. With include_items, list entries can also be [first_hex,count,byte_stride], up to 500 expanded addresses. Add include_targets:true to also match current data references from item heads (one hop). With include_items, include_referrers:true adds direct data xref sources anywhere in those items and every owning function entry. Repeat scope with offset=next_offset and digest. Count caps pages at 1..500. Set keep_functions:true with count to allow less than 75% fill to avoid splitting functions. Failures include IDs by default. compact_failures:true replaces IDs and indices with skipped_runs by reason, each a list of zero-based page indices or [first,count] pairs. component_limit (1..100) adds component_total and component_runs for changed_components, most frequent first, same index format. Zero omits details. brief:true on clean pages returns verified and next_offset, plus digest and records_total at offset 0. Keep that digest for all continuations. isolate_bytes>0 pages large owner functions separately by total live chunk size, still capped by count. blob_digest:true hashes exact stored bytes for faster cold cursors (canonical for merged legacy stores). Repeat on every page. timing:true adds elapsed_ms, direct decompile calls, decompile_ms, slowest_ea and slowest_ms."
         }
       },
       "required": []
@@ -6752,13 +6947,13 @@
   },
   {
     "name": "review_finding",
-    "description": "Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes. audit_ids checks all saved IDs against their stored findings and pages only conflicts without decompiling. Use decomp_scan(include_reviewed=true) to verify current evidence. Forget removes one decision. Save the IDB to persist records across sessions.",
+    "description": "Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List filters stored notes by review_id, rule, function entry and evidence addr before paging. audit_ids checks stored IDs and pages only conflicts. audit_repeats pairs distinct valid IDs sharing scope, status, note and links. audit_literals finds same-scope integer spelling variants even if notes or links differ. Inspect both records. Never assume equivalent types or delete automatically. audit_refs groups changed incoming reference fingerprints by function, largest first. Supply function to page individual changed IDs, optionally filtered by rule. Only audit_related decompiles linked functions to compare saved related objects. It uses the same filters and paging as audit_refs. Audits leave decisions unchanged. Use decomp_scan(include_reviewed=true, include_remnants=true) to verify current evidence. Forget removes one decision. Save the IDB to persist records across sessions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "record, list, audit_ids, reconfirm or forget"
+          "description": "record, list, audit_ids, audit_repeats, audit_literals, audit_refs, audit_related, reconfirm or forget"
         },
         "rule": {
           "type": "string",
@@ -6807,15 +7002,15 @@
         },
         "review_id": {
           "type": "string",
-          "description": "Saved review ID for forget or reconfirm. Optional exact identity guard when recording."
+          "description": "Saved review ID for forget or reconfirm. Exact filter for list or identity guard when recording."
         },
         "offset": {
           "type": "integer",
-          "description": "First saved review for list or first conflict for audit_ids"
+          "description": "First saved review or audit result"
         },
         "count": {
           "type": "integer",
-          "description": "Maximum saved reviews or ID conflicts to list (1..100)"
+          "description": "Maximum rows (1..100, or 1..500 for audit_refs or audit_related)"
         },
         "timeout_sec": {
           "type": "integer",
@@ -6824,6 +7019,18 @@
         "use_cache": {
           "type": "boolean",
           "description": "Allow cached ctrees. Leave off after edits."
+        },
+        "include_batch_group": {
+          "type": "boolean",
+          "description": "For list with function and rule only, return batch_group covering exactly this nonempty page. Inspect its rows before passing batch_group to review_batch groups."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "For list, return arrays with review_columns and unchanged finding objects. For audit_refs or audit_related, return groups as [function, changed] or, with function and optional rule, changes as [review_id, rule, changed addresses]."
+        },
+        "audit_details": {
+          "type": "boolean",
+          "description": "For audit_refs or audit_related without function, page changed decisions by ID in one pass. Compact changes are [function, review_id, rule, changed addresses]."
         }
       },
       "required": [
@@ -6990,7 +7197,7 @@
   },
   {
     "name": "separate_stores",
-    "description": "Preview or persist x86/x64 store corrections. Use mode=register_copy on an x64 MOV between distinct 32-bit general registers to keep a folded copy as a local assignment. Check the preview and rescan for uninitialized locals. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code.",
+    "description": "Preview or persist x86/x64 store corrections. Use setcc_result for a standalone 8-byte Boolean assignment through the address of a 4-byte EAX result at XOR EAX,EAX / TEST / SETcc AL / RET. Requires plugin on reopen. Use mode=register_copy on an x64 MOV between distinct 32-bit general registers to keep a folded copy as a local assignment. Check the preview and rescan for uninitialized locals. Use mode=movd_zext for an x64 MOVD, VMOVD, MOVMSKPS or VMOVMSKPS to a 32-bit general register rendered as a partial LODWORD write. Verify a separate zero-extended 64-bit assignment. Use mode=low_byte for one x64 byte MOV store fed by overlapping register lifetimes in a leaf function. Mirror the byte on entry and after writes. Use mode=stream64 with exact MOVNTI sites when Hex-Rays renders 64-bit stores as _mm_stream_si32. The default pairs mode handles incorrectly folded copies. Supply the first store of each contiguous MOV store/load/store sequence. Prevent propagation of the second load and verify both store addresses and widths. Pass preview=false to persist in this database with undo. Requires the plugin on reopen. Does not patch machine code.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7012,7 +7219,7 @@
         },
         "mode": {
           "type": "string",
-          "description": "pairs, stream64, low_byte, register_copy or movd_zext"
+          "description": "pairs, stream64, low_byte, register_copy, setcc_result or movd_zext"
         }
       },
       "required": [
@@ -7295,7 +7502,7 @@
         },
         "member": {
           "type": "string",
-          "description": "Exact enum member or | separated bitmask members to display"
+          "description": "Exact enum member, | separated bitmask, or comma-separated primary members covering all distinct literals of one shared operand"
         },
         "character": {
           "type": "boolean",
@@ -7316,7 +7523,7 @@
   },
   {
     "name": "set_switch",
-    "description": "Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A destination mismatch returns blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Requires a matching fresh ctree switch and an undo point for apply.",
+    "description": "Describe an indirect jump with a dense or byte-indexed jump table. Validate every mapped target in the same function and compare with IDA's decoder before editing. Existing metadata requires replace. A direct subtable may fold explicit default cases only after checking every previous byte index against its destination. Changes to default or individual case mappings are blocked. changed_cases samples up to 8 rows [unsigned label, old address, new address] with null for missing labels. Other destination mismatches return blocked=true before any write, with removed_count, added_count and up to 16 removed_targets and added_targets each, including during preview. Apply requires an undo point and fresh ctree switch. Roll back new direct returns of undefined register locals and report their instruction addresses. Apply also rolls back explicit labels replaced by a synthetic abort at the jump, reporting aborted_count and up to eight aborted_labels.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7376,6 +7583,17 @@
         },
         "replace": {
           "type": "boolean"
+        },
+        "nested_loop": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reviewed x64 direct RVA prefix only. Supply outer, dispatch, branch, loop, skip and trap addresses. Count spans zero holes. Marks are additional instructions. Preview validates the map. Apply retains the native prefix and adds guarded Hex-Rays cases and loop exit."
         }
       },
       "required": [
@@ -7391,7 +7609,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.\n\n    For callback fields, include parameter names in the function pointer type and inspect changes in preview.\n    Use kind=stack with addr, name from stack_frame and ty. preview=true reports the current and requested frame member types without writing.\n    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). A unique local_id with a stale variable name and no other location selectors also returns observed_name and rejects the edit. These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.\n    For globals expected_size checks the proposed type in bytes. Optional expected_type checks the current stored type exactly (empty string for no stored type). Preview returns current_type, requested_type and, for supplied guards, type_matches and size_matches without writing. Either mismatch blocks application.\n    Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They\n    reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept anonymous prototypes and qualified constructor and destructor declarations.\n    With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.\n    If the router deadline expires inside native code, pending=true and applied=null indicate an unknown\n    result. Check operation_status.recent_type_operations with the operation_id before retrying.\n    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced\n    and may return a suggested prototype_edit to review before submitting to set_type.\n    Eligible same-width locals share a verified undo_token. Across functions supply local_id for every edit with at least two edits in one function. Use preview=true on every local edit for a rollback preview.\n    Stack local edits require undo support. Check rolled_back on failure and use the returned\n    local_id after success because the first definition can move when combining partial stores.\n    To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. pointer_return_mismatch reports prototype_type and expression_type if the verified pointer return differs from the call expression. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit.",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type. Select each local once per batch, even when using different selectors.\n\n    For callback fields, include parameter names in the function pointer type and inspect changes in preview.\n    Use kind=stack with addr, name from stack_frame and ty. preview=true reports current and requested frame member types without writing. Growth checks the next frame boundary. Apply verifies stored type and size.\n    Use kind=local for Hex-Rays selectors. Changed register widths return register_width_before and register_width_after in bytes, including previews. Check these and name_after for unintended changes. Stale expected_type failures include local_id, observed_type and observed_at (preflight or apply). A unique local_id with a stale variable name and no other location selectors also returns observed_name and rejects the edit. These are diagnostic snapshots, possibly before rollback or later edits. Optional stack_tail_gap requires expected_type and the exact unused trailing byte count when narrowing a stack byte array. Verify indexed accesses and calls before using it. Preview first. Function-only previews check proposed declarations, selected caller baselines and preservation conflicts without applying types. They do not predict post-edit decompilation.\n    For globals expected_size checks the proposed type in bytes. Optional expected_type checks the current stored type exactly (empty string for no stored type). Preview returns current_type, requested_type and, for supplied guards, type_matches and size_matches without writing. Either mismatch blocks application.\n    Global results distinguish declaration_verified and layout_matches. Unexplained physical size mismatches return ok=false even when the declaration is saved. Global edits require a data item start or an undefined data address. They\n    reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept anonymous prototypes and qualified constructor and destructor declarations.\n    With preserve_locals, placeholder or omitted argument names retain existing names at matching locations.\n    If the router deadline expires inside native code, pending=true and applied=null indicate an unknown\n    result. Check operation_status.recent_type_operations with the operation_id before retrying.\n    Check rolled_back_by for the zero-based failing edit. On a protected timeout inspect timeout_at, status and rolled_back. Large decompilations require a time reserve before starting. Native calls and rollback can delay the reply. Local argument edits report prototype_synced\n    and may return a suggested prototype_edit to review before submitting to set_type.\n    Eligible same-width locals share a verified undo_token. Across functions supply local_id for every edit with at least two edits in one function. Use preview=true on every local edit for a rollback preview.\n    Stack local edits require undo support. Check rolled_back on failure and use the returned\n    local_id after success because the first definition can move when combining partial stores.\n    To clear an override use kind=callsite and clear=true without ty. For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum and pointer parameters, enum_argument_mismatches and pointer_argument_mismatches list the zero-based index, verified parameter type and rendered expression type when they differ. pointer_return_mismatch reports prototype_type and expression_type if the verified pointer return differs from the call expression. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7623,6 +7841,10 @@
         "timeout_sec": {
           "type": "integer",
           "description": "IDA execution budget in seconds (1..900). Set explicitly for large jobs."
+        },
+        "compact_refs": {
+          "type": "boolean",
+          "description": "Only with kind=global and preview=true on every edit. Returns incoming_pairs and outgoing_pairs as [hex address, reference type] rows."
         }
       },
       "required": [
@@ -8542,6 +8764,14 @@
         },
         "timeout_sec": {
           "type": "integer"
+        },
+        "index_only": {
+          "type": "boolean",
+          "description": "List type headers without members or digests. Omit xrefs, declarations, if_digest and known."
+        },
+        "allow_missing": {
+          "type": "boolean",
+          "description": "With exact names, return sorted missing_names before kind and substring filters. Unreadable types still fail."
         }
       },
       "required": []

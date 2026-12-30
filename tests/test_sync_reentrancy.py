@@ -444,6 +444,19 @@ def test_headless_python_cancellation_prefers_checkpoints(sync_mod, blocked):
     assert sync_mod.sync_wrapper(lambda: 42) == 42
 
 
+def test_save_status_detached_and_reset(sync_mod):
+    @sync_mod.idasync
+    def idb_save(timeout_sec=2):
+        return dict(ok=True, path="private", sha256="d"*64, verification=dict(ok=True))
+    idb_save()
+    last = sync_mod.operations_snapshot()["last_save"]
+    assert last.pop("operation_id")
+    assert last == dict(status="completed", ok=True, verified=True, sha256="d"*64, integrity_warning=False)
+    assert sync_mod.operations_snapshot()["last_save"]["operation_id"]
+    sync_mod.clear_integrity_history()
+    assert "last_save" not in sync_mod.operations_snapshot()
+
+
 @pytest.mark.parametrize("cancel", [True, False])
 def test_protected_batch_never_started(sync_mod, cancel):
     event = threading.Event()

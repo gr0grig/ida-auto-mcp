@@ -197,6 +197,8 @@ def _pe_edit(ea, name, width, body, label, materialize):
     if ida_bytes.get_item_head(ea) != ea or ida_funcs.get_func(ea):
         return dict(skipped="not an independent data head")
     flags = ida_bytes.get_flags(ea)
+    if ida_bytes.is_code(flags):
+        return dict(skipped="code at data head")
     change = {}
     if label and not ida_bytes.has_user_name(flags):
         change["label"] = label
@@ -263,6 +265,110 @@ def _pe_arrays(row, lo, hi, base, materialize):
     return plans
 
 
+def _export_field_labels(start, linked):
+    """Keep the loader's independently defined fields, comments and RVA operands."""
+    names = ("Characteristics", "TimeDateStamp", "MajorVersion", "MinorVersion",
+             "NameRva", "OrdinalBase", "NumberOfFunctions", "NumberOfNames",
+             "AddressOfFunctionsRva", "AddressOfNamesRva", "AddressOfNameOrdinalsRva")
+    tables = {"eat": "AddressTable", "name_table": "NamePointerTable",
+              "ordinals": "OrdinalTable"}
+    actions = {}
+    for ea, plan in linked.items():
+        if "label" in plan:
+            plan["label"] = "peExport" + tables[plan["kind"]]
+        actions[ea] = plan
+    ea = start
+    for name in names:
+        size = 2 if name in ("MajorVersion", "MinorVersion") else 4
+        if not ida_bytes.is_data(ida_bytes.get_flags(ea)) or ida_bytes.get_item_size(ea) != size:
+            plan = dict(skipped="expected an existing export field of matching size")
+        else:
+            plan = _pe_edit(ea, name, size, "", "peExport" + name, False)
+        actions[ea] = dict(plan, field=name, size=size)
+        ea += size
+    return actions
+
+
+def _align_runtime_padding(addresses, lo, hi, preview):
+    from .api_decomp_scan import _runtime_end_padding
+
+    if not isinstance(addresses, list) or not 1 <= len(addresses) <= 100:
+        raise IDAError("Expected 1..100 padding addresses")
+    def nop_suffix(p):
+        # The final aligned block is six INT3 bytes and an existing ten-byte NOP.
+        # The NOP already has its own IDA alignment item. Never undefine it.
+        nop = bytes.fromhex("66 66 0f 1f 84 00 00 00 00 00")
+        return (ida_bytes.get_item_head(p) == p and ida_bytes.is_align(ida_bytes.get_flags(p))
+                and ida_bytes.get_item_size(p) == 10 and ida_nalt.get_alignment(p) == 4
+                and _bytes(p, 10) == nop and all(
+                    ida_bytes.is_loaded(p + i) and ida_bytes.get_original_byte(p + i) == b
+                    for i, b in enumerate(nop)))
+
+    rows = []
+    seen = set()
+    for addr in addresses:
+        ea = parse_address(addr)
+        flags = ida_bytes.get_flags(ea)
+        n = ida_bytes.get_item_size(ea)
+        limit = ea + n
+        end = limit
+        extra = {}
+        if 6 < n < 22 and limit % 16 == 6 and nop_suffix(limit):
+            end += 10
+            extra = dict(retained_bytes=6, nop=hex(limit))
+        size = n - extra.get("retained_bytes", 0)
+        if (ea in seen or ida_bytes.get_item_head(ea) != ea or not ida_bytes.is_byte(flags)
+                or not 1 <= size < 16 or end % 16 or ida_funcs.get_fchunk(ea)
+                or not _runtime_end_padding(ea, flags, minimum=1)):
+            raise IDAError(f"Expected a distinct AMD64 runtime end with supported INT3 padding at {ea:#x}")
+        seen.add(ea)
+        src, = idautils.DataRefsTo(ea)
+        func = ida_funcs.get_func(end)
+        seg = ida_segment.getseg(ea)
+        if (not lo <= src <= hi - 12 or (src - lo) % 12 or not func or func.start_ea != end
+                or not seg or end >= seg.end_ea or not seg.perm & ida_segment.SEGPERM_EXEC):
+            raise IDAError(f"Missing pdata record or aligned next function at {ea:#x}")
+        for p in range(ea, limit):
+            f = ida_bytes.get_flags(p)
+            if (not ida_bytes.is_loaded(p) or ida_bytes.get_original_byte(p) != 0xCC
+                    or ida_bytes.has_name(f) or ida_bytes.has_cmt(f) or ida_bytes.has_extra_cmts(f)
+                    # Tail flags encode item position, not operand formatting.
+                    or (p == ea and (ida_bytes.is_off(f, 0) or ida_bytes.is_manual(f, 0)))
+                    or ida_nalt.get_refinfo(ida_nalt.refinfo_t(), p, 0) or ida_nalt.has_ti(p)
+                    or next(iter(idautils.DataRefsFrom(p)), None) is not None):
+                raise IDAError(f"Protected metadata or changed padding at {p:#x}")
+        rows.append(dict(addr=hex(ea), size=size, next_function=hex(end), pdata=hex(src), **extra))
+
+    def apply():
+        for row in rows:
+            ea, size = int(row["addr"], 16), row["size"]
+            if not ida_bytes.create_align(ea, size, 4):
+                raise IDAError(f"Could not align at {ea:#x}")
+            if "nop" in row:
+                # create_align may undefine the remainder of the byte array.
+                tail = ea + size
+                if ida_bytes.is_unknown(ida_bytes.get_flags(tail)):
+                    if not ida_bytes.create_data(tail, ida_bytes.FF_BYTE, 6, ida_idaapi.BADADDR):
+                        raise IDAError(f"Could not preserve byte array at {tail:#x}")
+        for row in rows:
+            ea, size = int(row["addr"], 16), row["size"]
+            flags = ida_bytes.get_flags(ea)
+            if (not ida_bytes.is_align(flags) or ida_bytes.get_item_size(ea) != size
+                    or not _runtime_end_padding(ea, flags, minimum=1)
+                    or list(idautils.DataRefsTo(ea)) != [int(row["pdata"], 16)]
+                    or _bytes(ea, size) != bytes([0xCC]) * size):
+                raise IDAError(f"Alignment verification failed at {ea:#x}")
+            if "nop" in row:
+                tail = ea + size
+                if (ida_bytes.get_item_head(tail) != tail or not ida_bytes.is_byte(ida_bytes.get_flags(tail))
+                        or ida_bytes.get_item_size(tail) != 6 or _bytes(tail, 6) != bytes([0xCC]) * 6
+                        or not nop_suffix(tail + 6)):
+                    raise IDAError(f"Padding suffix verification failed at {tail:#x}")
+
+    result = dict(preview=preview, applied=False, rows=rows)
+    return result if preview else _undoable(result, apply)
+
+
 @tool
 @idasync
 def pe_metadata(
@@ -271,11 +377,17 @@ def pe_metadata(
     count: int = 100,
     preview: bool = True,
     materialize: bool = False,
+    align_padding: Annotated[list[str] | None, "Separate pdata mode. Supply 1..100 data heads for original INT3 padding before a 16-byte aligned function. If followed by an aligned ten-byte NOP after six INT3 bytes, preserve that final block as data and NOP. Preview by default. Apply as one undoable edit. Omit start, count and materialize."] = None,
+    export_fields: Annotated[bool, "Only with exports and materialize=false. Label existing separate PE export fields and linked tables by role, preserving typed layout and user names."] = False,
 ) -> dict:
     """Inspect PE exports, imports, reloc blocks or AMD64 pdata and reconcile runtime ranges against IDA. Preview directory, unwind and C++ FuncInfo labels. Apply names to unprotected heads only. Optional materialize defines fixed records, linked export tables and relocation words within verified bounds, preserving existing references. Page with next_start."""
     from . import cpp_win_eh as eh
     from .cpp_rtti import InvalidLayout
 
+    if type(export_fields) is not bool or (export_fields and (directory != "exports" or materialize)):
+        raise IDAError("export_fields requires exports without materialize")
+    if align_padding is not None and (directory != "pdata" or start or count != 100 or materialize):
+        raise IDAError("align_padding requires pdata without paging or materialize")
     directories = _directories()
     if directory not in {v[0] for v in _PE.values()} or not 1 <= count <= 500:
         raise IDAError("Select exports, imports, pdata or reloc and count 1..500")
@@ -285,6 +397,8 @@ def pe_metadata(
         return dict(result, reason="Directory absent or not fully mapped")
     lo = int(info["addr"], 0)
     hi = lo + info["size"]
+    if align_padding is not None:
+        return _align_runtime_padding(align_padding, lo, hi, preview)
     _, width, body = next(v for v in _PE.values() if v[0] == directory)
     ea = parse_address(start) if start else lo
     if (
@@ -366,6 +480,8 @@ def pe_metadata(
                 row["reason"] = str(exc)
                 ea += stride
                 continue
+            if export_fields:
+                linked = _export_field_labels(ea, linked)
             actions.update(linked)
             row["plan"] = {hex(k): v for k, v in linked.items()}
         for target, proposed in [(ea, label), *extra]:
@@ -419,6 +535,8 @@ def pe_metadata(
                 if not ida_name.set_name(addr, label, ida_name.SN_NOWARN | ida_name.SN_NOCHECK):
                     raise IDAError(f"PE label conflict at {addr:#x}")
                 plan["stored_name"] = ida_name.get_ea_name(addr)
+                if export_fields and plan["stored_name"] != label:
+                    raise IDAError(f"PE field name verification failed at {addr:#x}")
 
     return _undoable(result, apply)
 

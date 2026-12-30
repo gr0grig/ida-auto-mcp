@@ -134,6 +134,41 @@ def _bounded_cmov(func, move, result, depth):
     return result
 
 
+def _byte_inputs(registers):
+    # IDA reports AL/AH operands as separate IDs but register accesses as
+    # bit ranges of their common parent. Preserve the high-byte offset.
+    import ida_bitrange
+
+    inputs = []
+    for reg in registers:
+        interval = ida_bitrange.bitrange_t()
+        name = ida_idp.get_reg_name(reg, 1)
+        parent = ida_idp.get_reg_info(name, interval) if name else None
+        if not parent or interval.bitsize() != 8:
+            return None
+        number = ida_idp.str2reg(parent)
+        if number < 0:
+            return None
+        inputs.append((number, interval.bitoff()))
+    return inputs
+
+
+def _writes_byte(ins, inputs):
+    accesses = ida_idp.reg_accesses_t()
+    if ida_idp.ph_get_reg_accesses(accesses, ins, 0) <= 0:
+        return None
+    for access in accesses:
+        if not access.access_type & ida_idp.WRITE_ACCESS:
+            continue
+        for parent, offset in inputs:
+            if parent != access.regnum:
+                continue
+            start, width = access.range.bitoff(), access.range.bitsize()
+            if not width or (start < offset + 8 and offset < start + width):
+                return True
+    return False
+
+
 def condition(ea, depth=64):
     """Does an identical earlier comparison reach this test without input writes?"""
     from .recovery_evidence import _accesses, _line
@@ -147,12 +182,15 @@ def condition(ea, depth=64):
         return _bounded_cmov(func, ins, result, depth)
     if ins.get_canon_mnem() == "and" and ida_ida.inf_get_procname() == "metapc":
         return _mask_guards(func, ins, result, depth)
+    if ins.get_canon_mnem() in ("jcxz", "jecxz", "jrcxz"):
+        return result
     if ins.get_canon_mnem().startswith("j") and ins.get_canon_mnem() != "jmp":
         refs = list(idautils.CodeRefsTo(ea, True))
         if (
-            len(refs) != 1
+            ea == func.start_ea or len(refs) != 1
             or not compat.function_contains(func, refs[0])
             or not ida_ua.decode_insn(ins, refs[0])
+            or ins.ea + ins.size != ea
         ):
             return result
         ea = refs[0]
@@ -162,6 +200,11 @@ def condition(ea, depth=64):
     registers = {ins.ops[0].reg}
     if ins.ops[1].type == ida_ua.o_reg:
         registers.add(ins.ops[1].reg)
+    byte_inputs = None
+    if ida_ua.get_dtype_size(ins.ops[0].dtype) == 1 and ida_ida.inf_get_procname() == "metapc":
+        byte_inputs = _byte_inputs(registers)
+        if not byte_inputs:
+            return result
     result["test"] = _line(ea)
     active = set()
     proven = set()
@@ -178,10 +221,14 @@ def condition(ea, depth=64):
         if _comparison(ins) == key:
             return "comparisons", _line(prev)
         op = ins.get_canon_mnem()
-        access = _accesses(ins)
-        if access and registers.intersection(access[1]):
+        if byte_inputs:
+            written = _writes_byte(ins, byte_inputs)
+        else:
+            access = _accesses(ins)
+            written = bool(registers.intersection(access[1])) if access else None
+        if written:
             return "writes", _line(prev)
-        if not access and op != "nop" and not op.startswith("j"):
+        if written is None and op != "nop" and not op.startswith("j"):
             return "unresolved", hex(prev)
         return None, None
 

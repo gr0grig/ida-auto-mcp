@@ -38,10 +38,13 @@ def _storage(ea, create=False):
 
 
 _RECORD_FIELDS = {
+    "nested_loops": {"outer": str, "dispatch": str, "branch": str, "loop": str, "skip": str,
+                     "trap": str, "count": int, "proof": str},
     "array_loads": {"anchor": str, "source": str, "target": str, "field": int, "stride": int, "layout": str},
     "indexes": {"local": str, "width": int, "count": int},
     "stack_addresses": {"local": str, "offset": int, "anchor": str, "count": int},
     "movd_zext": {},
+    "setcc_result": {"local": str},
     "register_copy": {},
     "stream64": {},
     "low_byte": {},
@@ -72,6 +75,12 @@ def _checked_records(info):
                 or any(type(record.get(field)) is not typ for field, typ in fields.items())
             ):
                 raise ValueError(f"Invalid {kind} record")
+            if kind == "nested_loops" and not (
+                4 <= record["count"] <= 256 and len(record["proof"]) == 64
+                and all(0 <= int(record[field], 0) < ida_idaapi.BADADDR
+                        for field in ("outer", "dispatch", "branch", "loop", "skip", "trap"))
+            ):
+                raise ValueError("Invalid nested loop record")
             if kind == "array_loads" and not (
                 0 <= int(record["anchor"], 0) < int(key, 0)
                 and 0 <= int(record["source"], 0) < int(record["target"], 0) < ida_idaapi.BADADDR
@@ -294,8 +303,14 @@ def _stack_lea(cf, site):
     import ida_ida
 
     ins = ida_ua.insn_t()
-    fn = ida_funcs.get_func(site)
-    if (not fn or fn.start_ea != cf.entry_ea or ida_ida.inf_get_procname() != "metapc"
+    start = getattr(ida_funcs, "get_func_start", None)
+    calc = getattr(ida_frame, "calc_stkvar_struc_offset_ea", None)
+    if start and calc:
+        owner = start(site)
+    else:
+        fn = ida_funcs.get_func(site)
+        owner = fn.start_ea if fn else None
+    if (owner != cf.entry_ea or ida_ida.inf_get_procname() != "metapc"
             or not ida_ida.inf_is_64bit() or not ida_bytes.is_code(ida_bytes.get_flags(site))
             or not ida_ua.decode_insn(ins, site) or ins.get_canon_mnem() != "lea"):
         return
@@ -304,7 +319,7 @@ def _stack_lea(cf, site):
             or raw[1] != 0x8D or raw[2] & 0xC7 not in (0x44, 0x84) or raw[3] != 0x24):
         return
     disp = int.from_bytes(raw[4:], "little", signed=True)
-    offset = ida_frame.calc_stkvar_struc_offset(fn, ins, 1)
+    offset = calc(owner, ins, 1) if start and calc else ida_frame.calc_stkvar_struc_offset(fn, ins, 1)
     if offset == ida_idaapi.BADADDR or disp <= 0:
         return
     return offset + cf.get_stkoff_delta(), disp
@@ -383,11 +398,35 @@ def _fix_stack_address(cf, record):
     return True
 
 
-def _verified_stack_address(cf, record):
+def _unused_stack_inputs(cf, warnings, records, seen, expressions):
+    """Report only a uniquely identified, unused ESP input after a verified LEA edit."""
+    from .utils import local_id
+    used = {e.v.idx for e in expressions if e.op == h.cot_var}
+    variables = cf.get_lvars()
+    for warning in warnings:
+        key = warning["site"]
+        if warning["id"] != h.WARN_UNDEF_LVAR or ("stack_addresses", key) not in seen:
+            continue
+        matches = [i for i, var in enumerate(variables)
+                   if warning["text"] == f"variable '{var.name}' is possibly undefined"]
+        if len(matches) != 1 or matches[0] in used:
+            continue
+        var = variables[matches[0]]
+        if (var.defea != int(key, 0) or var.width != 4 or var.is_arg_var
+                or not var.is_reg1() or var.get_reg1() != h.reg2mreg(4)):
+            continue
+        repair = records[key]
+        yield dict(site=key, local_id=local_id(cf.entry_ea, var), anchor=repair["anchor"],
+                   array_id=repair["local"], offset=repair["offset"], uses=0)
+
+
+def _verified_stack_address(cf, record, expressions=None):
     from .utils import local_id
     site = int(record["site"], 0)
     count = 0
-    for expr in _tree_items(cf)[0]:
+    if expressions is None:
+        expressions = _tree_items(cf)[0]
+    for expr in expressions:
         if expr.ea != site:
             continue
         if expr.op == h.cot_add:
@@ -495,6 +534,86 @@ def _fix_index(cf, record):
     return True
 
 
+def _setcc_register(entry, site):
+    """Recognize the contiguous x64 zero/test/SETcc/return idiom."""
+    import ida_ida
+    import ida_idp
+
+    if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_64bit():
+        return
+    test = ida_bytes.prev_head(site, entry)
+    if test == ida_idaapi.BADADDR:
+        return
+    zero = ida_bytes.prev_head(test, entry)
+    if zero == ida_idaapi.BADADDR:
+        return
+
+    def decode(ea):
+        ins = ida_ua.insn_t()
+        owner = ida_funcs.get_func(ea)
+        if (owner and owner.start_ea == entry and ida_bytes.is_code(ida_bytes.get_flags(ea))
+                and ida_ua.decode_insn(ins, ea)):
+            return ins
+
+    def reg(op, width):
+        if op.type == ida_ua.o_reg and ida_ua.get_dtype_size(op.dtype) == width:
+            return ida_idp.get_reg_name(op.reg, width)
+
+    clear, flags, result = map(decode, (zero, test, site))
+    if not (clear and flags and result):
+        return
+    if (clear.get_canon_mnem() != "xor" or reg(clear.ops[0], 4) != "eax"
+            or reg(clear.ops[1], 4) != "eax" or flags.get_canon_mnem() != "test"
+            or not reg(flags.ops[0], 4) or reg(flags.ops[0], 4) != reg(flags.ops[1], 4)
+            or not result.get_canon_mnem().startswith("set") or reg(result.ops[0], 1) != "al"
+            or result.ops[1].type != ida_ua.o_void):
+        return
+    end = site + result.size
+    ret = decode(end)
+    if not ret or ret.get_canon_mnem() != "retn":
+        return
+    for ins, following in ((clear, test), (flags, site), (result, end)):
+        if ins.ea + ins.size != following or list(idautils.CodeRefsTo(following, True)) != [ins.ea]:
+            return
+    return h.reg2mreg(result.ops[0].reg)
+
+
+def setcc_plan(cf, site):
+    from .utils import local_id
+    target = _setcc_register(cf.entry_ea, site)
+    ret = cf.type.get_rettype()
+    if target is None or target < 0 or ret.get_size() != 4 or not ret.is_integral():
+        return
+    # The assignment must be a statement. Narrowing its type must not
+    # change the value consumed by any enclosing expression.
+    matches = [i.cexpr for block in _tree_items(cf)[1] for i in block
+               if i.op == h.cit_expr and i.cexpr.ea == site and i.cexpr.op == h.cot_asg]
+    if len(matches) != 1:
+        return
+    e = matches[0]
+    if (not h.is_relational(e.y.op) or not e.y.type.is_bool() or e.type.get_size() != 8
+            or e.x.op != h.cot_ptr or e.x.type.get_size() != 8 or not e.x.type.is_integral()
+            or e.x.x.op != h.cot_cast or e.x.x.x.op != h.cot_ref or e.x.x.x.x.op != h.cot_var):
+        return
+    leaf = e.x.x.x.x
+    var = cf.get_lvars()[leaf.v.idx]
+    if (var.is_arg_var or not var.is_reg_var() or var.location.reg1() != target
+            or var.width != 4 or not leaf.type.equals_to(ret)):
+        return
+    return dict(site=hex(site), local=local_id(cf.entry_ea, var)), e, leaf
+
+
+def _fix_setcc(cf, record):
+    plan = setcc_plan(cf, int(record["site"], 0))
+    if not plan or plan[0] != record:
+        return False
+    _, expr, leaf = plan
+    dest = h.cexpr_t(leaf)
+    expr.x.assign(dest)
+    expr.type = expr.x.type
+    return True
+
+
 def _repair(cf, edits):
     observed = _observed.get(cf.entry_ea)
     if edits.get("virtual") or (observed is not None and edits.get("calls")):
@@ -518,7 +637,7 @@ def _repair(cf, edits):
                 ):
                     observed.add(("calls", key))
     for kind, apply in (("registers", _split_branch), ("stores", _insert_store), ("indexes", _fix_index),
-                        ("stack_addresses", _fix_stack_address)):
+                        ("stack_addresses", _fix_stack_address), ("setcc_result", _fix_setcc)):
         for key, record in edits.get(kind, {}).items():
             if apply(cf, record) and observed is not None:
                 observed.add((kind, key))
@@ -864,9 +983,184 @@ def _restore_arrays(mba, records):
             observed.add(("array_loads", row["site"]))
 
 
+def _nested_map(low, words, base, parent_labels):
+    # The outer selector, not zero padding, establishes the valid domain.
+    labels = sorted(set(parent_labels))
+    if (len(labels) < 3 or len(labels) >= len(words) or labels[0] != low
+            or labels[-1] != low + len(words) - 1
+            or [low + i for i, word in enumerate(words) if word] != labels):
+        raise IDAError("Outer labels do not match nonzero table entries")
+    pairs = [(value, base + words[value - low]) for value in labels]
+    if len(set(t for _, t in pairs)) != len(labels):
+        raise IDAError("Expected distinct nested dispatch targets")
+    return pairs
+
+
+def _nested_context(inner, parent, outer_refs):
+    # The same bytes and decoded destination map can survive a selector
+    # register edit or a removed outer edge. Preserve mark order, not xref order.
+    def metadata(info):
+        return [info.flags, info.startea, info.defjump, info.regnum, info.regdtype,
+                info.expr_ea, info.ncases, info.get_lowcase(), list(info.marks)]
+    values = [metadata(inner), metadata(parent), parent.ind_lowcase, sorted(set(outer_refs))]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def _nested_plan(entry, rec, *, capture=False):
+    import ida_nalt as n
+    import ida_xref as xr
+    import idc
+    import struct
+
+    site, outer, dispatch, branch, loop, skip, trap = (
+        int(rec[k], 0) for k in ("site", "outer", "dispatch", "branch", "loop", "skip", "trap"))
+    count = rec["count"]
+    inner = n.get_switch_info(site)
+    parent = n.get_switch_info(outer)
+    if not (inner and parent and 4 <= count <= 256 and 2 <= inner.ncases < count
+            and not inner.flags & (n.SWI_SPARSE | n.SWI_CUSTOM | n.SWI_SUBTRACT | n.SWI_SIGNED)
+            and inner.get_jtable_element_size() == 4 and inner.elbase == n.get_imagebase()
+            and inner.get_shift() == 0 and parent.is_indirect()
+            and parent.get_vtable_element_size() == 1 and 1 <= parent.ncases <= 4096
+            and parent.get_jtable_element_size() == 4 and 1 <= parent.get_jtable_size() <= 256
+            and parent.elbase == inner.elbase and parent.get_shift() == 0):
+        raise IDAError("Expected direct RVA prefix and indexed parent switch")
+    if capture or "context" in rec:
+        context = _nested_context(inner, parent, idautils.CodeRefsFrom(outer, False))
+        if capture:
+            rec["context"] = context
+        elif context != rec["context"]:
+            raise IDAError("Nested switch metadata or parent references changed")
+    def data(ea, size):
+        raw = ida_bytes.get_bytes(ea, size)
+        if not raw or len(raw) != size or not all(ida_bytes.is_loaded(ea+i) for i in range(size)):
+            raise IDAError("Incomplete switch data")
+        return raw
+    words = struct.unpack(f"<{count}I", data(inner.jumps, count * 4))
+    indices = data(parent.values, parent.ncases)
+    size = parent.get_jtable_size()
+    table = struct.unpack(f"<{size}I", data(parent.jumps, size * 4))
+    if max(indices) >= size:
+        raise IDAError("Invalid parent index")
+    mapping = {parent.ind_lowcase+i: parent.elbase+table[v] for i,v in enumerate(indices)}
+    def decoded(ea, info):
+        cs = xr.calc_switch_cases(ea, info)
+        if not cs:
+            raise IDAError("Unavailable switch cases")
+        return {int(v): int(t) for vs,t in zip(cs.cases, cs.targets) for v in vs}
+    if decoded(outer, parent) != mapping:
+        raise IDAError("Parent switch case mismatch")
+    pairs = _nested_map(inner.get_lowcase(), words, inner.elbase,
+                        [k for k,t in mapping.items() if t == dispatch])
+    if decoded(site, inner) != dict(pairs[:inner.ncases]) or not all(words[:inner.ncases]):
+        raise IDAError("Nested switch prefix mismatch")
+    for ea in [outer, site, dispatch, branch, loop, skip, trap, inner.defjump] + [t for _,t in pairs]:
+        if not ida_bytes.is_code(ida_bytes.get_flags(ea)) or ida_funcs.get_func_start(ea) != entry:
+            raise IDAError("Expected code in the same function")
+    if (not dispatch <= inner.startea < site < branch < loop < skip
+            or idc.print_insn_mnem(branch) not in ("jz", "je")
+            or list(idautils.CodeRefsFrom(branch, False)) != [skip]
+            or ida_bytes.get_bytes(trap, 2) != b"\xcd\x29"
+            or ida_bytes.get_item_end(inner.defjump) != trap or not ida_bytes.is_code(ida_bytes.get_flags(inner.defjump))):
+        raise IDAError("Unexpected loop guard or fast-fail target")
+    p = ida_bytes.get_item_end(branch)
+    while p < loop and loop - p <= 64 and idc.print_insn_mnem(p) == "nop":
+        p = ida_bytes.get_item_end(p)
+    if p != loop:
+        raise IDAError("Guard does not fall through to the loop")
+    fields = [inner.jumps, parent.jumps, parent.values, inner.defjump, inner.startea,
+              inner.regnum, inner.regdtype, inner.flags, list(inner.marks), pairs, table,
+              indices.hex(), words, sorted(idautils.CodeRefsFrom(site, False))]
+    return pairs, hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _nested_microcode(mba, rec):
+    site = int(rec["site"], 0)
+    try:
+        pairs, stamp = _nested_plan(mba.entry_ea, rec)
+    except (IDAError, RuntimeError, TypeError, ValueError):
+        return
+    if stamp != rec["proof"]:
+        return
+    blocks = [mba.get_mblock(i) for i in range(mba.qty)]
+    by_start = {b.start: b.serial for b in blocks}
+    jumps = [b.tail for b in blocks if b.tail and b.tail.ea == site and b.tail.opcode == h.m_jtbl]
+    if len(jumps) != 1 or jumps[0].r.t != h.mop_c or any(t not in by_start for _, t in pairs):
+        return
+    cases = jumps[0].r.c
+    prefix = cases.size() - 1
+    if not 1 <= prefix < len(pairs) or not cases.values[prefix].empty():
+        return
+    if any(list(cases.values[i]) != [k] or cases.targets[i] != by_start[t]
+           for i, (k,t) in enumerate(pairs[:prefix])):
+        return
+    default = cases.targets[prefix]
+    cases.resize(len(pairs) + 1)
+    for i, (label, target) in enumerate(pairs[prefix:], prefix):
+        cases.targets[i] = by_start[target]
+        cases.values[i].push_back(label)
+    cases.targets[len(pairs)] = default
+
+
+def _nested_exit(cf, rec):
+    # CMAT_BUILT can move an empty fast-fail return past the nested switch.
+    # Require both machine successors and their exact ctree destinations.
+    try:
+        pairs, stamp = _nested_plan(cf.entry_ea, rec)
+    except (IDAError, RuntimeError, TypeError, ValueError):
+        return
+    if stamp != rec["proof"]:
+        return
+    site, outer, branch, loop, skip, trap = (
+        int(rec[k], 0) for k in ("site", "outer", "branch", "loop", "skip", "trap"))
+    labels = {k for k,_ in pairs}
+    import ida_nalt
+    parent = ida_nalt.get_switch_info(outer)
+    outer_slots = {ida_bytes.get_byte(parent.values + k - parent.ind_lowcase) for k in labels}
+    blocks = []
+    gotos, exits = [], []
+    class Match(h.ctree_visitor_t):
+        def visit_insn(self, ins):
+            if ins.op == h.cit_block:
+                blocks.append(ins.cblock)
+            if ins.op == h.cit_goto and ins.ea == branch:
+                gotos.append(ins.cgoto.label_num)
+            if ins.ea == skip and ins.label_num >= 0:
+                exits.append(ins.label_num)
+            return 0
+    Match(h.CV_FAST).apply_to(cf.body, None)
+    if len(gotos) != 1 or gotos != exits:
+        return
+    for block in blocks:
+        seq = list(block)
+        for sw, following in zip(seq, seq[1:]):
+            if sw.op != h.cit_switch or sw.ea != outer or following.op != h.cit_while:
+                continue
+            if following.cwhile.expr.ea != loop:
+                continue
+            for case in sw.cswitch.cases:
+                if case.op != h.cit_block or case.cblock.size() < 2:
+                    continue
+                inner, tail = list(case.cblock)[-2:]
+                if (inner.op != h.cit_switch or inner.ea != site or tail.ea != trap
+                        or tail.op != h.cit_return or tail.creturn.expr.op != h.cot_empty
+                        or tail.label_num >= 0 or set(case.values) != outer_slots
+                        or {v for c in inner.cswitch.cases for v in c.values} != labels):
+                    continue
+                tail.cleanup()
+                tail.op = h.cit_break
+                tail.ea = branch
+                if cf.entry_ea in _observed:
+                    _observed[cf.entry_ea].add(("nested_loops", rec["site"]))
+                return
+
+
 def _separate_loads(mba):
     entry = mba.entry_ea
     edits = _read(entry)
+    if edits.get("nested_loops") and edits["digest"] == _digest(entry):
+        for rec in edits["nested_loops"].values():
+            _nested_microcode(mba, rec)
     if edits.get("array_loads") and edits["digest"] == _digest(entry):
         _restore_arrays(mba, edits["array_loads"])
     records = edits.get("separate", {})
@@ -953,8 +1247,10 @@ def status(ea):
                 for key, record in arrays.items():
                     if int(record["target"], 0) not in targets:
                         seen.discard(("array_loads", key))
-            for key, record in edits.get("stack_addresses", {}).items():
-                if not _verified_stack_address(cf, record):
+            stacks = edits.get("stack_addresses", {})
+            expressions = _tree_items(cf)[0] if stacks else ()
+            for key, record in stacks.items():
+                if not _verified_stack_address(cf, record, expressions):
                     seen.discard(("stack_addresses", key))
             for key, record in edits.get("indexes", {}).items():
                 if not _verified_index(cf, record):
@@ -981,15 +1277,31 @@ def status(ea):
                         for w in cf.get_warnings() if w.ea in sites]
             if warnings:
                 result["site_warnings"] = warnings
+                if stacks:
+                    unused = list(_unused_stack_inputs(cf, warnings, stacks, seen, expressions))
+                    if unused:
+                        result["unused_stack_inputs"] = unused
         except (IDAError, RuntimeError, ValueError) as exc:
             seen.clear()
             reason = str(exc)
         finally:
             _observed.pop(ea, None)
+    for key, record in edits.get("nested_loops", {}).items():
+        if "context" not in record:
+            result.setdefault("unverified_switch_context", []).append(key)
     result["active"] = len(seen)
     result["inactive"] = [
         dict(kind=k, site=site, reason=reason) for k, site in records if (k, site) not in seen
     ]
+    for item in result["inactive"]:
+        if item["kind"] == "nested_loops" and reason == "Type, operand or ctree no longer matches":
+            record = edits["nested_loops"][item["site"]]
+            try:
+                _, stamp = _nested_plan(ea, record)
+                if stamp != record["proof"]:
+                    item["reason"] = "Nested switch data or dispatch references changed"
+            except (IDAError, RuntimeError, TypeError, ValueError) as exc:
+                item["reason"] = str(exc)
     return result
 
 
@@ -1029,6 +1341,11 @@ def install():
                         edit["confirmed"] = True
 
         def maturity(self, cf, stage):
+            if stage == h.CMAT_BUILT:
+                edits = _read(cf.entry_ea)
+                if edits.get("nested_loops") and edits["digest"] == _digest(cf.entry_ea):
+                    for rec in edits["nested_loops"].values():
+                        _nested_exit(cf, rec)
             if stage == h.CMAT_FINAL:
                 edits = _read(cf.entry_ea)
                 if edits and edits.get("digest") != _digest(cf.entry_ea):
@@ -1046,6 +1363,12 @@ def install():
 
 
 def restore():
+    # A Python wrapper can outlive the native registration across IDB opens.
+    # Only startup calls restore. In-session edits still use idempotent install.
+    global _hook
+    if _hook is not None:
+        _hook.unhook()
+        _hook = None
     if ida_netnode.netnode.exist(_NODE):
         install()
 

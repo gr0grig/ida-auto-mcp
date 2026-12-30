@@ -24,11 +24,15 @@ from .utils import iter_function_entries, parse_address
 
 def _instruction(addr):
     ea = parse_address(addr)
-    func = ida_funcs.get_func(ea)
+    if hasattr(ida_funcs, "get_func_start"):
+        entry = ida_funcs.get_func_start(ea)
+    else:
+        func = ida_funcs.get_func(ea)
+        entry = func.start_ea if func else ida_idaapi.BADADDR
     insn = ida_ua.insn_t()
-    if not func or not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(insn, ea):
+    if entry == ida_idaapi.BADADDR or not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(insn, ea):
         raise IDAError("Select the start of an instruction inside a function")
-    return ea, func.start_ea, insn.get_canon_mnem()
+    return ea, entry, insn.get_canon_mnem()
 
 
 def _fresh(entry):
@@ -243,7 +247,7 @@ def set_instruction_intrinsic(
                     hx.mark_cfunc_dirty(entry)
 
 
-def _switch_cases(switch, enum_type=None):
+def _switch_cases(switch, enum_type=None, member_values=None):
     rows = []
     number = hx.cnumber_t()
     number.nf = switch.mvnf.nf
@@ -251,6 +255,8 @@ def _switch_cases(switch, enum_type=None):
     # unsigned 32-bit selectors. Preserve the raw case key for matching.
     width = switch.expr.type.get_size()
     mask = (1 << (width * 8)) - 1 if width in (1, 2, 4, 8) else -1
+    if member_values is None:
+        member_values = {}
     for case in switch.cases:
         target = hex(case.ea) if case.ea != ida_idaapi.BADADDR else None
         if not len(case.values):
@@ -264,9 +270,12 @@ def _switch_cases(switch, enum_type=None):
                 for part in label.split("|"):
                     name = part.strip().split("::")[-1]
                     if name.isidentifier():
-                        idx, member = compat.SDK.enum_member(enum_type, name)
-                        if idx >= 0:
-                            residual &= ~member.value
+                        if name not in member_values:
+                            idx, member = compat.SDK.enum_member(enum_type, name)
+                            member_values[name] = member.value if idx >= 0 else None
+                        bits = member_values[name]
+                        if bits is not None:
+                            residual &= ~bits
                 row["residual_bits"] = hex(residual)
             rows.append(row)
     return rows
@@ -283,7 +292,7 @@ def preview_switch_enum(
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
     include_digest: Annotated[bool, "Return preview_digest covering all ordered switches, original and proposed labels, values, targets and residual bits."] = False,
 ) -> dict:
-    """Preview switch case labels and targets, including explicit defaults. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function."""
+    """Preview switch labels and targets including defaults. selector_range identifies byte indices outside the recorded jump table. residual_bits are the value bits not accounted for by displayed enum members. Restore all original number formats before returning. Use items to share two fresh decompilations across switches in one function."""
     return _switch_enum(addr, enum_name, False, compact, items, changes_only, include_digest=include_digest)
 
 
@@ -297,25 +306,37 @@ def apply_switch_enum(
     changes_only: Annotated[bool, "With compact=true omit unchanged numeric-case labels after verification. Keep explicit defaults and report omitted_unchanged."] = False,
     timeout_sec: Annotated[int, "IDA execution budget in seconds (1..900)."] = 120,
     expected_digest: Annotated[str | None, "Use preview_digest from preview_switch_enum. Restore original formats on a mismatch. On success return verified counts instead of repeated cases."] = None,
+    require_exact: Annotated[bool, "Require a single matching enum member per non-default case at selector width. Reject composites, numeric labels, aliased keys and indexed selector range conflicts. Restore the whole batch on failure."] = False,
 ) -> dict:
     """Apply reviewed enum formats at exact switch addresses. Verify every case value and target. Use items for one atomic function edit with two fresh decompilations. Restore all original formats on failure."""
-    return _switch_enum(addr, enum_name, True, compact, items, changes_only, expected_digest=expected_digest)
+    return _switch_enum(addr, enum_name, True, compact, items, changes_only, expected_digest=expected_digest, require_exact=require_exact)
 
 
 def _switches(cf, addresses):
     found = {}
+    available = {}
     for item in cf.treeitems:
-        if item.op == hx.cit_switch and item.ea in addresses:
-            if item.ea in found:
-                raise IDAError("Select the exact pseudocode address of one switch statement")
-            found[item.ea] = item.cinsn.cswitch
+        if item.op != hx.cit_switch:
+            continue
+        ea = item.ea
+        if ea in addresses:
+            if ea in found:
+                raise IDAError(f"Multiple switch statements share {ea:#x}. Select a unique switch address.")
+            found[ea] = item.cinsn.cswitch
+        elif ea != ida_idaapi.BADADDR:
+            available[ea] = ea not in available
     if len(found) != len(addresses):
-        raise IDAError("Select the exact pseudocode address of one switch statement")
+        missing = [ea for ea in addresses if ea not in found]
+        choices = [ea for ea, unique in available.items() if unique]
+        def display(values):
+            return ", ".join(map(hex, values[:8])) + (", ..." if len(values) > 8 else "")
+        raise IDAError(f"No pseudocode switch at {display(missing)}. "
+                       f"Other unique switch addresses in this function: {display(choices) or 'none'}")
     return found
 
 
 def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only=False, *,
-                 include_digest=False, expected_digest=None):
+                 include_digest=False, expected_digest=None, require_exact=False):
     if expected_digest is not None and (
         not isinstance(expected_digest, str) or not re.fullmatch("[0-9a-f]{64}", expected_digest)
     ):
@@ -330,29 +351,47 @@ def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only
         requests = items
     entry = None
     plan = {}
+    enums = {}
     for i, request in enumerate(requests):
         if (not isinstance(request, dict) or set(request) != {"addr", "enum_name"}
                 or not all(isinstance(v, str) and v.strip() for v in request.values())):
             raise IDAError(f"Expected addr and enum_name strings in item {i}")
         ea, owner, _ = _instruction(request["addr"])
         if ea in plan:
-            raise IDAError(f"Duplicate switch at {ea:#x}")
+            raise IDAError(f"Duplicate switch at {ea:#x} in item {i}")
         if entry is not None and owner != entry:
-            raise IDAError("All switches must belong to one function")
+            raise IDAError(f"All switches must belong to one function. Item {i} at {ea:#x} belongs to {owner:#x}, expected {entry:#x}")
         entry = owner
         name = request["enum_name"]
-        enum_type = ida_typeinf.tinfo_t()
-        if not enum_type.get_named_type(name) or not enum_type.is_enum():
-            raise IDAError("Unknown enum")
-        plan[ea] = (name, enum_type)
+        if name not in enums:
+            enum_type = ida_typeinf.tinfo_t()
+            if not enum_type.get_named_type(name) or not enum_type.is_enum():
+                raise IDAError(f"Unknown enum in item {i} at {ea:#x}")
+            # Only unmasked member bits are shared. Each selector has its own width.
+            enums[name] = (enum_type, {})
+        plan[ea] = name
 
     cf = _fresh(entry)
     switches = _switches(cf, plan)
     before = {ea: _switch_cases(sw) for ea, sw in switches.items()}
+    # A complete enum can name invalid jump slots. Check the original tree
+    # before even staging formats, including later switches in the batch.
+    from .api_decomp_scan import _bare, _indexed_switch_gap
+    gaps = {}
+    for ea, sw in switches.items():
+        selector = _bare(sw.expr)
+        if selector.op != hx.cot_idx:
+            continue
+        values = sorted({int(row["value"], 16) for row in before[ea] if "value" in row})
+        gap = _indexed_switch_gap(ea, selector, values)
+        if gap:
+            if require_exact:
+                raise IDAError(f"Switch at {ea:#x}: {gap}")
+            gaps[ea] = gap
     original = hx.restore_user_numforms(entry) or hx.user_numforms_t()
     keep = False
     try:
-        for ea, (name, _) in plan.items():
+        for ea, name in plan.items():
             op = ord(switches[ea].mvnf.nf.opnum)
             key = hx.operand_locator_t(ea, op)
             nf = hx.number_format_t(op)
@@ -366,11 +405,18 @@ def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only
         proposed = _switches(after, plan)
         results = []
         verified = []
-        for ea, (name, enum_type) in plan.items():
+        for ea, name in plan.items():
             if proposed[ea].mvnf.nf.type_name != name:
                 raise IDAError(f"Hex-Rays did not display the requested switch enum at {ea:#x}")
-            cases = _switch_cases(proposed[ea], enum_type)
-            results.append(_switch_result(ea, name, before[ea], cases, compact))
+            cases = _switch_cases(proposed[ea], *enums[name])
+            results.append(_switch_result(ea, name, before[ea], cases, compact,
+                                          width=proposed[ea].expr.type.get_size(),
+                                          summary_only=bool(expected_digest), changes_only=changes_only))
+            if ea in gaps:
+                results[-1]["selector_range"] = gaps[ea]
+            if require_exact:
+                _require_exact_cases(ea, cases, proposed[ea].expr.type.get_size(), enums[name][1],
+                                     results[-1].get("case_aliases"))
             if include_digest or expected_digest:
                 verified.append((ea, name, before[ea], cases))
         if verified:
@@ -383,13 +429,13 @@ def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only
                                cases=sum(len(new) for _, _, _, new in verified),
                                changed=sum(a["label"] != b["label"] for _, _, old, new in verified
                                            for a, b in zip(old, new)))
+                warnings = {row["addr"]: row["case_aliases"] for row in results if "case_aliases" in row}
+                if warnings:
+                    summary["case_aliases"] = warnings
+                if gaps:
+                    summary["selector_range"] = {hex(site): message for site, message in gaps.items()}
                 keep = apply
                 return summary
-        if changes_only:
-            for row in results:
-                full = row["rows"]
-                row["rows"] = [r for r in full if r[0] is None or r[2] != r[3]]
-                row["omitted_unchanged"] = len(full) - len(row["rows"])
         result = results[0] if items is None else {"results": results}
         if include_digest:
             result["preview_digest"] = digest
@@ -401,16 +447,64 @@ def _switch_enum(addr, enum_name, apply, compact=False, items=None, changes_only
             hx.mark_cfunc_dirty(entry)
 
 
-def _switch_result(ea, enum_name, before, cases, compact):
-    if [(r.get("value"), r["target"]) for r in cases] != [(r.get("value"), r["target"]) for r in before]:
+def _require_exact_cases(ea, cases, width, members, aliases):
+    if width not in (1, 2, 4, 8) or aliases:
+        raise IDAError(f"Unknown selector width or aliased case keys at {ea:#x}")
+    mask = (1 << (width * 8)) - 1
+    bad = []
+    for row in cases:
+        if "value" not in row:
+            continue
+        parts = row["label"].strip().split("::")
+        member = members.get(parts[-1])
+        if (not all(part.isidentifier() for part in parts) or member is None
+                or member & mask != int(row["value"], 16) & mask):
+            bad.append(row["value"])
+    if bad:
+        raise IDAError(f"Expected exact enum labels at {ea:#x}. Unmatched cases ({len(bad)}): "
+                       + ", ".join(bad[:16]) + (" ..." if len(bad) > 16 else ""))
+
+
+def _switch_result(ea, enum_name, before, cases, compact, *, width=None, summary_only=False,
+                   changes_only=False):
+    if len(cases) != len(before):
         raise IDAError("Switch case destinations changed")
     result = {"addr": hex(ea), "enum_name": enum_name}
+    # Validate raw labels before filtering, including default and targetless
+    # entries. Signed extensions can collapse to one selector-width value.
+    digits = width * 2 + 2 if width in (1, 2, 4) else 0
+    check_aliases = False
+    for old, new in zip(before, cases):
+        value = new.get("value")
+        if value != old.get("value") or old["target"] != new["target"]:
+            raise IDAError("Switch case destinations changed")
+        if digits and value and (len(value) > digits or value.startswith("-")):
+            check_aliases = True
+    if check_aliases:
+        from .api_decomp_scan import _switch_values
+        raw = sorted({int(row["value"], 16) for row in cases if "value" in row})
+        _, warning = _switch_values(raw, width)
+        if warning:
+            result["case_aliases"] = warning
+    if summary_only:
+        return result
+    # A combination of unrelated members can cover all bits. Report
+    # rendered expressions separately from the numerical residual, even
+    # for zero and when changes_only will hide unchanged numeric labels.
+    expressions = sum(1 for row in cases if "value" in row and "|" in row["label"])
+    numeric = sum(1 for row in cases if "value" in row and "|" not in row["label"]
+                  and not row["label"].strip().split("::")[-1].isidentifier())
+    if expressions or numeric:
+        result["label_counts"] = dict(composite=expressions, numeric_or_other=numeric)
     if compact:
         result["columns"] = ["value", "target", "before", "label", "residual_bits"]
         result["rows"] = [
             [new.get("value"), new["target"], old["label"], new["label"], new.get("residual_bits")]
             for old, new in zip(before, cases)
+            if not changes_only or new.get("value") is None or old["label"] != new["label"]
         ]
+        if changes_only:
+            result["omitted_unchanged"] = len(cases) - len(result["rows"])
     else:
         result.update(before=before, cases=cases)
     return result
@@ -481,13 +575,29 @@ def _saved_number_format(formats, key):
     return fmt.flags, fmt.props, fmt.serial, fmt.org_nbytes, fmt.type_name
 
 
+def _shared_literal_labels(tif, member, values):
+    names = [name.strip() for name in member.split(",")]
+    if (tif.is_bitmask_enum() or not 2 <= len(names) <= 128 or len(names) != len(values)
+            or not all(names) or len(set(names)) != len(names)):
+        raise IDAError("Supply one distinct plain enum member per shared value")
+    labels = {}
+    for name in names:
+        idx, edm = compat.SDK.enum_member(tif, name)
+        if idx < 0 or not edm or edm.value not in values or edm.value in labels:
+            raise IDAError("Shared enum members must cover all observed values exactly")
+        if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, 0)[0] != idx:
+            raise IDAError("Shared operands require primary enum members")
+        labels[edm.value] = name
+    return labels
+
+
 @tool
 @idasync
 def set_pseudocode_constant(
     addr: Annotated[str | list[str], "One instruction address. For inspect only, pass 1..128 distinct addresses in one function for a single fresh decompilation. Returns function and ordered results with addr and literals."],
     operand: Annotated[int, "Hex-Rays operand number; inspect lists available operands"] = -1,
     enum_name: Annotated[str, "Name of the IDB enum"] = "",
-    member: Annotated[str, "Exact enum member or | separated bitmask members to display"] = "",
+    member: Annotated[str, "Exact enum member, | separated bitmask, or comma-separated primary members covering all distinct literals of one shared operand"] = "",
     character: Annotated[bool, "Display a printable single-byte character instead of an enum"] = False,
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
@@ -497,11 +607,18 @@ def set_pseudocode_constant(
             raise IDAError("Address lists require inspect and 1..128 instructions")
         if any(not isinstance(value, str) or not value.strip() for value in addr):
             raise IDAError("Expected instruction address strings")
-        instructions = [_instruction(value) for value in addr]
-        entry = instructions[0][1]
-        sites = [ea for ea, _, _ in instructions]
-        if len(set(sites)) != len(sites) or any(owner != entry for _, owner, _ in instructions):
-            raise IDAError("Expected distinct instructions in one function")
+        sites = {}
+        entry = None
+        for index, value in enumerate(addr):
+            ea, owner, _ = _instruction(value)
+            if entry is None:
+                entry = owner
+            if owner != entry:
+                raise IDAError(f"addr[{index}] {ea:#x} belongs to {owner:#x}, expected {entry:#x}. "
+                               "Group addresses by function and inspect one function per request")
+            if ea in sites:
+                raise IDAError(f"addr[{index}] duplicates addr[{sites[ea]}] at {ea:#x}")
+            sites[ea] = index
         rows = _literal_sites(_fresh(entry), sites, operand)
         return {"function": hex(entry), "results": [
             {"addr": hex(ea), "literals": rows[ea]} for ea in sites
@@ -515,6 +632,7 @@ def set_pseudocode_constant(
         raise IDAError("Select an existing operand and preview, apply or clear")
     original = hx.restore_user_numforms(entry) or hx.user_numforms_t()
     key = hx.operand_locator_t(ea, operand)
+    shared = None
     if action == "clear":
         if key not in cf.numforms:
             return {"changed": False, "literals": before}
@@ -532,48 +650,52 @@ def set_pseudocode_constant(
         tif = ida_typeinf.tinfo_t()
         if not tif.get_named_type(enum_name) or not tif.is_enum():
             raise IDAError("Unknown enum")
-        labels = [x.strip() for x in member.split("|")]
-        if len(labels) > 1 and not tif.is_bitmask_enum():
-            raise IDAError("Expected a bitmask enum")
-        member_value = 0
-        for label in labels:
-            idx, edm = compat.SDK.enum_member(tif, label)
-            if idx < 0 or not edm:
-                raise IDAError("Unknown enum member")
-            member_value |= edm.value
-        values = {int(row["value"], 16) for row in before}
-        if len(values) > 1:
-            labels = ", ".join(hex(v) for v in sorted(values))
-            raise IDAError(
-                f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
-                "a saved number format would affect all of them. Inspect the enclosing statements for comment locations"
+        if "," in member:
+            shared = _shared_literal_labels(tif, member, {int(r["value"], 16) for r in before})
+            serial = 0
+        else:
+            labels = [x.strip() for x in member.split("|")]
+            if len(labels) > 1 and not tif.is_bitmask_enum():
+                raise IDAError("Expected a bitmask enum")
+            member_value = 0
+            for label in labels:
+                idx, edm = compat.SDK.enum_member(tif, label)
+                if idx < 0 or not edm:
+                    raise IDAError("Unknown enum member")
+                member_value |= edm.value
+            values = {int(row["value"], 16) for row in before}
+            if len(values) > 1:
+                labels = ", ".join(hex(v) for v in sorted(values))
+                raise IDAError(
+                    f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
+                    "a saved number format would affect all of them. Inspect the enclosing statements for comment locations"
+                )
+            # IDA sign-extends negative enum members to 64 bits, even for a DWORD enum.
+            widths = {
+                item.cexpr.type.get_size()
+                for item in cf.treeitems
+                if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand
+            }
+            if widths == {tif.get_size()} and 0 < tif.get_size() < 8:
+                mask = (1 << (8 * tif.get_size())) - 1
+                member_value &= mask
+                values = {value & mask for value in values}
+            if member_value not in values:
+                raise IDAError("The enum member value differs from the pseudocode literal")
+            serial = (
+                0
+                if tif.is_bitmask_enum()
+                else next(
+                    (
+                        i
+                        for i in range(256)
+                        if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx
+                    ),
+                    None,
+                )
             )
-        # IDA sign-extends negative enum members to 64 bits, even for a DWORD enum.
-        widths = {
-            item.cexpr.type.get_size()
-            for item in cf.treeitems
-            if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand
-        }
-        if widths == {tif.get_size()} and 0 < tif.get_size() < 8:
-            mask = (1 << (8 * tif.get_size())) - 1
-            member_value &= mask
-            values = {value & mask for value in values}
-        if member_value not in values:
-            raise IDAError("The enum member value differs from the pseudocode literal")
-        serial = (
-            0
-            if tif.is_bitmask_enum()
-            else next(
-                (
-                    i
-                    for i in range(256)
-                    if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx
-                ),
-                None,
-            )
-        )
-        if serial is None:
-            raise IDAError("Could not resolve the enum member serial")
+            if serial is None:
+                raise IDAError("Could not resolve the enum member serial")
         nf = hx.number_format_t(operand)
 
         def inversion(item):
@@ -611,12 +733,16 @@ def set_pseudocode_constant(
         rows = _literals(after, ea, operand)
         if character and action != "clear" and (not rows or any("'" not in r["label"] for r in rows)):
             raise IDAError("Hex-Rays did not display the character")
-        if not character and action != "clear" and (not rows or any({x.strip().split("::")[-1] for x in r["label"].split("|")} != set(labels) for r in rows)):
-            raise IDAError("Requested label was not displayed at this operand")
         if action != "clear" and not character:
+            if not rows or (shared and Counter(int(r["value"], 16) for r in rows) !=
+                            Counter(int(r["value"], 16) for r in before)):
+                raise IDAError("Pseudocode literal coverage changed")
             for row in rows:
+                wanted = {shared[int(row["value"], 16)]} if shared else set(labels)
+                if {x.strip().split("::")[-1] for x in row["label"].split("|")} != wanted:
+                    raise IDAError("Requested label was not displayed at this operand")
                 rendered = row.get("rendered_expression")
-                if rendered is not None and not all(re.search(rf"(?<!\w){re.escape(x)}(?!\w)", rendered) for x in labels):
+                if rendered is not None and not all(re.search(rf"(?<!\w){re.escape(x)}(?!\w)", rendered) for x in wanted):
                     raise IDAError(f"Hex-Rays renders {rendered!r} in the enclosing cast at {ea:#x}; "
                                    f"the requested label {member!r} is hidden")
         if action == "clear" and key in after.numforms:

@@ -28,7 +28,7 @@ def scanner(monkeypatch):
         if isinstance(node, ast.FunctionDef) and node.name in ("decomp_scan", "_read_scan_page", "_save_scan_page", "_data_audit_rows", "_check_finding_offset", "_continuation"):
             node.decorator_list = []
             nodes.append(node)
-    reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, visible=lambda row: True))
+    reviews = Obj(ReviewFilter=lambda include: Obj(records={}, omitted=0, cache={}, review_errors={}, visible=lambda row: True))
     monkeypatch.setitem(sys.modules, "fixture.api_reviews", reviews)
     monkeypatch.setitem(sys.modules, "fixture.api_coverage", Obj(interior_evidence=lambda ea: ()))
     bindings = dict(_warm_state={}, _page_revision=lambda: None, _prime_selection=lambda *args: (0, True), _rules_version=lambda: "test", __package__="fixture", BAD=2**64 - 1, Counter=Counter, defaultdict=defaultdict, Finding=dict,
@@ -130,6 +130,26 @@ def test_literal_name_requires_a_reference(scanner):
     scanner["idautils"].DataRefsTo = lambda ea: [0x1001]
     row, = lookup(0x3000, {"global_auto_name"})
     assert row["subject"] == "asc_3000" and "0x1001" in row["evidence"]
+
+
+def test_warning_trace_preserves_both_passes_and_duplicate_sites(scanner):
+    scanner["_select"] = lambda kinds, remnants: ({"warning"}, set())
+    warnings = []
+    cf = Obj(get_warnings=lambda: warnings)
+    passes = iter(([13, 46, 46], []))
+
+    def inspect(self, use_cache):
+        warnings[:] = [Obj(ea=0x44, id=i) for i in next(passes)]
+        self.cf = cf
+
+    scanner["Inspection"].inspect = inspect
+    scanner["_ctree_digest"] = lambda cf: str(len(cf.get_warnings()))
+    page = scanner["decomp_scan"](addrs=["0x40"], kinds="warning", verify_stability=True,
+                                  trace_warnings=True)
+    assert page["partial"] and page["unstable_functions"] == ["0x40"]
+    assert page["warning_trace"] == [
+        {"addr": "0x40", "passes": [[["0x44", 13], ["0x44", 46], ["0x44", 46]], []]}]
+    assert not page["findings"]
 
 
 def test_repeat_exposes_unstable_ctree(scanner):
@@ -285,7 +305,7 @@ def test_resume_discards_unfinished_function_even_on_recheck(scanner, monkeypatc
             raise TimedOut("review")
         return True
     if stage == "filter":
-        reviews = Obj(records={}, omitted=0, cache={}, visible=visible)
+        reviews = Obj(records={}, omitted=0, cache={}, review_errors={}, visible=visible)
         monkeypatch.setitem(sys.modules, "fixture.api_reviews", Obj(ReviewFilter=lambda include: reviews))
     scanner["Inspection"].inspect = inspect
     scanner["_ctree_digest"] = lambda cf: cf
@@ -313,6 +333,8 @@ def test_statistics_keep_unstable_functions_across_resume(monkeypatch):
                     legacy_unverified=1,history_compared=int(last),history_warning=None if last else 'read failure',
                     changed_ctrees=changed, unstable_functions=changed)
     monkeypatch.setitem(sys.modules, "fixture.scan_history", Obj(database_key=lambda selection, v: repr((selection, v))))
+    from contextlib import nullcontext
+    monkeypatch.setitem(sys.modules, "fixture.ida_mcp.api_reviews", Obj(ReviewFilter=Obj(read_snapshot=nullcontext)))
     env = dict(__package__="fixture.ida_mcp", _rules_version=lambda: "test", GROUPS={}, Counter=Counter, KIND_HELP="", Annotated=__import__("typing").Annotated,
                ida_funcs=Obj(get_func_qty=lambda: 2), decomp_scan=Obj(__wrapped__=scan), time=Obj(monotonic=lambda: 0))
     exec(compile(tree, str(path), "exec"), env)
@@ -461,6 +483,41 @@ def test_finding_continuation_is_an_immutable_slice(scanner, unstable):
     assert len(calls) == 4
 
 
+def test_review_digest_only_for_slices_and_exact_snapshot(scanner, monkeypatch):
+    import json
+    hashes = []
+    dump = json.dumps
+    current = Obj(records={"id": "first"}, _indexes={}, omitted=0, cache={}, review_errors={}, visible=lambda row: True)
+    def tracked(value, *args, **kwargs):
+        if value is current.records:
+            hashes.append(value["id"])
+        return dump(value, *args, **kwargs)
+    monkeypatch.setattr(json, "dumps", tracked)
+    monkeypatch.setattr(sys.modules["fixture.api_reviews"], "ReviewFilter", lambda include: current)
+    def inspect(self, use_cache):
+        for i in range(3):
+            self.add("placeholder_name", self.ea+i, str(i))
+    scanner["Inspection"].inspect = inspect
+    scanner.update(IDAError=ValueError, _page_revision=lambda: 1)
+    scan = scanner["decomp_scan"]
+    opts = dict(addrs=["0x40"])
+    assert scan(**opts)["findings_total"] == 3 and not hashes
+    scan(**opts, limit=1)
+    assert scan(**opts, finding_offset=1, limit=1)["page_reused"]
+    assert hashes == ["first"]
+    current.records, current._indexes = {"id": "next"}, {}
+    assert not scan(**opts, finding_offset=1, limit=1).get("page_reused")
+    assert hashes == ["first", "next"]
+    for first, replacement in (({"page_identity": object()}, {"page_identity": object()}),
+                               ({"review_blob": b"{}"}, {"review_blob": b"{ }"})):
+        current._indexes = first
+        scan(**opts, limit=1)
+        assert scan(**opts, finding_offset=1, limit=1)["page_reused"]
+        current._indexes = replacement
+        assert not scan(**opts, finding_offset=1, limit=1).get("page_reused")
+        assert hashes == ["first", "next"]
+
+
 @pytest.mark.parametrize("different", [
     {"strict_legacy": False}, {"include_reviewed": True}, {"count": 2},
     {"verify_stability": True}, {"deduplicate_globals": True}, {"stabilize": False},
@@ -518,3 +575,25 @@ def test_branch_locations_scope_and_duplicate_sites():
     assert {key: len(rows) for key, rows in reused.items()} == {(1, 123): 2, (2, 123): 1}
     assert env["_branch_uses"](42, 1, 123, reused) is None
     assert visits == [42, 43]
+
+
+@pytest.mark.parametrize("synthetic", [False, True])
+def test_return_cast_index_only_for_unanchored_calls(scanner, synthetic):
+    scanner.update(hx=Obj(cot_cast=1, cot_call=2), _bare=lambda e: e)
+    visits, anchors, builds = [], [], []
+    def cast_item(idx, op):
+        ea = scanner["BAD"] if synthetic else idx
+        return Obj(op=1, cexpr=Obj(x=Obj(op=op, index=idx, ea=ea)))
+    items = [Obj(op=3), cast_item(4, 3), cast_item(5, 2), cast_item(6, 2)]
+    scan = scanner["Inspection"].__new__(scanner["Inspection"])
+    scan.cf = Obj(treeitems=items)
+    scan.parents = {}
+    def index(checkpoint):
+        builds.append(1)
+        scan.parents = {i: Obj(ea=i+10) for i in (5, 6)}
+    scan._index_tree = index
+    scan.cast = lambda e: anchors.append(scan.anchor(e.x))
+    scan._inspect_return_casts(lambda: visits.append(1))
+    assert len(visits) == len(items)
+    assert len(builds) == int(synthetic)
+    assert anchors == ([15, 16] if synthetic else [5, 6])

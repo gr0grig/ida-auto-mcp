@@ -81,6 +81,14 @@ def alignment_evidence(ea):
             if data[index] in (0, 255) or (x86 and data[index] in (0x90, 0xCC)):
                 index += 1
                 continue
+            # IDA may render the two-byte x86 NOP as xchg ax, ax.
+            if x86 and data[index] == 0x66 and pos + index + 2 <= end:
+                pair = data[index:index + 2]
+                if len(pair) < 2:
+                    pair = ida_bytes.get_bytes(pos + index, 2)
+                if pair == b"\x66\x90":
+                    index += 2
+                    continue
             ins = ida_ua.insn_t()
             if (
                 x86

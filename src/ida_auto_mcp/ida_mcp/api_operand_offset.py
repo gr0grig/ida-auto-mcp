@@ -151,13 +151,102 @@ def _enum_operands(enum_name, rows, action):
     return outcome
 
 
+def _rva_targets(raw, base, valid):
+    if not raw or len(raw) % 4 or len(raw) > 1024:
+        raise IDAError("Expected 1..256 complete image-relative DWORDs")
+    targets = []
+    for pos in range(0, len(raw), 4):
+        rva = int.from_bytes(raw[pos:pos + 4], "little")
+        if not rva or not valid(base + rva):
+            raise IDAError(f"Invalid image-relative destination at index {pos // 4}")
+        targets.append(base + rva)
+    return targets
+
+
+def _rva_format_diff(ea, base, fmt):
+    """Report only fields that prevent an exact, idempotent RVA conversion."""
+    if not ida_bytes.is_off(ida_bytes.get_flags(ea), 0):
+        return {"offset": False}
+    ri = ida_nalt.refinfo_t()
+    if not ida_nalt.get_refinfo(ri, ea, 0):
+        return {"refinfo": False}
+    diff = {}
+    if ri.flags != fmt:
+        diff["flags"] = [hex(ri.flags), hex(fmt)]
+    if ri.base != base:
+        diff["base"] = [hex(ri.base), hex(base)]
+    if ri.target != idc.BADADDR:
+        diff["target"] = [hex(ri.target), None]
+    if ri.tdelta:
+        diff["delta"] = [ri.tdelta, 0]
+    return diff
+
+
+def _rva_array(ea, entry, apply):
+    import ida_funcs
+    import ida_ida
+    from .api_formats import _undoable
+
+    flags = ida_bytes.get_flags(ea)
+    size = ida_bytes.get_item_size(ea)
+    if (ida_ida.inf_is_be() or not ida_bytes.is_head(flags) or not ida_bytes.is_dword(flags)
+            or not 4 <= size <= 1024 or size % 4):
+        raise IDAError("Expected a complete little-endian DWORD data item of 1..256 elements")
+    func = ida_funcs.get_func(entry)
+    if not func or func.start_ea != entry:
+        raise IDAError("Expected the destination function entry as target")
+
+    def valid(addr):
+        return (0 <= addr < idc.BADADDR and ida_bytes.is_code(ida_bytes.get_flags(addr))
+                and compat.function_contains(func, addr))
+
+    def metadata():
+        return (ida_bytes.get_item_size(ea), ida_bytes.get_bytes(ea, size), idc.get_type(ea),
+                idc.get_name(ea), idc.get_cmt(ea, 0), idc.get_cmt(ea, 1))
+
+    before = metadata()
+    base = ida_nalt.get_imagebase()
+    if not before[1] or len(before[1]) != size:
+        raise IDAError("Incomplete RVA item")
+    targets = _rva_targets(before[1], base, valid)
+    expected = set(targets)
+    fmt = ida_nalt.REF_OFF32 | ida_nalt.REFINFO_RVAOFF | ida_nalt.REFINFO_NOBASE
+
+    actual = set(idautils.DataRefsFrom(ea))
+    diff = _rva_format_diff(ea, base, fmt)
+    same = not diff and actual == expected
+    result = dict(addr=hex(ea), function=hex(entry), base=hex(base), count=len(targets),
+                  already_formatted=same, applied=False)
+    if not same and (ida_bytes.is_defarg(flags, 0) or ida_bytes.is_off(flags, 0) or actual):
+        if apply:
+            raise IDAError("Existing format or data references would be replaced")
+        if diff:
+            result["format_diff"] = diff
+        missing, extra = expected - actual, actual - expected
+        return dict(result, blocked=True, format_matches=not diff,
+                    missing_count=len(missing), extra_count=len(extra),
+                    missing=[hex(x) for x in sorted(missing)[:8]],
+                    extra=[hex(x) for x in sorted(extra)[:8]])
+    result["targets"] = [hex(t) for t in targets]
+    if same or not apply:
+        return result
+
+    def execute():
+        if not ida_offset.op_offset(ea, 0, fmt, idc.BADADDR, base, 0) or not ida_auto.auto_wait():
+            raise IDAError("RVA conversion failed")
+        if metadata() != before or _rva_format_diff(ea, base, fmt) or set(idautils.DataRefsFrom(ea)) != expected:
+            raise IDAError("RVA metadata or references did not match")
+
+    return _undoable(result, execute)
+
+
 @tool
 @idasync
 def operand_offset(
-    addr: Annotated[str, "Exact instruction address unless using enum_items"] = "",
+    addr: Annotated[str, "Instruction address, or exact DWORD item head for RVA arrays. Omit for enum_items."] = "",
     operand: Annotated[int, "Zero-based instruction operand unless using enum_items"] = -1,
-    action: Annotated[str, "inspect, preview or apply"] = "inspect",
-    target: Annotated[str, "Offset reference target address"] = "",
+    action: Annotated[str, "inspect, preview or apply for instructions. preview_rva or apply_rva for a little-endian DWORD array using only addr and target function entry."] = "inspect",
+    target: Annotated[str, "Offset reference target address or destination function entry for RVA arrays"] = "",
     delta: Annotated[int, "Signed bias in bytes; for a structure, displacement plus bias selects the member"] = 0,
     base: Annotated[str, "Offset reference base address"] = "0",
     struct: Annotated[str, "Root type for a structure displacement"] = "",
@@ -167,7 +256,14 @@ def operand_offset(
 ) -> dict:
     """Inspect an operand or verify a signed address reference or a named structure-member path.
     Offset preview restores the old format. Enum preview validates exact immediate values without writing.
-    Enum apply verifies labels and references under one undo point."""
+    Enum apply verifies labels and references under one undo point.
+    Conflicting RVA previews return blocked with missing and extra target counts and up to eight examples each.
+    format_diff gives [actual, expected] pairs or false for missing offset/refinfo."""
+    if action in ("preview_rva", "apply_rva"):
+        if (not addr or not target or operand != -1 or delta or base != "0" or struct
+                or members is not None or enum_name or enum_items is not None):
+            raise IDAError("Use RVA actions with only addr and target")
+        return _rva_array(parse_address(addr), parse_address(target), action == "apply_rva")
     if enum_items is not None or enum_name:
         if addr or operand != -1 or target or struct or members is not None or delta or base != "0":
             raise IDAError("Use enum_items alone with enum_name and action")

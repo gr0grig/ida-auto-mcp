@@ -104,7 +104,7 @@ class SourceUnavailable(ValueError):
                          else f"Full comparison requires source decompilation at {addr}")
 
 
-def decompilation_snapshot(mode, deadline=None, *, source=False):
+def decompilation_snapshot(mode, deadline=None, *, source=False, progress=None):
     """Fingerprint fresh decompilations in IDB order, without storing source text."""
     import time
     import ida_funcs
@@ -124,7 +124,11 @@ def decompilation_snapshot(mode, deadline=None, *, source=False):
     # First visits can teach Hex-Rays about a shared callee or global.
     # Materialize the same scope in the same order on both sides.
     flags = h.DECOMP_NO_CACHE | h.DECOMP_NO_WAIT | h.DECOMP_GXREFS_NOUPD
-    addresses = [ida_funcs.getn_func(i).start_ea for i in indices]
+    entry_at = getattr(ida_funcs, "get_func_ea_by_num", None)
+    if entry_at is None:
+        def entry_at(i):
+            return ida_funcs.getn_func(i).start_ea
+    addresses = [entry_at(i) for i in indices]
     def fresh(ea):
         try:
             cf = h.decompile(ea, None, flags)
@@ -139,22 +143,26 @@ def decompilation_snapshot(mode, deadline=None, *, source=False):
         if not ida_auto.auto_wait():
             raise ValueError("Snapshot analysis interrupted")
         if total != ida_funcs.get_func_qty() or any(
-                ida_funcs.getn_func(i).start_ea != ea for i, ea in zip(indices, addresses)):
+                entry_at(i) != ea for i, ea in zip(indices, addresses)):
             raise ValueError("Function set changed during snapshot preparation. Retry after analysis.")
 
     # IDA can queue type propagation as a side effect of decompilation.
     # Drain it before collecting the reference, not on the first reopen.
-    for ea in addresses:
+    for index, ea in enumerate(addresses):
         if deadline and time.monotonic() >= deadline:
             raise TimeoutError("Snapshot preparation deadline expired")
+        if progress and (index % 32 == 0 or index + 1 == len(addresses)):
+            progress(ea, phase="snapshot_prepare", completed=index, total=len(addresses))
         # A first-pass failure may disappear after analyzing its callees.
         # Only the complete second traversal supplies comparison evidence.
         fresh(ea)
     settle()
     entries = {}
-    for ea in addresses:
+    for index, ea in enumerate(addresses):
         if deadline and time.monotonic() >= deadline:
             raise TimeoutError("Snapshot decompilation deadline expired")
+        if progress and (index % 32 == 0 or index + 1 == len(addresses)):
+            progress(ea, phase="snapshot_compare", completed=index, total=len(addresses))
         cf = fresh(ea)
         if cf is None and source and mode == "all":
             raise SourceUnavailable(total, hex(ea))
