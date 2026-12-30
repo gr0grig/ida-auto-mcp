@@ -91,9 +91,9 @@ def test_catalogue_review_limits(tmp_registry):
     detail = local["inputSchema"]["properties"]["detail"]
     assert detail["type"] == "string" and detail["enum"] == ["full", "assignments", "bindings"]
     schema = next(t for t in tools if t["name"] == "review_batch")
-    for field in ("items", "reconfirm"):
+    for field, limit in (("items", 100), ("reconfirm", 500), ("forget", 500)):
         prop = schema["inputSchema"]["properties"][field]
-        assert prop["minItems"] == 1 and prop["maxItems"] == 100
+        assert prop["minItems"] == 1 and prop["maxItems"] == limit
 
 
 def test_review_batch_same_site_matches_reference():

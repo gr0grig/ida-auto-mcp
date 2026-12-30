@@ -528,7 +528,11 @@ def test_central_host_settings_survive_restart_and_parallel_clients(setup, tmp_p
     from ida_auto_mcp.shared import _connect
 
     s, a, b = setup
-    cmd = [sys.executable, "-B", "-m", "ida_auto_mcp"]
+    # On Windows a venv launcher may own the Popen PID. Capture the PID
+    # inside the same interpreter that runs the actual server entry point.
+    cmd = [sys.executable, "-B", "-c",
+           "import os, runpy; print(os.getpid(), flush=True); "
+           "runpy.run_module('ida_auto_mcp', run_name='__main__', alter_sys=True)"]
     descriptor = tmp_path / "host.json"
     registry = str(s.registry.registry_path)
     for phase in (0, 1):
@@ -539,6 +543,8 @@ def test_central_host_settings_survive_restart_and_parallel_clients(setup, tmp_p
             stderr=subprocess.PIPE,
         ) as host:
             try:
+                server_pid = int(host.stdout.readline())
+                assert server_pid > 0 and server_pid != os.getpid()
                 barrier = threading.Barrier(3)
 
                 def client(item):
@@ -555,7 +561,7 @@ def test_central_host_settings_survive_restart_and_parallel_clients(setup, tmp_p
                         conn.send_bytes(json.dumps(request("debug_logs", **args)).encode())
                         assert conn.poll(10)
                         status = json.loads(conn.recv_bytes())["result"]["structuredContent"]
-                        assert status["server_pid"] == host.pid and status["ok"]
+                        assert status["server_pid"] == server_pid and status["ok"]
                         conn.send_bytes(b"")
                         assert conn.poll(10) and conn.recv_bytes() == b""
                         return status
